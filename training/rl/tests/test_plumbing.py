@@ -36,7 +36,10 @@ def test_unknown_keys_fail(bad):
 
 @pytest.mark.parametrize("over", [{"rollout": {"tries": 1}}, {"rollout": {"concurrency": 10}},
                                   {"algo": {"adv_estimator": "gae"}}, {"algo": {"loss_agg_mode": "seq-mean-token-mean"}},
-                                  {"algo": {"ppo_epochs": 0}}, {"optim": {"lr": 0}}])
+                                  {"algo": {"ppo_epochs": 0}}, {"optim": {"lr": 0}},
+                                  {"algo": {"use_kl_loss": True, "kl_coef": -0.1}},
+                                  {"algo": {"use_kl_loss": True, "kl_type": "full"}},
+                                  {"algo": {"use_kl_loss": True, "kl_ref": "sft"}}])
 def test_validation(over):
     with pytest.raises(ValueError):
         cfg(**over)
@@ -182,7 +185,7 @@ def test_hold_is_removed_only_if_ours(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- loop
 def stub_loop(tmp_path, fail=None, **over):
-    c = cfg(out_root=str(tmp_path), steps=3, eval={"every": 2}, **over)
+    c = cfg(out_root=str(tmp_path), steps=3, **{"eval": {"every": 2}, **over})
     calls = []
 
     def mk(phase):
@@ -247,3 +250,96 @@ def test_train_without_signal_carries_the_policy_over(tmp_path):
     assert out["skipped"] == "no_signal"
     assert (sd / "adapter_out" / "adapter_model.safetensors").read_bytes() == b"v1"
     assert (sd / "optim.pt").read_bytes() == b"opt"
+
+
+# ---------------------------------------------------------------- pool, scan, two-part eval, final eval (2026-10-29)
+def test_prepare_writes_pool_from_rollout_tasks_once(tmp_path):
+    lp, _ = stub_loop(tmp_path)
+    assert lp.pool() == ["fastapi_14463"]
+    lp.pool_file.write_text("fastapi_14463\nfastapi_14303\n")
+    lp.prepare()                                                             # a resume keeps the grown pool
+    assert lp.pool() == ["fastapi_14463", "fastapi_14303"]
+
+
+def test_scan_runs_on_its_schedule_and_final_eval_after_the_last_step(tmp_path):
+    lp, calls = stub_loop(tmp_path, eval={"every": 0, "final": True}, scan={"every": 2, "tasks": "fastapi_14303"})
+    assert lp.run() == 3
+    assert [c for c in calls if c[1] in ("scan", "eval")] == [(2, "scan"), (3, "eval")]
+    assert calls[-2:] == [(3, "agent"), (3, "eval")]                         # final policy = step 2's adapter_out
+    assert lp.policy_in(3) == lp.step_dir(2) / "adapter_out"
+    m = [json.loads(line) for line in open(lp.dir / "metrics.jsonl")]
+    assert m[-1]["step"] == 3 and m[-1]["final"] is True
+    calls.clear()
+    assert lp.run() == 0 and calls == []                                     # all done: nothing re-run
+
+
+def test_no_final_eval_when_stopped_early(tmp_path):
+    lp, calls = stub_loop(tmp_path, eval={"every": 0, "final": True})
+    lp.run(max_steps=2)
+    assert not any(c[0] == 3 for c in calls)
+
+
+def scored_rows(run_id, solved: dict):
+    return [{"run_id": run_id, "id": t, "resolved_kaggle": s, "resolved": s} for t, s in solved.items()]
+
+
+def fake_rollout_tasks(lp, results: dict):
+    """_rollout_tasks stub: writes the given ledger rows for prefix_p1 and records the calls."""
+    seen = []
+
+    def f(prefix, sd, ids, tries, label, extra_env=None):
+        seen.append((prefix, list(ids), tries, extra_env))
+        with open(lp.ledger, "a") as fh:
+            for r in scored_rows(f"{prefix}_p1", {t: results.get(t, False) for t in ids}):
+                fh.write(json.dumps(r) + "\n")
+        return rollout.RolloutRun(prefix, [f"{prefix}_p1"], Path("/dev/null"), lp.ledger, len(ids) * tries)
+    return f, seen
+
+
+def test_scan_adds_solved_tasks_to_the_pool(tmp_path):
+    lp, _ = stub_loop(tmp_path, scan={"every": 2, "tasks": "fastapi_14463+fastapi_14303+fastapi_14301"})
+    lp._rollout_tasks, seen = fake_rollout_tasks(lp, {"fastapi_14301": True})
+    sd = lp.step_dir(2)
+    sd.mkdir(parents=True)
+    out = L.Loop._scan(lp, 2, sd)
+    assert seen[0][1] == ["fastapi_14303", "fastapi_14301"]                 # pool tasks are not scanned
+    assert out["added"] == ["fastapi_14301"] and out["pool_size"] == 2
+    assert lp.pool() == ["fastapi_14463", "fastapi_14301"]
+    assert (sd / "pool_after_scan.txt").read_text().split() == lp.pool()
+
+
+def test_scan_refuses_holdout_tasks(tmp_path):
+    import sys
+    sys.path.insert(0, str(ROOT / "kits/swe-agent/run"))
+    import manifest
+    hold = next(r["id"] for r in manifest.rows() if r["split"] == "holdout")
+    lp, _ = stub_loop(tmp_path, scan={"every": 2, "tasks": hold})
+    lp._rollout_tasks, _ = fake_rollout_tasks(lp, {})
+    sd = lp.step_dir(2)
+    sd.mkdir(parents=True)
+    with pytest.raises(ValueError, match="tune tasks only"):
+        L.Loop._scan(lp, 2, sd)
+
+
+def test_eval_runs_kaggle_then_outside_part_with_vm_env(tmp_path):
+    ids = tmp_path / "o.ids"
+    ids.write_text("ext__a-1\next__b-2\n")
+    ev = {"every": 0, "final": True, "tasks": "fastapi_14463", "tries": 2, "outside_tasks": str(ids),
+          "outside_jsonl": "data/outside/x.jsonl", "outside_docker_host": "unix:///tmp/vm.sock"}
+    lp, _ = stub_loop(tmp_path, eval=ev)
+    lp._rollout_tasks, seen = fake_rollout_tasks(lp, {"fastapi_14463": True, "ext__b-2": True})
+    out = L.Loop._eval(lp, 3, lp.step_dir(3))
+    assert [s[0] for s in seen] == ["rl_t_e0003", "rl_t_f0003"] and seen[0][3] is None
+    env = seen[1][3]
+    assert env["DOCKER_HOST"] == "unix:///tmp/vm.sock" and env["TASKS_JSONL"].endswith("data/outside/x.jsonl")
+    assert env["OUTSIDE_REMOTE"] == "revideo"
+    assert out["parts"]["kaggle"]["solved_in_clock"] == 1 and out["parts"]["outside"]["solved_in_clock"] == 1
+    assert out["tries"] == 3 and out["rate"] == round(2 / 3, 4)
+
+
+@pytest.mark.parametrize("over", [{"eval": {"outside_tasks": "x.ids"}},
+                                  {"eval": {"outside_tasks": "x.ids", "outside_jsonl": "y.jsonl"}},
+                                  {"scan": {"every": 5}}])
+def test_eval_outside_and_scan_validation(over):
+    with pytest.raises(ValueError):
+        cfg(**over)

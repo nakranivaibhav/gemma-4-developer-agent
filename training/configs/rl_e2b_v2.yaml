@@ -1,0 +1,58 @@
+# RL v2 for Gemma 4 E2B (2026-10-29, user-agreed plan): fresh start from base E2B (zero-init LoRA), reward = solved
+# inside the Kaggle clock (l4x4_e2b_adapter, the speed measured on Kaggle 4xL4 with the r64 adapter).
+# Pool: training/rl/pools/e2b_v2_start.txt = the 25 of 77 Kaggle tune tasks solved at least once over steps 0-9 of
+# rl_e2b_base_v1 (40 tries each; 52 never solved). Every 10 steps a scan gives the never-solved tune tasks 2 tries
+# each; the ones solved join the pool. Test set (tasks/test_v1.csv, 136 tasks x 2) only at the end; the baseline of
+# the same start policy is test_v1_base (journal). Every step's adapter is kept, so any step can be tested later.
+# Sampling (from the base agent; same in rollouts, test runs and the submission): temperature 0.7, top_p 0.95, top_k 64.
+# The trainer scores the full softmax at 0.7 (small off-policy gap; an exact fix would apply the same cut in the
+# trainer). Compaction-summary calls (sampled at the server defaults, T 1.0) are left out of training.
+# KL penalty: none in v2 (user, 2026-10-29: start without; on-policy, 1 epoch, zero-init LoRA). Drift check instead:
+# every rollout/scan/test reports parser_stalls (PARSER_STALL_ALERT in the log); v3 adds the KL penalty if it drifts.
+# Run: uv run python -m training.rl.loop --config training/configs/rl_e2b_v2.yaml   (detached, under the watchdog)
+name: e2b_v2
+init_adapter: runs/rl/base_init/adapter          # zero-init LoRA r64 (sha 760298aaeb24c2d3) = base E2B outputs
+base_agent: agents/rl_start_e2b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64 (read from here)
+steps: 30
+
+rollout:
+  tasks: training/rl/pools/e2b_v2_start.txt       # the starting pool (copied to runs/rl/e2b_v2/pool.txt)
+  tries: 8                                        # group size
+  concurrency: 96                                 # tries at once (multiple of tries)
+  spec: ""                                        # plain decoding
+  docker_host: null                               # Kaggle tasks: local Docker
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla                            # one update per batch: ratio exactly 1 (= REINFORCE)
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true
+  ppo_epochs: 1
+
+optim:
+  lr: 2.0e-5                                      # v1 ran 5e-6 (adapter moved ~4% of SFT's norm in 10 steps)
+  max_grad_norm: 1.0
+
+model:
+  max_train_tokens: 32768
+  log_mismatch: true
+
+eval:
+  every: 0                                        # no mid-run test checks
+  final: true                                     # test the final policy after step 29 (in step_0030/)
+  tasks: data/outside/test_v1/test_v1_kaggle.ids  # 46 Kaggle holdout tasks, local
+  tries: 2
+  outside_tasks: data/outside/test_v1/test_v1_outside.ids   # 90 outside held-out tasks, sandboxes on revideo
+  outside_jsonl: data/outside/test_v1/test_v1_outside.jsonl # 22 with repaired issue text
+  outside_docker_host: unix:///home/vaibhav/data/revideo-docker.sock
+  outside_remote: revideo
+
+scan:
+  every: 10                                       # steps 10 and 20
+  tasks: training/rl/pools/kaggle_tune77.txt      # tasks already in the pool are skipped
+  tries: 2
+
+wandb:
+  entity: local-research-group
+  project: gemma 4

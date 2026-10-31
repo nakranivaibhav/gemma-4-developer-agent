@@ -1,0 +1,13 @@
+# RL lineage sampling (2026-10-29, user: option 1 = the SAME cut in RL rollouts, test runs and the submission):
+# temperature 0.7, top_p 0.95, top_k 64. top_k is sent explicitly: these are also the values vLLM applies from the
+# model's generation_config.json when a request leaves them out (every earlier run and submission), so locally and on
+# Kaggle the sampler is the same. The trainer scores the full softmax at this temperature: a small off-policy gap
+# (top_p 0.95 keeps >= 95% of the mass at every step). Full sampling (top_p 1.0, top_k 262144) was dropped because
+# rare tokens can produce the malformed tool calls that hang the scorer's vLLM 0.19.1 parser.
+temperature: 0.7
+top_p: 0.95
+top_k: 64
+max_output_tokens: 8192
+thinking_config:
+  thinking_budget: 4096
+  include_thoughts: true

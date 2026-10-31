@@ -87,25 +87,30 @@ loss on model tokens only) is the standard recipe. Not built, kept for later, in
 | PPO mini-batches | 2-4 updates per batch with clipping (`algo.ppo_epochs` exists; mini-batches inside an epoch do not) | sample efficiency |
 | async rollouts + truncated IS | generate and train at the same time on separate GPUs | one GPU today |
 | runtime adapter reload | push the new LoRA into the running vLLM instead of a restart per step | saves minutes per step |
-| KL penalty to a reference | keep the policy near a fixed reference model (details below) | tests are the reward (hard to game); LoRA + lr 5e-6 + 20 steps; holdout eval every 5 steps watches drift |
+| KL penalty to a reference | BUILT 2026-10-30, off by default (`algo.use_kl_loss`; details below) | tests are the reward (hard to game); LoRA + lr 5e-6 + 20 steps; holdout eval every 5 steps watches drift |
 | trainer-vs-vLLM correction | weight each token by capped p_vLLM / p_trainer (truncated IS); today only logged (`model.log_mismatch`) | add if the logged gap is large |
 
-### KL penalty: how to add it (noted 2026-10-28, not built)
+### KL penalty (built 2026-10-30, off by default)
 
-The maths is verl's: `kl_penalty(logprob, ref_logprob, kl_penalty="low_var_kl")` (k3) and `agg_loss` in
-`verl/trainer/ppo/core_algos.py` (verl 0.10). Our part (~half a day with tests):
-1. Reference log-probs: per segment, one extra forward through the same liger path (`logprob.py`) under
-   `with model.disable_adapter(), torch.no_grad():`. No extra model copy. Adds ~25% to the train step, 0 to rollouts.
-2. Loss: in `losses.segment_loss`, `loss += kl_coef * agg_loss(kl_penalty(lp, ref_lp, "low_var_kl"), mask, ...)` with
-   the same `loss_agg_mode` and global batch counts as the policy loss. Gradient flows through `lp` only.
-3. Config `algo.use_kl_loss`, `algo.kl_coef` (GRPO used 0.04; 0.001-0.01 is common for agents), `algo.kl_type`
-   (default `"k3+"`, see below); log mean KL per step.
-4. Test: from the zero-init adapter (`init_adapter.py`) the policy equals the reference, so step-0 KL must be 0.
+Config (`algo`): `use_kl_loss: true`, `kl_coef` (GRPO used 0.04; 0.001-0.01 is common for agents), `kl_type`
+(default `"k3+"`), `kl_ref` (`"init"`: `init_adapter` loaded as a second, frozen adapter `"ref"`; `"base"`: the
+adapter disabled). Loss per trained segment: `policy_loss + kl_coef * kl_loss`, where
+`losses.kl_segment_loss` = verl `agg_loss(kl_penalty(lp, ref_lp, kl_type), mask, same mode, same global counts)`,
+so per-segment pieces add up to the full-batch KL loss and `kl_coef` means the same as in a padded-batch trainer.
+Metrics per epoch: `kl` (mean per-token k3 at that epoch's start weights), `kl_loss`, `kl_coef`; `ref_seconds`.
+- Reference pass: `train_step.RefScorer`, one no-grad forward per trained segment before epoch 1, kept for all
+  epochs. Same model, same liger path as the policy (no second copy of the base weights; the ref adapter is ~0.2 GB).
+- Only trained segments (advantage != 0) carry KL: zero-advantage tries are not forwarded at all (KL on them would
+  double the forward + backward work).
 - KL in the loss, not in the reward: our advantages are computed at batch build, before the trainer runs, so a
   reward-side KL would need a scoring pass before advantages.
 - Estimator: as a loss on tokens sampled from the policy, k3's expected value is KL(pi || ref) but its expected
   gradient is the gradient of the forward KL(ref || pi) (= pi - ref per logit); k2's expected gradient is the exact
   reverse-KL gradient and k1's is 0 (checked with autograd on a 6-token example, 2026-10-28). verl's
   `kl_penalty(..., "k3+")` returns the k3 value with k2's gradient: use it, so the logged KL and the trained KL match.
-- Reference when starting from SFT: `disable_adapter()` gives the base model, not SFT. Load a second frozen copy of
-  the SFT adapter (`model.load_adapter(path, adapter_name="ref")`, switch with `set_adapter`) and score with it.
+- PEFT traps (PEFT 0.21, found in the notebook 2026-10-30), both handled and tested in `RefScorer`:
+  `load_adapter(..., is_trainable=False)` ends with `model.eval()`, and HF only checkpoints in train mode, so
+  checkpointing silently switches off (2.4k-token segment: 25.6 GB peak vs 11.8 GB); `set_adapter(name)` freezes every
+  other adapter, so the exact trainable set is restored and checked after each reference pass.
+- Tests: `tests/test_kl.py` (CPU: hand-formula gradient, zero at the reference, pulls back to the reference, PPO
+  epochs clip only after the first update, RefScorer on a tiny real PEFT model); `tests/test_gpu.py` (real policy).

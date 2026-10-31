@@ -64,3 +64,6 @@ MEMORY.md
 
 # 6) ...but the credential TEMPLATE ships (no secrets in it). Last so it beats `.env.*`.
 !.env.example
+
+# zero-init RL start adapter (377 MB): local, like the SFT weights
+agents/rl_start*/adapters/**/*.safetensors

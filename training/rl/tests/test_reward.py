@@ -80,3 +80,44 @@ def test_unknown_error_is_excluded_and_named():
 def test_runner_crash_row_is_excluded():
     row = {"id": "t", "run_id": "r", "error": "AttributeError: 'NoneType' object has no attribute 'qsize'"}
     assert reward.classify(row).kind == "runner_crash"
+
+
+@pytest.mark.parametrize("err,kind", [
+    ("1 required test(s) not passed, e.g. a/test_x.py::test_y: FAILED", "policy:tests_failed"),
+    ("test command timed out after 1800s", "policy:test_timeout"),
+])
+def test_outside_fail_verdicts_score_zero_not_excluded(err, kind):
+    # smoke_v2 (2026-10-29): these were "unknown_error" and dropped, so the outside test rate counted only solves
+    o = oc(harness_error=err)
+    assert o == reward.Outcome(0.0, kind)
+
+
+def _trace(tmp_path, n_nudges, name="t.json"):
+    steps = [{"source": "agent", "extra": {}}]
+    steps += [{"source": "system", "extra": {"event_type": "continuation_nudge"}} for _ in range(n_nudges)]
+    (tmp_path / name).write_text(__import__("json").dumps({"steps": steps}))
+    return name
+
+
+def test_nudges_counts_the_harness_events(tmp_path):
+    row = ledger_row("r", "t", trace=_trace(tmp_path, 3))
+    assert reward.nudges(row, tmp_path) == 3
+    assert reward.nudges(ledger_row("r", "t", trace=_trace(tmp_path, 0, "u.json")), tmp_path) == 0
+
+
+def test_nudges_needs_a_trace(tmp_path):
+    with pytest.raises(ValueError, match="no trace"):
+        reward.nudges(ledger_row("r", "t"), tmp_path)
+
+
+def test_nudge_penalty_shapes_the_training_reward_not_the_outcome(tmp_path):
+    from training.rl import rollouts
+    rows = [ledger_row("r", "a", resolved_kaggle=True, trace=_trace(tmp_path, 1, "a.json")),
+            ledger_row("r", "b", resolved_kaggle=False, trace=_trace(tmp_path, 0, "b.json")),
+            ledger_row("r", "c", resolved_kaggle=False, trace=_trace(tmp_path, 3, "c.json"),
+                       harness_error="Agent completed execution without calling submit_patch.")]
+    cap = {f"r/{t}": [{"utc": "0", "status": 200, "prompt_ids": [1, 2], "completion_ids": [3]}] for t in "abc"}
+    ro = rollouts.build(rows, cap, "aaaa", nudge_penalty=0.2, root=tmp_path)
+    assert [r.reward for r in ro] == pytest.approx([0.8, 0.0, -0.6])
+    assert [r.outcome.reward for r in ro] == [1.0, 0.0, 0.0]
+    assert [r.reward for r in rollouts.build(rows, cap, "aaaa")] == [1.0, 0.0, 0.0]   # off by default

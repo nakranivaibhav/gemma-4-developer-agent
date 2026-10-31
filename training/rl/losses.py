@@ -14,6 +14,10 @@ from __future__ import annotations
 import torch
 
 ALLOWED_AGG = {"token-mean", "token-sum", "seq-mean-token-sum", "seq-mean-token-sum-norm"}
+# verl kl_penalty names. "k3+" (default): the logged value is k3, an unbiased estimate of KL(pi || ref) on tokens
+# sampled from pi; the gradient is k2's, (lp - ref_lp) per token, the right reverse-KL gradient (plain k3's gradient
+# is the forward KL's; k1's expected gradient is 0). "k2": value and gradient both k2.
+KL_TYPES = {"k3+", "k2", "k3", "low_var_kl"}
 
 
 def make_config(algo, n_tries: int, n_tokens: int):
@@ -46,3 +50,20 @@ def segment_loss(name: str, log_prob: torch.Tensor, old_log_prob: torch.Tensor, 
         old_log_prob=old_log_prob[None].detach(), log_prob=log_prob[None], advantages=a, response_mask=m,
         loss_agg_mode=cfg.loss_agg_mode, config=cfg)
     return loss, metrics
+
+
+def kl_segment_loss(log_prob: torch.Tensor, ref_log_prob: torch.Tensor, resp_mask: torch.Tensor, cfg,
+                    kl_type: str = "k3+") -> tuple[torch.Tensor, float]:
+    """This segment's share of the step's KL loss (same agg mode and global counts as the policy loss, so per-segment
+    pieces add up to the full-batch KL loss) and its summed per-token KL (for logging). Gradient flows into log_prob
+    only. Inputs: (T,) over predicted positions, like segment_loss."""
+    from verl.trainer.ppo.core_algos import agg_loss, kl_penalty
+
+    if not (log_prob.shape == ref_log_prob.shape == resp_mask.shape) or log_prob.dim() != 1:
+        raise ValueError(f"shapes differ: {log_prob.shape} {ref_log_prob.shape} {resp_mask.shape}")
+    if kl_type not in KL_TYPES:
+        raise ValueError(f"kl_type {kl_type!r} not in {sorted(KL_TYPES)}")
+    m = resp_mask.to(log_prob.dtype)[None]
+    kl = kl_penalty(log_prob[None], ref_log_prob[None].detach().to(log_prob.dtype), kl_type)
+    loss = agg_loss(kl, m, cfg.loss_agg_mode, **cfg.global_batch_info)
+    return loss, float((kl.detach() * m).sum())

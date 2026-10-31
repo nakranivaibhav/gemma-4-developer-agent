@@ -21,6 +21,7 @@ Focus now: training only (curate SWE data, then RL). Kaggle submissions are park
 | [embeddings.md](embeddings.md) | The official node embeddings: what they are, why we cannot rebuild them, what they are worth to the agent; decision: random vectors for outside repos |
 | [training_prep.md](training_prep.md) | Local training data on hand, the tools that make it, open training steps |
 | [training_research.md](training_research.md) | Full research notes with links: datasets, Gemma 4 LoRA stack, RL frameworks |
+| [rl_notes.md](rl_notes.md) | RL on E2B in plain words: run 2 result and cause, run 3 changes, KL sizing, published KL values, DAPO/DeepSWE ideas to revisit (2026-10-31) |
 | [autopilot/](autopilot/README.md) | The Claude Code autopilot that drives the work: playbook, design, decision cards |
 
 ## Facts the docs assume

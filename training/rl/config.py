@@ -20,6 +20,7 @@ class Rollout:
     spec: str = ""                    # vLLM speculative decoding: "" = plain decoding; "ngram" = serve_fast.sh default
     docker_host: str | None = None    # sandbox Docker host (e.g. unix socket of an SSH tunnel); None = local Docker
     need_gpu_mb: int = 28500          # free GPU memory to wait for before starting the server
+    nudge_penalty: float = 0.0        # training reward -= this per continuation nudge in the try (reward.py)
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,10 @@ class Algo:
     clip_ratio_low: float = 0.2
     clip_ratio_high: float = 0.2
     clip_ratio_c: float = 3.0
+    use_kl_loss: bool = False         # add kl_coef * KL(policy || reference) to the loss (GRPO-style, in the loss)
+    kl_coef: float = 0.001            # GRPO used 0.04; it shares the policy loss's C*B scaling, so it means the same
+    kl_type: str = "k3+"              # verl kl_penalty: "k3+" = k3 value (logged) with the k2 gradient (trained)
+    kl_ref: str = "init"              # "init": init_adapter loaded as a frozen "ref" adapter; "base": adapter disabled
 
 
 @dataclass(frozen=True)
@@ -54,13 +59,35 @@ class Model:
     max_train_tokens: int = 32768     # a try with a longer segment is not trained (still counted in B)
     log_mismatch: bool = True         # trainer vs vLLM log-prob gap at temperature 1 (vLLM logprobs are raw)
     offload_ple: bool = False         # E4B: per-layer embeddings on CPU (see sft_train.py)
+    newline_runs: bool = False        # segments: splice newline runs of any length before <channel|> (segments.py)
+    newline_version: str = "model"    # with newline_runs: "model" keeps the sampled run, "template" the shown run
+    eos_swap: bool = False            # segments: a sampled <eos> shown as <|tool_response> joins (exact, <eos> untrained)
+    args_splice: bool = False         # segments: the same tool call with re-ordered arguments joins (sampled order kept)
+
+    def __post_init__(self):
+        if self.newline_version not in ("model", "template"):
+            raise ValueError(f"model.newline_version: 'model' or 'template', not {self.newline_version!r}")
+        if self.newline_version == "template" and not self.newline_runs:
+            raise ValueError("model.newline_version: template needs model.newline_runs: true")
 
 
 @dataclass(frozen=True)
 class Eval:
     every: int = 5                    # holdout eval every N steps (0 = never)
-    tasks: str = "holdout"
+    tasks: str = "holdout"            # Kaggle test tasks (local Docker)
     tries: int = 3
+    final: bool = False               # also test the final policy (the last step's adapter_out), in step_<steps>/
+    outside_tasks: str | None = None  # ids file of outside (SWE-rebench) test tasks, run on outside_docker_host
+    outside_jsonl: str | None = None  # their task rows (docker_image, issue text); TASKS_JSONL of that run
+    outside_docker_host: str | None = None   # e.g. unix socket of the SSH tunnel to the sandbox VM
+    outside_remote: str = "revideo"   # ssh host of that VM (outside.py checks its free RAM before each sandbox)
+
+
+@dataclass(frozen=True)
+class Scan:
+    every: int = 0                    # every N steps (k > 0): tries on the scan tasks not yet in the pool (0 = never)
+    tasks: str = ""                   # manifest selector or ids file; the pool grows by the ones solved in the clock
+    tries: int = 2
 
 
 @dataclass(frozen=True)
@@ -73,6 +100,7 @@ class RLConfig:
     optim: Optim = field(default_factory=Optim)
     model: Model = field(default_factory=Model)
     eval: Eval = field(default_factory=Eval)
+    scan: Scan = field(default_factory=Scan)
     steps: int = 30
     out_root: str = "runs/rl"
     gpu_hold: bool = True             # touch /tmp/gpu_hold while running (the screen pipelines wait on it)
@@ -92,7 +120,7 @@ class RLConfig:
         return json.loads(json.dumps(dataclasses.asdict(self)))   # plain lists/dicts: safe to dump and reload
 
 
-_SECTIONS = {"rollout": Rollout, "algo": Algo, "optim": Optim, "model": Model, "eval": Eval}
+_SECTIONS = {"rollout": Rollout, "algo": Algo, "optim": Optim, "model": Model, "eval": Eval, "scan": Scan}
 
 
 def _build(cls, d: dict, where: str):
@@ -135,11 +163,20 @@ def validate(cfg: RLConfig) -> None:
         raise ValueError("rollout.tries must be >= 2: the advantage needs a group baseline")
     if r.concurrency % r.tries:
         raise ValueError(f"rollout.concurrency ({r.concurrency}) must be a multiple of tries ({r.tries})")
+    if r.nudge_penalty < 0:
+        raise ValueError(f"rollout.nudge_penalty ({r.nudge_penalty}) must be >= 0")
     if a.adv_estimator not in advantage.SUPPORTED:
         raise ValueError(f"algo.adv_estimator {a.adv_estimator!r} not in {sorted(advantage.SUPPORTED)}")
     if a.loss_agg_mode not in losses.ALLOWED_AGG:
         raise ValueError(f"algo.loss_agg_mode {a.loss_agg_mode!r} not in {sorted(losses.ALLOWED_AGG)}")
     if a.ppo_epochs < 1 or a.min_group_size < 2 or a.loss_scale_factor <= 0:
         raise ValueError("algo: ppo_epochs >= 1, min_group_size >= 2, loss_scale_factor > 0")
+    if a.use_kl_loss and (a.kl_coef < 0 or a.kl_type not in losses.KL_TYPES or a.kl_ref not in ("init", "base")):
+        raise ValueError(f"algo: kl_coef >= 0, kl_type in {sorted(losses.KL_TYPES)}, kl_ref in ['base', 'init']")
     if cfg.optim.lr <= 0 or cfg.steps < 1:
         raise ValueError("optim.lr > 0 and steps >= 1")
+    e = cfg.eval
+    if bool(e.outside_tasks) != bool(e.outside_jsonl) or (e.outside_tasks and not e.outside_docker_host):
+        raise ValueError("eval.outside_tasks, outside_jsonl and outside_docker_host go together")
+    if cfg.scan.every and (not cfg.scan.tasks or cfg.scan.tries < 1):
+        raise ValueError("scan.every needs scan.tasks and scan.tries >= 1")

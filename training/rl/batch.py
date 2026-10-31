@@ -34,7 +34,8 @@ class Batch:
 
 
 def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
-         newline_ids: frozenset, channel_id: int) -> Batch:
+         newline_ids: frozenset, channel_id: int, newline_runs: bool = False,
+         rules: seg_mod.JoinRules | None = None) -> Batch:
     valid = [r for r in rollouts if not r.exclude]
     adv = advantage.compute([r.reward for r in valid], [r.task for r in valid], algo.adv_estimator,
                             algo.norm_adv_by_std, algo.min_group_size)
@@ -46,17 +47,20 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
     stats = Counter()
     for r in rollouts:
         info = {"rollout_id": r.rollout_id, "task": r.task, "kind": r.outcome.kind, "exclude": r.exclude,
-                "reward": r.reward, "adv": adv_of.get(r.rollout_id), "n_calls": len(r.calls), "segments": 0}
+                "reward": r.reward, "adv": adv_of.get(r.rollout_id), "n_calls": len(r.calls), "segments": 0,
+                "nudges": r.nudges}
         b.tries.append(info)
         stats[f"kind:{r.outcome.kind}"] += 1
         if r.exclude:
             stats[f"excluded:{r.exclude}"] += 1
             continue
+        stats["nudges"] += r.nudges
+        stats["nudged_tries"] += r.nudges > 0
         a = adv_of[r.rollout_id]
         if a == 0:
             stats["zero_adv"] += 1
             continue
-        segs = seg_mod.split(r.calls, newline_ids, channel_id)
+        segs = seg_mod.split(r.calls, newline_ids, channel_id, newline_runs, rules)
         seg_mod.check(segs, r.calls)
         if max(len(s) for s in segs) > max_train_tokens:
             stats["too_long"] += 1
@@ -65,6 +69,11 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
         info["segments"] = len(segs)
         stats["trained_tries"] += 1
         stats["swaps"] += sum(s.n_swaps for s in segs)
+        if rules is not None and rules.active:
+            stats["dropped_targets"] += sum(len(s.dropped) for s in segs)
+            for s in segs:
+                for kind, n in s.joins.items():
+                    stats[f"join:{kind}"] += n
         for s in segs:
             b.segments.append({"rollout_id": r.rollout_id, "adv": a, "ids": s.ids, "mask": s.mask,
                                "old_logp": s.old_logp})
@@ -89,3 +98,19 @@ def tokenizer_ids(tok) -> tuple[frozenset, int]:
     if not newline:
         raise ValueError("tokenizer has no newline-only tokens")
     return newline, channel
+
+
+def join_rules(tok, model) -> seg_mod.JoinRules | None:
+    """The optional segment joins of a model config (newline_version / eos_swap / args_splice), None when all off."""
+    if model.newline_version == "model" and not model.eos_swap and not model.args_splice:
+        return None
+    ids = {t: tok.convert_tokens_to_ids(t) for t in ("<eos>", "<|tool_response>", "<|tool_call>", "<tool_call|>")}
+    if any(v is None or v == tok.unk_token_id for v in ids.values()):
+        raise ValueError(f"tokenizer lacks a join token: {ids}")
+    return seg_mod.JoinRules(
+        newline_template=model.newline_version == "template",
+        eos_id=ids["<eos>"] if model.eos_swap else None,
+        tool_response_id=ids["<|tool_response>"] if model.eos_swap else None,
+        tool_call_id=ids["<|tool_call>"] if model.args_splice else None,
+        tool_call_end_id=ids["<tool_call|>"] if model.args_splice else None,
+        decode=tok.decode if model.args_splice else None)

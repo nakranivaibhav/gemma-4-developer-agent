@@ -20,9 +20,11 @@ case "$PAT" in
           echo "jgrep: a '\\|' pattern matches a literal backslash-pipe and would return a FALSE ZERO." >&2
           exit 2 ;;
 esac
-HITS=$(grep -cE "$PAT" "$J" || true)
+# -a: a crash left 950 NUL bytes at the start of journal.md line 318 (2026-10-29); without -a grep calls the
+# file binary and silently prints no matching line after that point (another FALSE ZERO).
+HITS=$(grep -caE "$PAT" "$J" || true)
 if [ "$HITS" -eq 0 ]; then
   echo "--- 0 hit(s) for ERE /$PAT/ — absence here is absence of this REGEX in this FILE only." >&2
 fi
-grep -nE "$PAT" "$J" | head -"$N" | cut -c1-"$W"
+grep -naE "$PAT" "$J" | tr -d '\000' | head -"$N" | cut -c1-"$W"
 echo "--- $HITS hit(s), showing <=$N, truncated to ${W} chars; sed -n 'Np' $J for a full line ---"

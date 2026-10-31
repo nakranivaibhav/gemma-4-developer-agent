@@ -18,6 +18,9 @@ from pathlib import Path
 from . import reward
 
 ADAPTER_KEY = "adapters/main_lora/adapter_model.safetensors"   # run_tasks.py pins sha256[:16] of every agent file
+# ADK's history-compaction call (google/adk/apps/llm_event_summarizer.py) sends none of the agent's sampling params:
+# the server samples it at its defaults (temperature 1.0, top_k 64, top_p 0.95), not at the policy the trainer scores.
+SUMMARY_PROMPT = "The following is a conversation history between a user and an AI"
 
 
 @dataclass
@@ -28,16 +31,27 @@ class Rollout:
     outcome: reward.Outcome
     calls: list[dict] = field(default_factory=list)   # tito records in call order
     exclude: str | None = None                          # why the try is not used; None = used
+    nudges: int = 0                                     # continuation nudges in the trace (counted when penalised)
+    nudge_penalty: float = 0.0
 
     @property
     def reward(self) -> float | None:
-        return None if self.exclude else self.outcome.reward
+        return None if self.exclude else self.outcome.reward - self.nudge_penalty * self.nudges
+
+
+def is_summary_call(request: dict) -> bool:
+    msgs = (request or {}).get("messages") or []
+    return len(msgs) == 1 and str(msgs[0].get("content") or "").startswith(SUMMARY_PROMPT)
 
 
 def read_capture(path: str | Path) -> tuple[dict[str, list[dict]], dict]:
-    """rollout_id -> [{"utc", "status", "prompt_ids", ...} | {"error"}], plus counts."""
+    """rollout_id -> [{"utc", "status", "prompt_ids", ...} | {"error"}], plus counts.
+
+    Compaction-summary calls are left out (counted in stats["summary"]): sampled off-policy, see SUMMARY_PROMPT. The
+    call after one starts a new segment anyway (its prompt holds the summary, not the old history), where the
+    summary text is context without loss."""
     by_id: dict[str, list[dict]] = defaultdict(list)
-    stats = {"calls": 0, "untagged": 0}
+    stats = {"calls": 0, "untagged": 0, "summary": 0}
     with gzip.open(path, "rt") as fh:
         for line in fh:
             row = json.loads(line)
@@ -45,6 +59,9 @@ def read_capture(path: str | Path) -> tuple[dict[str, list[dict]], dict]:
             rid = row.get("rollout_id")
             if not rid:
                 stats["untagged"] += 1
+                continue
+            if is_summary_call(row.get("request")):
+                stats["summary"] += 1
                 continue
             tito = row.get("tito") or {"error": f"no tito record (status {row.get('status')})"}
             by_id[rid].append({"utc": row["utc"], "status": row.get("status"), **tito})
@@ -68,7 +85,8 @@ def adapter_sha(row: dict) -> str | None:
 
 
 def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: str,
-          allow_untagged: int = 0, capture_stats: dict | None = None) -> list[Rollout]:
+          allow_untagged: int = 0, capture_stats: dict | None = None, nudge_penalty: float = 0.0,
+          root: Path = Path(".")) -> list[Rollout]:
     if capture_stats and capture_stats.get("untagged", 0) > allow_untagged:
         raise ValueError(f"{capture_stats['untagged']} captured calls carry no rollout id (ROLLOUT_TAG off?)")
     seen, out = set(), []
@@ -90,6 +108,8 @@ def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: s
             ro.exclude = "tito_missing"
         elif any(c["prompt_ids"] == ro.calls[0]["prompt_ids"] for c in ro.calls[1:]):
             ro.exclude = "restarted"          # a resumed rollout re-ran this try: two attempts share the id
+        if nudge_penalty and not ro.exclude:
+            ro.nudges, ro.nudge_penalty = reward.nudges(r, root), nudge_penalty
         out.append(ro)
     orphans = set(capture) - seen
     if orphans:

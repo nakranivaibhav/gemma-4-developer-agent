@@ -131,6 +131,6 @@ def test_capture_reads_back_into_tries(stack):
     subprocess.run([str(PY), "-I", str(tmp / "client.py"), str(px), str(ROOT / "kits/swe-agent/run")],
                    check=True, timeout=120, capture_output=True)
     cap, stats = rollouts.read_capture(tmp / "full.jsonl.gz")
-    assert stats == {"calls": 31, "untagged": 1}
+    assert stats == {"calls": 31, "untagged": 1, "summary": 0}
     assert sorted(cap) == sorted(f"run_p{i}/task{i % 2}" for i in range(6))
     assert all(len(v) == 5 for v in cap.values())

@@ -1,6 +1,7 @@
 """GPU tests (RL_GPU_TESTS=1). The real E2B policy (int4 unpacked + e2b_sft_v1 adapter) is loaded once.
 Data: runs/tito_smoke1 (4 real TITO tries of one tune task under that adapter; local, not in the repo)."""
 import gzip
+from types import SimpleNamespace
 import json
 from collections import defaultdict
 
@@ -153,3 +154,56 @@ def test_one_update_on_a_32k_segment_fits(policy):
           f"{out['epochs'][0]['seconds']} s")
     assert out["epochs"][0]["grad_norm"] > 0 and peak < 31.0
     opt.zero_grad(set_to_none=True)
+
+
+def test_kl_reference_adapter_on_the_real_policy(policy):
+    """RefScorer with the SFT adapter as "ref" on the real E2B policy: train mode and the 410 trainable tensors
+    survive, step-0 KL is exactly 0, a policy-only nudge moves the KL off 0 and leaves the reference unchanged, and a
+    backward on a 4k-token segment stays checkpointed (2026-10-30: in eval mode a 2.4k segment peaked at 25.6 GB)."""
+    from training import gemma_lora
+    from training.rl import losses
+    from training.rl.train_step import RefScorer
+    from verl.trainer.ppo.core_algos import kl_penalty
+    model, score = policy
+    before = {n for n, p in model.named_parameters() if p.requires_grad}
+    ref = RefScorer(model, score, ADAPTER)
+    assert model.training and {n for n, p in model.named_parameters() if p.requires_grad} == before
+    s = min((x for x in spliced_segments() if len(x.ids) >= 4000), key=len)
+    sd = {"ids": s.ids[-4000:], "mask": s.mask[-4000:]}   # the tail: a segment's first 4k is all prompt, no targets
+    m = torch.tensor(sd["mask"][1:], device="cuda").bool()
+    with torch.no_grad(), gemma_lora.sdpa_ctx():
+        r0, = ref([sd], 0.7)
+        p0, _ = score(sd["ids"], sd["mask"], 0.7)
+    assert torch.equal(r0, p0)
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated() / 1e9
+    with gemma_lora.sdpa_ctx():
+        lp, _ = score(sd["ids"], sd["mask"], 0.7)
+        cfg = losses.make_config(SimpleNamespace(policy_loss="vanilla", loss_agg_mode="seq-mean-token-sum-norm",
+                                                 loss_scale_factor=4096.0, clip_ratio_low=0.2, clip_ratio_high=0.2,
+                                                 clip_ratio_c=3.0), 1, int(m.sum()))
+        losses.kl_segment_loss(lp, r0, m, cfg)[0].backward()
+    extra = torch.cuda.max_memory_allocated() / 1e9 - base
+    model.zero_grad(set_to_none=True)
+    print(f"\n4k-token KL backward: +{extra:.1f} GB over {base:.1f} GB allocated")
+    assert extra < 6.0
+    nudged = {}
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if ".default." in n and "lora_B" in n:
+                nudged[n] = p.detach().clone()
+                p.mul_(1.2)
+    try:
+        with torch.no_grad(), gemma_lora.sdpa_ctx():
+            r1, = ref([sd], 0.7)
+            p1, _ = score(sd["ids"], sd["mask"], 0.7)
+        kl = kl_penalty(p1[m], r1[m], "k3").mean().item()
+        print(f"nudged policy: mean KL {kl:.3e}")
+        assert torch.equal(r1, r0) and kl > 1e-4
+    finally:
+        with torch.no_grad():
+            for n, p in model.named_parameters():
+                if n in nudged:
+                    p.copy_(nudged[n])
+    assert {n for n, p in model.named_parameters() if p.requires_grad} == before
+

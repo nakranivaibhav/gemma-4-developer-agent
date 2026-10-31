@@ -29,3 +29,32 @@ command. Live search 2026-10-27 (prices move; filter >=32 cpu, >=60 GB RAM, >=50
 Setup on a fresh VM (~1-2 h first time): Docker, uv envs (harness, vLLM), E2B weights, repo + task jsonl + graphs
 (R2), build swebench-sandbox-local, create gemma-tarpit network, then the usual run with lower concurrency for RAM.
 Account is prepaid (credit $0 on 2026-10-27). Rent only after the user's go on a quoted price; destroy when done.
+
+## Update 2026-10-31: Docker-in-Docker on Vast, and a two-box RL layout
+Vast container instances cannot run Docker inside: their technical FAQ says "Docker-in-Docker is disabled for
+security" (https://docs.vast.ai/guides/reference/faq/technical). VM instances (`vms_enabled`) can. Rootless
+Podman/Docker inside a container instance is untested here; it usually needs the outer container's seccomp/AppArmor
+relaxed, and Vast's VM page lists even process tracing as VM-only.
+
+Two layouts for an RL run on rented GPUs, both keeping Docker sandboxes:
+1. One VM box runs everything (`rollout.docker_host: null`).
+2. A normal (container) GPU box runs vLLM, the capture proxy, the harness and the trainer; a VM box runs only the
+   sandboxes, reached through `rollout.docker_host` = an SSH-tunnelled Docker socket (`vm_tunnel.sh`), the same path
+   the outside test tasks use on revideo today. Opens the much larger normal-instance market (24 4x5090 offers today
+   vs 1-2 as VMs).
+
+Live search 2026-10-31 08:30Z (prices include 300 GB disk; sandbox hosts 500 GB):
+
+| layout | offer | $/h | notes |
+|---|---|---|---|
+| one VM box | 4x RTX 4090 48 GB, 128 vCPU EPYC 7V73X, 504 GB, Romania | 3.61 | rel 0.998, max rental 6 days |
+| one VM box | 4x RTX 5090, 128 vCPU, 252 GB, Sichuan CN | 1.92 | China network risk (Docker Hub, HF, GitHub) |
+| one VM box? | 4x RTX 5090, 192 vCPU EPYC 9654, 252 GB, Sweden | 2.89 | shown vms_enabled but not returned by the `vms_enabled=true` filter: check at rental |
+| GPU box | 4x RTX 5090, 128 vCPU, 252 GB, California (container) | 2.44 | rel 0.987 |
+| GPU box | 4x RTX 5090, 192 vCPU, 756 GB, Pennsylvania (container) | 2.71 | rel 0.997 |
+| sandbox host | 64 vCPU EPYC 7B13, 126 GB, 2x RTX 3090 unused, Quebec (VM) | 0.99 | rel 0.996 |
+| sandbox host | 64 vCPU Xeon E5-2683 v4 (2016), 504 GB, 2x RTX 5060 Ti unused, Texas (VM) | 0.77 | old cores: slower rollouts |
+
+Sandbox CPU sizing: a v3 rollout (200 tries) used ~10,400 CPU-thread-seconds (12 threads of the local Ryzen 5 7600X at
+~90% for ~16 min), ~52 per try. 64 EPYC Zen 3 threads are ~3.5x that: est. 5-6 min per rollout; 128 threads: the
+rollout is bound by its slowest try instead. Estimates, not measured. Nothing rented.

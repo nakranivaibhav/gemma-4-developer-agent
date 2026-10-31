@@ -36,7 +36,18 @@ def test_read_capture_groups_by_rollout_and_orders_by_time(tmp_path):
                       {"utc": 3.0, "status": 200, "request": {}, "response": {}}])
     cap, stats = R.read_capture(p)
     assert [c["prompt_ids"] for c in cap["r/a"]] == [a0["prompt_ids"], a1["prompt_ids"]]
-    assert stats == {"calls": 4, "untagged": 1}
+    assert stats == {"calls": 4, "untagged": 1, "summary": 0}
+
+
+def test_compaction_summary_calls_are_left_out(tmp_path):
+    p = tmp_path / "c.jsonl.gz"
+    a0, a1 = call(SYS, [10, 50]), call([4, 5], [20, 106])
+    summ = cap_row("r/a", call([7], [8, 106]), 1.5)
+    summ["request"] = {"messages": [{"role": "user", "content": R.SUMMARY_PROMPT + " ... summarize"}]}
+    write_capture(p, [cap_row("r/a", a0, 1.0), summ, cap_row("r/a", a1, 2.0)])
+    cap, stats = R.read_capture(p)
+    assert [c["prompt_ids"] for c in cap["r/a"]] == [a0["prompt_ids"], a1["prompt_ids"]]
+    assert stats == {"calls": 3, "untagged": 0, "summary": 1}
 
 
 def test_failed_call_has_error_record(tmp_path):

@@ -1,0 +1,63 @@
+# RL v3 for Gemma 4 E2B (2026-10-31, user-agreed): v2 again from base E2B (zero-init LoRA), same pool, scan, sampling,
+# lr and final test, with three changes after v2 collapsed into text answers from step ~18 (decision_probe_r2: the
+# drift away from tool calls ran from step 0; by step 29, 29 of 54 solved tries had been nudged):
+#   1. rollout.nudge_penalty 0.2: training reward -= 0.2 per continuation nudge (reward.py); no-submit = -0.6.
+#   2. KL to the start policy, kl_coef 0.05 (kl_coef sizing on the v2 step-16 slice: |grad KL| ~0.18 vs policy
+#      grad 0.023 at a drift of 0.05 KL/token, so 0.05 puts the leash at ~40% of the policy push there; 0 at step 0).
+#   3. the segment-join switches v2 used from step 17 (template newline runs + eos swap, no args splice) from step 0.
+# Run: runs/rl_e2b_v3/run.sh (detached, under the watchdog)
+name: e2b_v3
+init_adapter: runs/rl/base_init/adapter          # zero-init LoRA r64 (sha 760298aaeb24c2d3) = base E2B outputs
+base_agent: agents/rl_start_e2b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64 (read from here)
+steps: 30
+
+rollout:
+  tasks: training/rl/pools/e2b_v2_start.txt       # the starting pool (copied to runs/rl/e2b_v3/pool.txt)
+  tries: 8                                        # group size
+  concurrency: 96                                 # tries at once (multiple of tries)
+  spec: ""                                        # plain decoding
+  docker_host: null                               # Kaggle tasks: local Docker
+  nudge_penalty: 0.2                              # per continuation nudge (v2 had none)
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla                            # one update per batch: ratio exactly 1 (= REINFORCE)
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true
+  ppo_epochs: 1
+  use_kl_loss: true
+  kl_coef: 0.05
+  kl_type: k3+
+  kl_ref: init                                    # the zero-init adapter = base E2B
+
+optim:
+  lr: 2.0e-5                                      # v1 ran 5e-6 (adapter moved ~4% of SFT's norm in 10 steps)
+  max_grad_norm: 1.0
+
+model:
+  max_train_tokens: 32768
+  log_mismatch: true
+  newline_runs: true                              # join switches chosen by the join probe (runs/rl/join_probe/step15.json)
+  newline_version: template
+  eos_swap: true
+  args_splice: false
+
+eval:
+  every: 0                                        # no mid-run test checks
+  final: true                                     # test the final policy after step 29 (in step_0030/)
+  tasks: data/outside/test_v1/test_v1_kaggle.ids  # 46 Kaggle holdout tasks, local
+  tries: 2
+  outside_tasks: data/outside/test_v1/test_v1_outside.ids   # 90 outside held-out tasks, sandboxes on revideo
+  outside_jsonl: data/outside/test_v1/test_v1_outside.jsonl # 22 with repaired issue text
+  outside_docker_host: unix:///home/vaibhav/data/revideo-docker.sock
+  outside_remote: revideo
+
+scan:
+  every: 10                                       # steps 10 and 20
+  tasks: training/rl/pools/kaggle_tune77.txt      # tasks already in the pool are skipped
+  tries: 2
+
+wandb:
+  entity: local-research-group
+  project: gemma 4

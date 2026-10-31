@@ -50,7 +50,7 @@ def ledger_count(ledger: Path, run_ids: list[str]) -> int:
     return n
 
 
-def hist_env(cfg, agent_dir: Path, ledger: Path, label: str) -> dict:
+def hist_env(cfg, agent_dir: Path, ledger: Path, label: str, extra: dict | None = None) -> dict:
     env = dict(os.environ)
     env.update(MODEL_DIR=cfg.model.model_dir, LEDGER=str(ledger), LOG_PROXY_TITO="1", ROLLOUT_TAG="1",
                SAMPLE_TAG="p", SERVE_AGENT=str(agent_dir), RUN_LABEL=label)
@@ -60,7 +60,14 @@ def hist_env(cfg, agent_dir: Path, ledger: Path, label: str) -> dict:
         env["SPEC"] = cfg.rollout.spec         # "" = plain decoding
     if cfg.rollout.docker_host:
         env["DOCKER_HOST"] = cfg.rollout.docker_host
+    env.update(extra or {})                    # e.g. outside test tasks: their task file and the sandbox VM
     return env
+
+
+def outside_env(ev) -> dict:
+    """hist.sh env for outside (SWE-rebench) tasks: their own task rows, sandboxes on the VM behind the tunnel."""
+    return {"TASKS_JSONL": str(ROOT / ev.outside_jsonl), "DOCKER_HOST": ev.outside_docker_host,
+            "OUTSIDE_REMOTE": ev.outside_remote, "OUTSIDE_RAM_GATE_GB": "8", "OUTSIDE_DISK_FLOOR_GB": "50"}
 
 
 def remove_leftover_sandboxes(run_ids: list[str], env: dict, runner=subprocess.run) -> int:
@@ -76,7 +83,7 @@ def remove_leftover_sandboxes(run_ids: list[str], env: dict, runner=subprocess.r
 
 
 def run(cfg, agent_dir: Path, prefix: str, ids: list[str], tries: int, ledger: Path, task_file: Path,
-        label: str, attempts: int = 2, runner=subprocess.run) -> RolloutRun:
+        label: str, attempts: int = 2, runner=subprocess.run, extra_env: dict | None = None) -> RolloutRun:
     task_file.write_text("\n".join(ids) + "\n")
     run_ids = [f"{prefix}_p{k}" for k in range(1, tries + 1)]
     expected = len(ids) * tries
@@ -86,7 +93,7 @@ def run(cfg, agent_dir: Path, prefix: str, ids: list[str], tries: int, ledger: P
     for attempt in range(attempts):            # a relaunch with the same run ids resumes (finished tasks are skipped)
         if ledger_count(ledger, run_ids) >= expected:
             break
-        env = hist_env(cfg, agent_dir, ledger, label)
+        env = hist_env(cfg, agent_dir, ledger, label, extra_env)
         remove_leftover_sandboxes(run_ids, env, runner)
         runner(["bash", "kits/swe-agent/experiments/hist.sh", str(agent_dir), prefix, str(task_file), str(tries),
                 str(total)], cwd=ROOT, env=env, check=False)

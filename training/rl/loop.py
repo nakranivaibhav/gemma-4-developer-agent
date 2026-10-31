@@ -1,13 +1,19 @@
 """The RL loop: for each step k, with policy vk (init adapter for k = 0, else step k-1's adapter_out):
 
   agent    copy the base agent with vk as adapters/main_lora                  -> step_k/agent/, policy sha
-  eval     (every eval.every steps) vk on the holdout tasks                   -> step_k/eval.done
-  rollout  rollout.tries tries of every task, TITO capture, own ledger        -> runs/rl_<name>_s<k>_p*/, ledger
+  eval     (every eval.every steps) vk on the test tasks: Kaggle ones local,
+           outside ones (eval.outside_tasks) on the sandbox VM                -> step_k/eval.done
+  scan     (every scan.every steps, k > 0) scan.tries tries of the scan tasks
+           not in the pool; the ones solved in the clock join the pool       -> <run>/pool.txt, step_k/scan.done
+  rollout  rollout.tries tries of every POOL task, TITO capture, own ledger   -> runs/rl_<name>_s<k>_p*/, ledger
   batch    reward, advantage (verl), segments                                 -> step_k/batch.json.gz
   train    one update in a fresh process                                      -> step_k/adapter_out/ = v(k+1)
 
 usage: uv run python -m training.rl.loop --config training/configs/rl_e2b_v1.yaml [--set k=v ...] [--max-steps N]
 Launch detached under tools/run_with_watchdog.py (CLAUDE.md "Long runs"); stop gracefully: touch <run_dir>/STOP.
+
+The pool starts as rollout.tasks (written to <run>/pool.txt at the first prepare) and only grows. With eval.final the
+final policy (step N-1's adapter_out) gets agent + eval in step_N/ after the last step.
 
 Every phase writes its artifacts, then step_k/<phase>.done (artifact-then-mark), so a killed loop resumes at the
 first missing marker. A rollout relaunched with the same run ids skips the tries already in the ledger; a try
@@ -28,7 +34,7 @@ import yaml
 
 from . import batch as batch_mod, config as C, gpu, publish, reward, rollout, rollouts
 
-PHASES = ("agent", "eval", "rollout", "batch", "train")
+PHASES = ("agent", "eval", "scan", "rollout", "batch", "train")
 
 
 def utc() -> str:
@@ -43,6 +49,7 @@ class Loop:
         self.impl = {p: getattr(self, f"_{p}") for p in PHASES}
         self.impl.update(impl or {})
         self._tok = None
+        self._tokenizer = None
 
     # ------------------------------------------------------------------ paths
     def step_dir(self, k: int) -> Path:
@@ -58,6 +65,16 @@ class Loop:
     def eval_due(self, k: int) -> bool:
         return bool(self.cfg.eval.every) and k % self.cfg.eval.every == 0
 
+    def scan_due(self, k: int) -> bool:
+        return bool(self.cfg.scan.every) and k > 0 and k % self.cfg.scan.every == 0
+
+    @property
+    def pool_file(self) -> Path:
+        return self.dir / "pool.txt"
+
+    def pool(self) -> list[str]:
+        return self.pool_file.read_text().split()
+
     # ------------------------------------------------------------------ driver
     def prepare(self, force: bool = False):
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -66,6 +83,10 @@ class Loop:
         if saved.exists() and saved.read_text() != now and not force:
             raise SystemExit(f"{saved} differs from this config; resume with the same config or pass --force")
         saved.write_text(now)
+        if not self.pool_file.exists():
+            ids = rollout.task_ids(self.cfg.rollout.tasks)
+            rollout.check_train_only(ids)
+            self.pool_file.write_text("\n".join(ids) + "\n")
 
     def run(self, max_steps: int | None = None) -> int:
         done = 0
@@ -80,14 +101,20 @@ class Loop:
                 break
             self.run_step(k)
             done += 1
+        last = self.cfg.steps
+        if self.cfg.eval.final and (self.step_dir(last - 1) / "done").exists() \
+                and not (self.step_dir(last) / "done").exists() and not (self.dir / "STOP").exists():
+            self.run_step(last, phases=("agent", "eval"), final=True)   # test the final policy
         return done
 
-    def run_step(self, k: int):
+    def run_step(self, k: int, phases=PHASES, final: bool = False):
         sd = self.step_dir(k)
         sd.mkdir(parents=True, exist_ok=True)
-        summary = {"step": k}
-        for phase in PHASES:
-            if phase == "eval" and not self.eval_due(k):
+        summary = {"step": k, **({"final": True} if final else {})}
+        for phase in phases:
+            if phase == "eval" and not (final or self.eval_due(k)):
+                continue
+            if phase == "scan" and not self.scan_due(k):
                 continue
             marker = sd / f"{phase}.done"
             if marker.exists():
@@ -114,41 +141,88 @@ class Loop:
     def _policy_sha(self, sd) -> str:
         return json.loads((sd / "agent.done").read_text())["policy_sha"]
 
-    def _rollout_tasks(self, prefix, sd, ids, tries, label):
+    def _rollout_tasks(self, prefix, sd, ids, tries, label, extra_env=None):
         gpu.wait_free(self.cfg.rollout.need_gpu_mb, log=self.log)
-        return rollout.run(self.cfg, sd / "agent", prefix, ids, tries, self.ledger, sd / f"{prefix}.tasks", label)
+        return rollout.run(self.cfg, sd / "agent", prefix, ids, tries, self.ledger, sd / f"{prefix}.tasks", label,
+                           extra_env=extra_env)
+
+    def _stalls(self, prefix) -> int:
+        """Tool calls the patched parser had to rescue (kits/swe-agent/serve/patch_gemma4_parser.py): each would hang
+        the scorer's vLLM 0.19.1. The drift check while RL runs without a KL penalty (user, 2026-10-29)."""
+        log = C.ROOT / "runs" / "logs" / f"serve_{prefix}.log"
+        n = log.read_text(errors="replace").count("GEMMA4_PARSER_STALL") if log.exists() else 0
+        if n:
+            self.log(f"PARSER_STALL_ALERT {prefix}: {n} malformed tool call(s) that would hang the Kaggle scorer")
+        return n
+
+    def _scored(self, run_ids) -> tuple[list[dict], list]:
+        rows = rollouts.read_ledger(self.ledger, set(run_ids))
+        return rows, [reward.classify(r) for r in rows]
 
     def _eval(self, k, sd):
-        ids = rollout.task_ids(self.cfg.eval.tasks)
-        rr = self._rollout_tasks(f"rl_{self.cfg.name}_e{k:04d}", sd, ids, self.cfg.eval.tries,
-                                 f"rl={self.cfg.name} step={k} eval")
-        rows = rollouts.read_ledger(self.ledger, set(rr.run_ids))
-        oc = [reward.classify(r) for r in rows]
-        ok = [o for o in oc if not o.excluded]
-        return {"tries": len(rows), "expected": rr.expected, "excluded": len(rows) - len(ok),
-                "solved_in_clock": sum(o.reward for o in ok), "rate": round(sum(o.reward for o in ok) / len(ok), 4)
-                if ok else None, "run_ids": rr.run_ids}
+        ev, name = self.cfg.eval, self.cfg.name
+        parts = [("kaggle", f"rl_{name}_e{k:04d}", rollout.task_ids(ev.tasks), None)]
+        if ev.outside_tasks:
+            parts.append(("outside", f"rl_{name}_f{k:04d}", rollout.task_ids(ev.outside_tasks), rollout.outside_env(ev)))
+        out, tot = {}, {"tries": 0, "expected": 0, "excluded": 0, "solved_in_clock": 0, "parser_stalls": 0}
+        for part, prefix, ids, env in parts:
+            rr = self._rollout_tasks(prefix, sd, ids, ev.tries, f"rl={name} step={k} eval={part}", env)
+            rows, oc = self._scored(rr.run_ids)
+            ok = [o for o in oc if not o.excluded]
+            d = {"tasks": len(ids), "tries": len(rows), "expected": rr.expected, "excluded": len(rows) - len(ok),
+                 "solved_in_clock": sum(o.reward for o in ok),
+                 "rate": round(sum(o.reward for o in ok) / len(ok), 4) if ok else None,
+                 "parser_stalls": self._stalls(prefix), "run_ids": rr.run_ids}
+            out[part] = d
+            for key in tot:
+                tot[key] += d[key]
+        n_ok = tot["tries"] - tot["excluded"]
+        return {**tot, "rate": round(tot["solved_in_clock"] / n_ok, 4) if n_ok else None, "parts": out}
+
+    def _scan(self, k, sd):
+        base = sd / "scan_pool_before.txt"            # the pool this scan started from (stable across a resume)
+        if not base.exists():
+            base.write_text("\n".join(self.pool()) + "\n")
+        pool = base.read_text().split()
+        cand = [t for t in rollout.task_ids(self.cfg.scan.tasks) if t not in set(pool)]
+        rollout.check_train_only(cand)
+        if not cand:
+            return {"candidates": 0, "added": [], "pool_size": len(pool)}
+        rr = self._rollout_tasks(f"rl_{self.cfg.name}_c{k:04d}", sd, cand, self.cfg.scan.tries,
+                                 f"rl={self.cfg.name} step={k} scan")
+        rows, oc = self._scored(rr.run_ids)
+        added = sorted({r["id"] for r, o in zip(rows, oc) if not o.excluded and o.reward} - set(pool))
+        new = pool + added
+        (sd / "pool_after_scan.txt").write_text("\n".join(new) + "\n")
+        self.pool_file.write_text("\n".join(new) + "\n")
+        return {"candidates": len(cand), "tries": len(rows), "expected": rr.expected,
+                "excluded": sum(o.excluded for o in oc), "solved_in_clock": sum(bool(o.reward) for o in oc),
+                "added": added, "pool_size": len(new), "parser_stalls": self._stalls(rr.prefix), "run_ids": rr.run_ids}
 
     def _rollout(self, k, sd):
-        ids = rollout.task_ids(self.cfg.rollout.tasks)
+        ids = self.pool()
         rollout.check_train_only(ids)
         rr = self._rollout_tasks(f"rl_{self.cfg.name}_s{k:04d}", sd, ids, self.cfg.rollout.tries,
                                  f"rl={self.cfg.name} step={k}")
         n = rollout.ledger_count(self.ledger, rr.run_ids)
         if n == 0:
             raise RuntimeError(f"step {k}: rollout produced no ledger rows (see runs/logs/serve_{rr.prefix}.log)")
-        return {"run_ids": rr.run_ids, "capture": str(rr.capture), "rows": n, "expected": rr.expected}
+        return {"parser_stalls": self._stalls(rr.prefix), "run_ids": rr.run_ids, "capture": str(rr.capture), "rows": n,
+                "expected": rr.expected, "pool_size": len(ids)}
 
     def _batch(self, k, sd):
         r = json.loads((sd / "rollout.done").read_text())
         cap, stats = rollouts.read_capture(r["capture"])
         rows = rollouts.read_ledger(self.ledger, set(r["run_ids"]))
-        ro = rollouts.build(rows, cap, self._policy_sha(sd), capture_stats=stats)
+        ro = rollouts.build(rows, cap, self._policy_sha(sd), capture_stats=stats,
+                            nudge_penalty=self.cfg.rollout.nudge_penalty, root=C.ROOT)
         nl, ch = self.tokenizer_ids()
-        b = batch_mod.make(ro, self.cfg.algo, self.cfg.model.max_train_tokens, self._policy_sha(sd), nl, ch)
+        b = batch_mod.make(ro, self.cfg.algo, self.cfg.model.max_train_tokens, self._policy_sha(sd), nl, ch,
+                           self.cfg.model.newline_runs, batch_mod.join_rules(self._tokenizer, self.cfg.model))
         with gzip.open(sd / "batch.json.gz", "wt") as fh:
             json.dump(b.to_dict(), fh)
-        return {**b.stats, "n_tries": b.n_tries, "n_tokens": b.n_tokens, "capture_calls": stats["calls"]}
+        return {**b.stats, "n_tries": b.n_tries, "n_tokens": b.n_tokens, "capture_calls": stats["calls"],
+                "summary_calls_dropped": stats.get("summary", 0)}
 
     def _train(self, k, sd):
         b = json.loads((sd / "batch.done").read_text())
@@ -166,7 +240,17 @@ class Loop:
                "--step-dir", str(sd), "--adapter-in", str(self.policy_in(k)), "--step", str(k)]
         if self.optim_in(k):
             cmd += ["--optim-in", str(self.optim_in(k))]
-        subprocess.run(cmd, cwd=C.ROOT, check=True)
+        # train_step prints nothing between model load and TRAIN_DONE (41 min at step 0); a heartbeat keeps the run's
+        # watchdog (idle limit 60 min) from killing a healthy step, as it did at step 1 of rl_e2b_v2 (2026-10-29)
+        proc, t0 = subprocess.Popen(cmd, cwd=C.ROOT), time.time()
+        beat = t0 + 300
+        while proc.poll() is None:
+            time.sleep(5)
+            if time.time() >= beat:
+                self.log(f"TRAIN step {k} running {int(time.time() - t0)} s")
+                beat += 300
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
         m = json.loads((sd / "train_metrics.json").read_text())
         return {k2: v for k2, v in m.items() if k2 != "epochs"} | {"epoch0": m["epochs"][0]}
 
@@ -174,7 +258,8 @@ class Loop:
     def tokenizer_ids(self):
         if self._tok is None:
             from transformers import AutoTokenizer
-            self._tok = batch_mod.tokenizer_ids(AutoTokenizer.from_pretrained(C.ROOT / self.cfg.model.model_dir))
+            self._tokenizer = AutoTokenizer.from_pretrained(C.ROOT / self.cfg.model.model_dir)
+            self._tok = batch_mod.tokenizer_ids(self._tokenizer)
         return self._tok
 
     def _prune(self, k):
