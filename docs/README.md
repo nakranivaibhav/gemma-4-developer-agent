@@ -21,7 +21,12 @@ Focus now: training only (curate SWE data, then RL). Kaggle submissions are park
 | [embeddings.md](embeddings.md) | The official node embeddings: what they are, why we cannot rebuild them, what they are worth to the agent; decision: random vectors for outside repos |
 | [training_prep.md](training_prep.md) | Local training data on hand, the tools that make it, open training steps |
 | [training_research.md](training_research.md) | Full research notes with links: datasets, Gemma 4 LoRA stack, RL frameworks |
-| [rl_notes.md](rl_notes.md) | RL on E2B in plain words: run 2 result and cause, run 3 changes, KL sizing, published KL values, DAPO/DeepSWE ideas to revisit (2026-10-31) |
+| [rl_notes.md](rl_notes.md) | RL on E2B in plain words: run 2 result and cause, run 3 changes, KL sizing, published KL values, DAPO/DeepSWE ideas; section 7: the run-5 collapse (entropy proxy, where the gradient went, ranked mitigations; `analysis/rl_run_probe.py`) (2026-11-03) |
+| [distillation_research.md](distillation_research.md) | How industry distills from open models (OPD, SWE trajectory SFT, logit KD), licences + Kaggle rules, teacher cost; fit for us (2026-11-02) |
+| [task_intake.md](task_intake.md) | The steps every new outside task goes through (source, gold, judge, manifest, triage, code size, filter, PR-text version, RL use; extra test steps; models), each with its rule and script (2026-11-02) |
+| [test_v3.md](test_v3.md) | The frozen local test set (120 tasks, 2026-11-02): Kaggle-like type × fix-size mix and PR text, the triage agent and its calibration, selection rules, gold + text checks, what is short |
+| [Kaggle Task Difficulty Map](https://claude.ai/artifact/75gxCWqCzaN8C4kiVScza2) | artifact: the 129 Kaggle tasks by task type (profile per type, clock tiers per type, fix size per type, every task by type, bug fixes up close); data in `results/task_map/`, code `analysis/task_features.py` (2026-11-02) |
+| [Kaggle Task Texts](https://claude.ai/artifact/9NfRz33Z9EcA2LWzFHSWvC) | artifact: all 129 Kaggle problem statements exactly as the agent reads them, words beyond the title vs our train texts, by repo, what the harness sends; page built by `analysis/kaggle_texts_page.py` (2026-11-02) |
 | [autopilot/](autopilot/README.md) | The Claude Code autopilot that drives the work: playbook, design, decision cards |
 
 ## Facts the docs assume
@@ -37,3 +42,4 @@ Focus now: training only (curate SWE data, then RL). Kaggle submissions are park
 - **Run ledger:** every task run is one row in `results/task_runs.jsonl`, with its settings pinned in the row.
 - **Machine:** RTX 5090 32 GB, 12 CPU cores, 93 GB RAM, 122 GB free disk (2026-10-17), no CUDA compiler.
 - [Sandbox hosting options](sandbox_hosting_options.md) — parked: ephemeral big VM vs Modal vs Cloudflare for task containers (2026-10-27)
+- [QA: run-4 trainer changes](qa_trainer_multigpu_2026-11-01.md) — adversarial QA 2026-11-01: real-model 2-rank DDP matches 1 process only with DDP broadcast_buffers off; the FSDP CPU test was really DDP; sampler/loop defects; every trial-run and rl_notes number re-derived

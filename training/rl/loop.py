@@ -6,6 +6,8 @@
   scan     (every scan.every steps, k > 0) scan.tries tries of the scan tasks
            not in the pool; the ones solved in the clock join the pool       -> <run>/pool.txt, step_k/scan.done
   rollout  rollout.tries tries of every POOL task, TITO capture, own ledger   -> runs/rl_<name>_s<k>_p*/, ledger
+           (sampling.groups > 0: dynamic sampling instead, training/rl/sampler.py: groups from the pool and the
+           outside candidates until that many mixed groups are done        -> runs/rl_<name>_s<k>_{k,o}*/, sampled.json)
   batch    reward, advantage (verl), segments                                 -> step_k/batch.json.gz
   train    one update in a fresh process                                      -> step_k/adapter_out/ = v(k+1)
 
@@ -32,7 +34,7 @@ from pathlib import Path
 
 import yaml
 
-from . import batch as batch_mod, config as C, gpu, publish, reward, rollout, rollouts
+from . import batch as batch_mod, config as C, gpu, publish, reward, rollout, rollouts, sampler
 
 PHASES = ("agent", "eval", "scan", "rollout", "batch", "train")
 
@@ -161,7 +163,8 @@ class Loop:
 
     def _eval(self, k, sd):
         ev, name = self.cfg.eval, self.cfg.name
-        parts = [("kaggle", f"rl_{name}_e{k:04d}", rollout.task_ids(ev.tasks), None)]
+        kenv = {"TASKS_JSONL": str(C.ROOT / ev.kaggle_jsonl)} if ev.kaggle_jsonl else None   # repaired issue text
+        parts = [("kaggle", f"rl_{name}_e{k:04d}", rollout.task_ids(ev.tasks), kenv)]
         if ev.outside_tasks:
             parts.append(("outside", f"rl_{name}_f{k:04d}", rollout.task_ids(ev.outside_tasks), rollout.outside_env(ev)))
         out, tot = {}, {"tries": 0, "expected": 0, "excluded": 0, "solved_in_clock": 0, "parser_stalls": 0}
@@ -202,6 +205,8 @@ class Loop:
     def _rollout(self, k, sd):
         ids = self.pool()
         rollout.check_train_only(ids)
+        if self.cfg.sampling.groups:
+            return self._sampled_rollout(k, sd, ids)
         rr = self._rollout_tasks(f"rl_{self.cfg.name}_s{k:04d}", sd, ids, self.cfg.rollout.tries,
                                  f"rl={self.cfg.name} step={k}")
         n = rollout.ledger_count(self.ledger, rr.run_ids)
@@ -210,19 +215,47 @@ class Loop:
         return {"parser_stalls": self._stalls(rr.prefix), "run_ids": rr.run_ids, "capture": str(rr.capture), "rows": n,
                 "expected": rr.expected, "pool_size": len(ids)}
 
+    def _sampled_rollout(self, k, sd, ids):
+        gpu.wait_free(self.cfg.rollout.need_gpu_mb, log=self.log)
+        prefix = f"rl_{self.cfg.name}_s{k:04d}"
+        res = sampler.run(self.cfg, sd / "agent", prefix, sd, self.ledger, f"rl={self.cfg.name} step={k}", ids, k,
+                          log=self.log)
+        rr = res.pop("rr")
+        if k + 1 < self.cfg.steps:
+            sampler.start_next_prefetch(self.cfg, k + 1, log=self.log)
+        n = rollout.ledger_count(self.ledger, rr.run_ids)
+        if n == 0:
+            raise RuntimeError(f"step {k}: rollout produced no ledger rows (see runs/logs/serve_{prefix}.log)")
+        return {"parser_stalls": self._stalls(prefix), "run_ids": rr.run_ids, "capture": str(rr.capture), "rows": n,
+                "expected": rr.expected, "pool_size": len(ids), "kept_groups": len(res["kept"]),
+                "lanes": res["lanes"], "starved_seconds": res["starved_seconds"], "prefetch": res["prefetch"]}
+
     def _batch(self, k, sd):
         r = json.loads((sd / "rollout.done").read_text())
         cap, stats = rollouts.read_capture(r["capture"])
         rows = rollouts.read_ledger(self.ledger, set(r["run_ids"]))
+        if (sd / "sampled.json").exists():           # dynamic sampling: only the kept (mixed) groups are trained
+            kept = set(json.loads((sd / "sampled.json").read_text())["kept"])
+            rows = [x for x in rows if x["id"] in kept]
+            cap = {rid: c for rid, c in cap.items() if rid.split("/", 1)[1] in kept}
+        nl, ch = self.tokenizer_ids()                 # loads self._tokenizer (turn mode needs it in build)
         ro = rollouts.build(rows, cap, self._policy_sha(sd), capture_stats=stats,
-                            nudge_penalty=self.cfg.rollout.nudge_penalty, root=C.ROOT)
-        nl, ch = self.tokenizer_ids()
+                            nudge_penalty=self.cfg.rollout.nudge_penalty, root=C.ROOT,
+                            nudge_mode=self.cfg.rollout.nudge_mode,
+                            tool_call_id=self._tokenizer.convert_tokens_to_ids("<|tool_call>"),
+                            decode=self._tokenizer.decode)
         b = batch_mod.make(ro, self.cfg.algo, self.cfg.model.max_train_tokens, self._policy_sha(sd), nl, ch,
                            self.cfg.model.newline_runs, batch_mod.join_rules(self._tokenizer, self.cfg.model))
         with gzip.open(sd / "batch.json.gz", "wt") as fh:
             json.dump(b.to_dict(), fh)
+        extra = {}
+        if (sd / "sampled.json").exists():           # the sampler judged "mixed" before the batch's exclusions
+            lost = len(kept) - b.stats.get("mixed_groups", 0)
+            if lost > 0:
+                self.log(f"BATCH step {k}: {lost} of {len(kept)} kept groups are not mixed after exclusions")
+            extra["kept_unmixed"] = max(lost, 0)
         return {**b.stats, "n_tries": b.n_tries, "n_tokens": b.n_tokens, "capture_calls": stats["calls"],
-                "summary_calls_dropped": stats.get("summary", 0)}
+                "summary_calls_dropped": stats.get("summary", 0), **extra}
 
     def _train(self, k, sd):
         b = json.loads((sd / "batch.done").read_text())
@@ -236,8 +269,11 @@ class Loop:
                 shutil.copy2(self.optim_in(k), sd / "optim.pt")
             return {"skipped": "no_signal", "adapter_out": publish.sha16(out / "adapter_model.safetensors")}
         gpu.wait_free(self.cfg.rollout.need_gpu_mb, log=self.log)
-        cmd = [sys.executable, "-m", "training.rl.train_step", "--config", str(self.dir / "config.yaml"),
-               "--step-dir", str(sd), "--adapter-in", str(self.policy_in(k)), "--step", str(k)]
+        n = self.cfg.trainer.num_processes      # > 1: one process per GPU under torchrun (training/rl/dist.py)
+        launch = ([sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={n}"] if n > 1
+                  else [sys.executable])
+        cmd = launch + ["-m", "training.rl.train_step", "--config", str(self.dir / "config.yaml"),
+                        "--step-dir", str(sd), "--adapter-in", str(self.policy_in(k)), "--step", str(k)]
         if self.optim_in(k):
             cmd += ["--optim-in", str(self.optim_in(k))]
         # train_step prints nothing between model load and TRAIN_DONE (41 min at step 0); a heartbeat keeps the run's

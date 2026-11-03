@@ -42,6 +42,25 @@ Our holdout is fastapi, rich and requests tasks. Drop any outside task whose rep
 fastapi tasks and SWE-bench test has 44 requests tasks. SWE-Gym and SWE-smith are clean by repo name. SWE-rebench,
 V2, Scale-SWE and R2E-Gym are unverified: filter them locally on the rows we pull.
 
+## More sources for diversity (measured 2026-11-01)
+
+Our current pool (6,290 usable SWE-rebench V1 tasks, 1,823 repos) is one source and mostly bug reports. The hidden
+test is "bug report / feature request" on private Python repos. Parquets for the sets below are in
+`data/outside/candidates/` (local only). "Feature" share comes from a rough keyword rule on the issue text, so treat
+it as a relative signal, not a label.
+
+| set | Python tasks | repos | new to our pool | feature share | holdout-like repos | ships with |
+|---|---|---|---|---|---|---|
+| ours (SWE-rebench V1) | 6,290 | 1,823 | – | 7% | **encode/httpx 24, httpx_auth 2, fastapi_login 2 (in train)** | per-task images |
+| SWE-rebench-V2 (python) | 7,243 | 690 | 7,217 tasks, 4,289 in 401 new repos; 813 post-cutoff | 10% | rich 28, httpx 5, stac-fastapi 1 | per-task images; `interface` text for every task |
+| Scale-SWE | 20,181 | 1,179 | all ids; 13,157 tasks in repos not in ours | **32%** | fastapi-sso 11, httpx-ws 4, +4 | per-task `image_url` (registry unnamed) |
+| SWE-smith-py | 50,908 | 131 | all; 26,456 in 76 new repos | 1% (synthetic bugs) | none | one image per repo |
+| SWE-Gym | 2,438 | 11 (99% in top 10) | 2,360 | 12% | none | per-task images |
+| SWE-Dev (`Dorothydu/SWE-Dev`) | ~14,000 train | 1,000+ packages | all | 100% (implement removed functions from a requirements doc) | not checked | per-package images, ~100 GB; different task format |
+| FeatBench / -Verified | 156 / 155 | – | – | 100% | not checked | test only: an eval set, not training |
+
+Not yet checked: R2E-Gym-V1 (8,101, 1.7 GB parquet), OpenSWE (gated), SWE-Lego.
+
 ## What "adapter" means here
 
 Our harness runs every task in **one shared image** (`swebench-sandbox-local`, about 470 MB). A task is two things:

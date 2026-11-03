@@ -16,8 +16,9 @@ HOLD = Path("/tmp/gpu_hold")
 
 
 def free_mb() -> int:
+    """Free MB of the fullest GPU (the minimum over all GPUs: multi-GPU training needs each one free)."""
     out = subprocess.check_output(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"])
-    return int(out.split()[0])
+    return min(int(x) for x in out.split())
 
 
 def vllm_running() -> bool:

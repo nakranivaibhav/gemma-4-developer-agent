@@ -6,6 +6,9 @@ Counting rules (all tested):
 - n_tokens: sampled tokens of the same tries (used by the token-mean / token-sum modes).
 - Tries with advantage 0 are not trained (their gradient is exactly 0) but still count when count_zero_adv_tries.
 - A try with any segment longer than max_train_tokens is not trained at all (never half a try) but still counts.
+- Turn mode (rollouts: nudge_turns + turn_penalty): the answer tokens of a nudged call get advantage -turn_penalty
+  instead of the try's; a segment lists them as adv_spans [[start, end, value], ...] over its ids (targets ids[i],
+  i in [start, end)). A try with advantage 0 but a nudged call is trained on those spans only.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 
 from . import advantage, segments as seg_mod
+from .reward import answer_start
 from .rollouts import Rollout
 
 
@@ -21,7 +25,7 @@ class Batch:
     policy_sha: str
     n_tries: int
     n_tokens: int
-    segments: list[dict] = field(default_factory=list)   # {"rollout_id", "adv", "ids", "mask", "old_logp"}
+    segments: list[dict] = field(default_factory=list)   # {"rollout_id", "adv", "adv_spans", "ids", "mask", "old_logp"}
     tries: list[dict] = field(default_factory=list)      # per try: id, task, reward, adv, kind, exclude, segments
     stats: dict = field(default_factory=dict)
 
@@ -41,7 +45,7 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
                             algo.norm_adv_by_std, algo.min_group_size)
     adv_of = {r.rollout_id: a for r, a in zip(valid, adv)}
 
-    counted = [r for r in valid if algo.count_zero_adv_tries or adv_of[r.rollout_id] != 0]
+    counted = [r for r in valid if algo.count_zero_adv_tries or adv_of[r.rollout_id] != 0 or turned(r)]
     n_tokens = sum(len(c["completion_ids"]) for r in counted for c in r.calls)
     b = Batch(policy_sha=policy_sha, n_tries=len(counted), n_tokens=n_tokens)
     stats = Counter()
@@ -57,9 +61,11 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
         stats["nudges"] += r.nudges
         stats["nudged_tries"] += r.nudges > 0
         a = adv_of[r.rollout_id]
-        if a == 0:
+        if a == 0 and not turned(r):
             stats["zero_adv"] += 1
             continue
+        starts = {k: answer_start(r.calls[k]["completion_ids"], channel_id) for k in r.nudge_turns} if turned(r) else {}
+        stats["nudge_turns"] += len(starts)
         segs = seg_mod.split(r.calls, newline_ids, channel_id, newline_runs, rules)
         seg_mod.check(segs, r.calls)
         if max(len(s) for s in segs) > max_train_tokens:
@@ -75,8 +81,10 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
                 for kind, n in s.joins.items():
                     stats[f"join:{kind}"] += n
         for s in segs:
-            b.segments.append({"rollout_id": r.rollout_id, "adv": a, "ids": s.ids, "mask": s.mask,
-                               "old_logp": s.old_logp})
+            spans = turn_spans(s, starts, -r.turn_penalty) if starts else []
+            stats["nudge_turn_tokens"] += sum(e - st for st, e, _ in spans)
+            b.segments.append({"rollout_id": r.rollout_id, "adv": a, "adv_spans": spans, "ids": s.ids,
+                               "mask": s.mask, "old_logp": s.old_logp})
     stats["segments"] = len(b.segments)
     stats["segment_tokens"] = sum(len(s["ids"]) for s in b.segments)
     stats["target_tokens"] = sum(sum(s["mask"]) for s in b.segments)
@@ -86,6 +94,27 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
     stats["mean_reward"] = round(sum(r.reward for r in valid) / len(valid), 4) if valid else None
     b.stats = dict(stats)
     return b
+
+
+def turned(r: Rollout) -> bool:
+    """Turn mode with at least one nudged call in this try."""
+    return bool(r.turn_penalty and r.nudge_turns)
+
+
+def turn_spans(s, starts: dict[int, int], value: float) -> list[list]:
+    """[[start, end, value], ...]: maximal runs of this segment's trained targets that are answer tokens of a nudged
+    call (call k in starts, completion index >= starts[k])."""
+    spans, cur = [], None
+    for x in range(len(s.ids)):
+        hit = bool(s.mask[x]) and s.call_of[x] in starts and s.pos_of[x] >= starts[s.call_of[x]]
+        if hit and cur is None:
+            cur = x
+        elif not hit and cur is not None:
+            spans.append([cur, x, value])
+            cur = None
+    if cur is not None:
+        spans.append([cur, len(s.ids), value])
+    return spans
 
 
 def tokenizer_ids(tok) -> tuple[frozenset, int]:

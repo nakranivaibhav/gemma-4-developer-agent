@@ -3,9 +3,9 @@ WHAT: the plain-language picture of our RL runs on E2B: what happened, why we th
 and the ideas from published RL work we may adopt later. Simple words, numbers with their source. Update in place
 when a number or decision changes; date every update. The journal stays the event history.
 -->
-# RL notes: run 2, run 3, and ideas to revisit
+# RL notes: runs 2-5 and ideas to revisit
 
-Last updated 2026-10-31.
+Last updated 2026-11-03 (section 7: the run-5 collapse).
 
 ## 1. Run 2: what happened
 
@@ -62,6 +62,11 @@ then consider dropping KL in run 4.
 
 - The pull grows with drift, so it is zero at step 0 and only bites as the model wanders.
 - Caveat: one small batch (36 tries), one drift level. Run 3's logged KL is the real check.
+- *Update 2026-11-01, run 3 (kl_coef 0.05, k3+, reference = base E2B):* mean per-token KL to the reference rose
+  steadily with no plateau: 0.000 (step 0), 0.011 (step 10), 0.015 (step 20), 0.024 (step 29); flat-ish between steps
+  13 and 22 (0.013-0.016). Scaled KL loss (0.05 x kl_loss) was ~0.0007 at step 29 against a total loss of 0.027.
+  Run 2 logged no KL, so the drift with and without the brake cannot be compared directly, and run 3 changed the
+  nudge penalty at the same time, so its stability is not attributable to KL alone.
 
 ## 5. What published work sets for KL (checked 2026-10-31)
 
@@ -101,8 +106,179 @@ out of the loss; keep it in tries with negative advantage (there it is pushed do
 part after `<channel|>` (the answer), so the thinking in that turn still trains; if nudged solves keep climbing,
 mask the whole turn. Decide after run 3 from the per-step count of nudged solved tries.
 
+*Update 2026-11-01, run 3 numbers, PARKED (user: no change for now).* With the 0.2 penalty, nudged tries stayed flat
+at 1-9 per step of 200 (151 over 30 steps, from the trace's `continuation_nudge` events); nudged *solved* tries were
+0-2 per step (about 20 of ~1,900 solves); 1 no-submit ending in the whole run. The penalty was active from step 0: it
+made 76 all-fail groups (10% of group-steps) trainable on its own, and ranked 65 nudged solves below clean ones.
+Options on the table, simplest first:
+1. **Penalty + mask (suggested):** keep the 0.2 penalty; in tries with advantage > 0, zero the per-token mask on the
+   nudged reply. Only `training/rl/batch.py` changes, no new knob; log masked tokens per step.
+2. **Turn-level credit:** outcome reward without the penalty for RLOO; the nudged reply's tokens get their own
+   advantage -c (c ~0.5, near a typical |advantage|); the rest of the try keeps the try advantage. Cleaner (the good
+   tool-call turns of a nudged try stop being penalised, siblings in all-fail groups stop getting a +0.029 push), but
+   needs either a per-token advantage in `losses.py`/`train_step.py` (user-owned) or a duplicate segment masked to the
+   reply. New knob c.
+Size of the effect: small in run 3 (~1% of solves). The bigger run-4 question is generalisation (pool 26% -> 34%,
+remaining train 0/104 at steps 10, 20 and 30, test 12/272 vs base 10/268).
+
 Suggested order after run 3: dynamic sampling (or at least stop counting zero-advantage tries), then a bigger pool,
 then entropy logging.
+
+## 7. Runs 4 and 5: the collapse (2026-11-03)
+
+Numbers from `runs/rl/e2b_v5` (and `e2b_v3`, `e2b_v4`), re-derived with `analysis/rl_run_probe.py` (`metrics`,
+`launched`, `tokens`); held-out scores from the journal's `SCORE test_v3_*` lines.
+
+**Setup.** Run 5 (`rl_e2b_v5`, 2026-11-02, 30 steps on a rented 2-GPU box, DDP): base E2B, dynamic sampling to 32
+mixed groups of 8 tries per step (Kaggle pool of 25 tasks + 641 outside candidates), RLOO, `seq-mean-token-sum-norm`,
+lr 2e-5, **no KL**, turn-mode nudge penalty 0.5. Run 4 was the same without turn mode (0.2 per nudge, try level) and
+ran 16 steps (0-15). Run 3 had the 25-task pool only, no dynamic sampling, 0.2 per nudge and **KL 0.05**.
+
+### 7.1 What happened
+
+| what | run 5 by step |
+|---|---|
+| held-out test_v3 (120 tasks x 2), solved in the clock | base 22/238 → s5 **25/240** → s10 16/240 → s15 15/240 → s24 **0/240** |
+| Kaggle lane, solved / launched (120-200 tries per step, all from the same 25-task pool) | 24% s0, 35% s5, 35% s10, 28% s13, 28% s15, 17% s19, 14% s20, 9% s23, 3.5% s24, 0 s27 |
+| outside lane, mixed groups / launched: first pass over the 641 tasks (s0-19) vs the second pass (s20-29) | 23/31, 27/34, 25/28, 25/34 … → 26/49, 22/38, 25/44, 24/55, 28/55, 20/55, 11/55, 6/55, 3/55, 0/55 |
+| nudged tries of the 256 trained | 8 s0, 16 s10, 32 s12, 49 s13, 104 s15, 136 s24 |
+| no-submit endings of the 256 trained | 0 → 7 s14 → 14 s15 → 53 s20 → 83 s23 |
+| median tool calls, Kaggle lane | 7 (s0-6) → 5 (s11) → 4 (s14) → 3 (s17) → 2 (s20) → 1 (s24) → 0 (s27) |
+| median output tokens, Kaggle lane | 4.2k s0 → 5.9k s16 → 8.4k s20 → 11.8k s22 → 15.2k s29 |
+| pre-clip grad norm | 0.02-0.03 (s0-11) → 0.05 s15 → 0.13 s19 → 0.51 s22 → 0.92 s23 → 1.13 s25 → 2.8 → 7.2 → **12.2 s28** |
+| tries the loss divides by | 256 → 184 s25 → 112 → 48 → 32 s28 |
+
+Three things the batch stats hid: (1) "solved among trained tries" read 111-148 of 256 through step 19 and 84-93 through step 24 because the
+sampler keeps only mixed groups; solved / *launched* fell from step 13 and the second pass over the *same* outside
+tasks went from ~75% mixed to 20%. (2) Held-out fell from step 10 while the Kaggle pool still read 35%: 21 of the 25 pool tasks
+were kept at least once, ten of them 10-23 times (requests_6589 and requests_7433 in 23 of the 28 trained steps), and
+223 of the 843 kept groups were Kaggle groups, so its rate is partly memorisation. (3) The last four updates were made from 184, 112, 48 and 32 tries; the loss divides by
+that count, so each try's weight rose up to 8x, and 12.2 / 8 ≈ 1.5: most of the final grad-norm explosion is the
+shrinking denominator. By then test_v3 was already 0/240 (the step-24 policy), so those steps finished the collapse
+rather than causing it. The step-24 policy's replies are incoherent prose with no tool call (journal SCORE
+test_v3_e2b_v5s24, 2026-11-03T07:03Z).
+
+### 7.2 The distribution flattened from step 0 (entropy proxy)
+
+`batch.json.gz` keeps vLLM's log-prob of every sampled token. Their mean, per channel, is the model's own samples
+under its own distribution: lower = flatter (an entropy proxy; vLLM's log-probs are raw, temperature 1, so the level
+is biased but the trend is not). `p<e^-5` = share of sampled tokens with probability below 0.7%.
+
+| step | run 5 thought | run 5 answer | run 5 `<\|tool_call>` token | run 5 p<e^-5 | run 4 thought / answer (KL off) | run 3 thought / answer (KL 0.05) |
+|---|---|---|---|---|---|---|
+| 0 | -0.35 | -0.055 | -0.021 (p 0.98) | 0 | -0.36 / -0.056 | -0.38 / -0.051 |
+| 5 | -0.39 | -0.045 | -0.020 | 0 | -0.41 / -0.067 | |
+| 10 | -0.54 | -0.14 | -0.058 | 0 | -0.55 / -0.32 | -0.45 / -0.086 |
+| 13 | -0.58 | -0.34 | -0.14 | 0 | | |
+| 15 | -0.71 | -0.64 | -0.20 (p 0.82) | 0.001 | -0.81 / -0.65 | |
+| 19 | -1.11 | -1.08 | -0.35 | 0.003 | | |
+| 20 | -1.37 | -1.52 | -0.47 | 0.007 | | -0.50 / -0.063 |
+| 22 | -1.91 | -1.74 | -0.53 | 0.026 | | |
+| 24 | -2.54 | -2.52 | -0.63 | 0.09-0.11 | | |
+| 26 | -3.38 | -2.80 | -0.72 | 0.29-0.32 | | |
+| 28 | -4.86 | -5.13 | -0.74 | 0.69-0.75 | | -0.58 / -0.085 (s29) |
+
+Reading: in both KL-off runs the distribution flattens from step 0 at a steady rate, long before any behaviour
+changes (at step 10 the answer channel's mean sampled log-prob has already fallen 2.5x, -0.055 to -0.14; the run-2 checkpoint probe in
+section 2 saw the same smooth slide). Turn mode changed nothing about the rate: run 5 tracks run 4 two to four steps
+later. Run 3, the one run with the KL leash, held through step 29 (caveat: it also had fewer mixed groups per step, so
+it is not a clean A/B). This is an entropy *explosion*, the opposite of the entropy collapse the reasoning-RL papers
+guard against; the rare-token share rising from 0 to 10% (s24) to 70% (s28) is the tail receiving the mass.
+
+### 7.3 Where the gradient went
+
+- **Thinking tokens are 78-83% of the trained tokens** (every model call opens with `<|channel>thought`; 749k of
+  965k target tokens at step 0, 1.33M of 1.60M at step 24), and their net advantage is negative at every step
+  (-56k at s0, -76k s15, -127k s17, -252k s22; -0.075 to -0.14 per token).
+- **The `<|tool_call>` token got a net negative push every step from 0 to 17**: the sum of the advantages it was
+  trained with was -128 (s0), -132 (s5), -93 (s10), -61 (s13), -37 (s15), -18 (s17) over 1.8k → 1.0k occurrences,
+  and turned positive only from step 19, when tool calls had become rare. Its sampled probability fell 0.98 → 0.94
+  (s10) → 0.82 (s15) → 0.70 (s19) → 0.53 (s24). Once it dips, text answers after a thought appear, get nudged, and
+  the -0.5 spans add more negative mass to the answer channel.
+- **The "stop thinking" token got the same treatment, and that is why the longer losing tries made the model longer,
+  not shorter.** The loss never sees length; it sees token choices. A pushed-down "continue" token only discourages
+  that one word out of 262k, but `<channel|>` (end of thought) is one token, and failed tries contain more of them
+  (9.5 vs 6.3 thoughts per try at s0, one per call). Its net advantage: -120 s0, -128 s5, -91 s10, -88 s15, -33 s20.
+  Its sampled probability: 0.57 s0, 0.43 s10, 0.35 s15, 0.08 s20: by then a thought ends only when sampling happens to
+  pick a token the model gives 8%, so thoughts run to the budget (mean 435 tokens s10, 1.6k s22). `<turn|>` (end of a
+  text reply) turned net negative from s15 (-79, -115 s20, -140 s24) once text replies were the failing kind. Run 4,
+  without turn mode, lengthened the same way, slower (Kaggle-lane median output 4.1k to 5.5k tokens by s14, median
+  calls 7 to 3). `rl_run_probe.py tokens` prints these as the "stop tokens" line.
+- **Why negative: failed tries are longer and call more tools.** Positive-advantage tries: 2.6k trained tokens,
+  6.4 calls; negative: 4.8k tokens, 9.7 calls (s0); 3.5k / 5.8 vs 6.3k / 7.3 (s15); 3.6k / 4.8 vs 8.1k / 4.9 (s24).
+  RLOO advantages sum to zero per group over *tries*; summed over *tokens* (`seq-mean-token-sum-norm`) they do not:
+  the token-weighted mean advantage was -0.09 (s0), -0.06 (s10), -0.10 (s15), -0.14 (s19-22), -0.13 (s24). Run 4:
+  -0.09 to -0.18; run 3: -0.08 to -0.04.
+- Failed tries are **not** sampled more confidently than solved ones (thought tokens -0.38 vs -0.30 at s0, -0.78 vs
+  -0.59 at s15), so this is not the "confident failures" mechanism of the entropy papers.
+- The nudge spans (-0.5) were 0.06% of trained tokens at s0, 1.2% s13, 2.1% s15, 3.6% s20, 13% s26, 31% s28: not
+  the driver (the flattening is there before them), but they add to the negative mass at the end. From step 10,
+  76-88% of the penalised replies open with a thought, and from step 12 those thoughts are longer than average
+  (745 vs 532 tokens s14, 1.9k vs 1.0k s19, 2.4k vs 1.6k s22): the prose moved into the thinking channel, which
+  turn mode does not penalise.
+
+### 7.4 Why it flattens (hypothesis, with two cheap checks)
+
+Every trained token is pushed with its try's advantage, and the token-weighted mean is negative. At one position,
+pushing the sampled token down and every other token up is zero-mean *if the samples come from the distribution the
+trainer scores*. They do not: vLLM samples at top-k 64 / top-p 0.95, the trainer scores the full 262k softmax
+(`logprob.py`). Each negative-weighted token therefore moves a little mass onto the never-sampled tail; with about a
+million such tokens per step and nothing pulling back, the push is the same at every step, which is what the proxy
+shows. A second candidate: 80% of the gradient comes from thinking text the environment never sees, so most of it
+is zero-mean noise, and Adam turns noise into full-size steps (weight damage). Either way the leash in run 3 is what opposed it.
+
+Checks (GPU, ~1 h): (a) score one fixed neutral text (a README) under the step 0/5/10/15/20/24 adapters with
+`training/rl/decision_probe.py`'s adapter loader: if its log-prob falls too, the damage is global sharpness, not task behaviour;
+(b) on one saved batch, compute Σ adv × (z_sampled − E[z]) under the full softmax and under the top-k/top-p
+renormalised one: the size of the "flatten" push and how much of it the truncation explains.
+
+### 7.5 Mitigations, in the order we would try them
+
+1. **A leash or a ceiling.** KL to the base (`use_kl_loss`, `kl_coef` 0.02-0.05, k3+): the one knob that differs in
+   the run that held. Needs the multi-GPU path (`config.py` and `train_step.py` refuse it with more than one process; the
+   reference pass per rank is one no-grad forward over that rank's own segments, so the guard is the main work). Cheapest alternative without a reference model: a
+   **stop rule on the proxy**: log the per-channel mean sampled log-prob each step (free, from `old_logp`) and stop
+   or roll back when the thought channel falls 50% below its step-0 value (run 5 crossed that at step 10, where
+   held-out had already fallen).
+2. **Score what was sampled.** In `logprob.py` compute the log-probs over the sampler's support (top-k 64, then
+   top-p 0.95, renormalised) instead of the full softmax, so the score function is zero-mean again; sampling stays
+   as it is (serve like prod). The worked plan is in the ccnb notebook, Chat 1 of 2026-11-01 (local; `.ccnb/` is
+   gitignored): vLLM returns the post-cut log-prob with `--logprobs-mode processed_logprobs`, which on our PyTorch
+   sampling path changes nothing about sampling (FlashInfer sampling is opt-in via `VLLM_USE_FLASHINFER_SAMPLER`,
+   never set; the `train_step.py` docstring saying otherwise is wrong); the trainer picks vLLM's kept set with a
+   no-grad chunked full-vocab pass and scores `z_y − logsumexp over the set` with gradient on at most 65 rows of
+   `W`; the mismatch metric moves to `log π_S − log μ_S` at 0.7 plus the share of sampled tokens outside the
+   trainer's set, log Z and entropy; seven files plus tests, nothing implemented yet as of 2026-11-03.
+3. **Shrink the thinking channel's share of the gradient.** Weight thought tokens by 0.1-0.25, or mask them in
+   negative-advantage tries and keep them in solved ones (`batch.make` can emit them as `adv_spans`, the machinery
+   turn mode uses). Nudged prose can then no longer hide in the thought.
+4. **Make "did not submit" worse than "submitted and failed".** `reward.py`: `no_submit` → -0.5 (a cut stays 0);
+   drop or halve the turn-mode penalty. Today a wrong patch and no patch score the same, and the only thing holding
+   tool calls up is the few solved tries.
+5. **Per-try length normalisation.** Scale each try's advantage by L̄_group / L_try (what `seq-mean-token-mean`
+   would do; `losses.py` refuses that mode only because tries are split into segments, and the scaling in
+   `batch.make` needs no loss change). Then Σ adv × L = 0 per group. Trade-off: DAPO and Dr. GRPO argue for
+   token-sum on long reasoning; our failure mode is the opposite of theirs.
+6. **Step-size guards.** A fixed loss denominator (`global_batch_size` = groups × tries = 256, not the counted
+   tries), skip the update below 16 mixed groups, and a grad-norm breaker (skip when above 4x the median of the
+   last 5 steps). Would have cut steps 26-28's updates 2-8x. Protects the tail, not the cause.
+7. **Health metrics the sampler cannot fool.** Per step: solved / launched per lane, the proxy per channel, the
+   `<|tool_call>` token's log-prob, nudged tries, median calls; test_v3 every 5 steps *during* the run; pick the
+   checkpoint by held-out, never the last step.
+8. **Data.** Retire saturated Kaggle tasks (built for run 6, `retire_window` 3) and fill from train_v1 (6,229
+   tasks) so no task is kept 20 times; `kaggle_frac` ≤ 0.3.
+9. Cheap brakes: lr 1e-5; a rollout thinking budget of 1-2k only after a base-model measurement on test_v3.
+10. **Positive-only control** (RAFT-style: train on the solved tries only, advantage 1/n_solved per group). Removes
+   the negative push outright at the cost of the "not this" signal; one cheap run tells whether the negative
+   half of RLOO is worth keeping on this model.
+
+Suggested run 6: **run 5 + KL 0.03 to the base** (the one knob the run that held had), plus the guards and logging in
+6, 7 and 8, which change nothing in a healthy batch. That needs the DDP KL path. In parallel, the two GPU checks in
+7.4 (about an hour). If (b) confirms the truncation push, run 7 = 2 + 3 + 4 with KL off; if KL only slows the
+drift, the same. "KL off" (decided 2026-11-01) is reopened on this evidence: tried in runs 4 and 5, both flattened
+from step 0 and run 5 collapsed; reopen-if the truncated-support scoring (2) alone holds the proxy flat. Checkpoint
+to keep from run 5: `step_0004/adapter_out` (the step-5 policy, test_v3 25/240, within noise of the base's 22/238);
+nothing later is worth keeping.
 
 ## Sources
 

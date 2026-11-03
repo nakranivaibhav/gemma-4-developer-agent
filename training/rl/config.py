@@ -21,6 +21,10 @@ class Rollout:
     docker_host: str | None = None    # sandbox Docker host (e.g. unix socket of an SSH tunnel); None = local Docker
     need_gpu_mb: int = 28500          # free GPU memory to wait for before starting the server
     nudge_penalty: float = 0.0        # training reward -= this per continuation nudge in the try (reward.py)
+    nudge_mode: str = "try"           # "try": the penalty above, off the try's reward; "turn": only the answer text
+                                      # that drew a nudge gets advantage -nudge_penalty, the reward is the outcome
+    wall_guard_minutes: int | None = None   # hang guard per try (run_tasks WALL_GUARD_MINUTES; None = its 240); a try
+                                            # past it is excluded (infra:hang_guard), so one stuck try cannot hold a step
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,7 @@ class Model:
     max_train_tokens: int = 32768     # a try with a longer segment is not trained (still counted in B)
     log_mismatch: bool = True         # trainer vs vLLM log-prob gap at temperature 1 (vLLM logprobs are raw)
     offload_ple: bool = False         # E4B: per-layer embeddings on CPU (see sft_train.py)
+    attention: str = "sdpa"           # "flex_swa_f32full": FlexAttention sliding + fp32 global (gemma_lora.py); "flex_swa" not for training
     newline_runs: bool = False        # segments: splice newline runs of any length before <channel|> (segments.py)
     newline_version: str = "model"    # with newline_runs: "model" keeps the sampled run, "template" the shown run
     eos_swap: bool = False            # segments: a sampled <eos> shown as <|tool_response> joins (exact, <eos> untrained)
@@ -67,6 +72,8 @@ class Model:
     def __post_init__(self):
         if self.newline_version not in ("model", "template"):
             raise ValueError(f"model.newline_version: 'model' or 'template', not {self.newline_version!r}")
+        if self.attention not in ("sdpa", "flex_swa", "flex_swa_f32full"):
+            raise ValueError(f"model.attention: 'sdpa', 'flex_swa' or 'flex_swa_f32full', not {self.attention!r}")
         if self.newline_version == "template" and not self.newline_runs:
             raise ValueError("model.newline_version: template needs model.newline_runs: true")
 
@@ -75,6 +82,8 @@ class Model:
 class Eval:
     every: int = 5                    # holdout eval every N steps (0 = never)
     tasks: str = "holdout"            # Kaggle test tasks (local Docker)
+    kaggle_jsonl: str | None = None   # Kaggle task rows for that lane (TASKS_JSONL), e.g. test_v2 repaired issue text;
+                                      # None = run_tasks.py default data/tasks.jsonl
     tries: int = 3
     final: bool = False               # also test the final policy (the last step's adapter_out), in step_<steps>/
     outside_tasks: str | None = None  # ids file of outside (SWE-rebench) test tasks, run on outside_docker_host
@@ -91,6 +100,41 @@ class Scan:
 
 
 @dataclass(frozen=True)
+class Sampling:
+    """Dynamic sampling (DAPO) for the rollout phase (training/rl/sampler.py). groups 0 = off (every pool task, once)."""
+    groups: int = 0                   # mixed groups (1..tries-1 solved) to train on per step
+    kaggle_frac: float = 0.5          # share of launched groups drawn from the Kaggle pool while it has unused tasks
+    max_groups: int = 200             # launch cap per step; the step trains on what it has when this is reached
+    outside_tasks: str | None = None  # ids file of outside (SWE-rebench) train candidates; None = Kaggle pool only
+    outside_jsonl: str | None = None  # their task rows (docker_image); TASKS_JSONL of the outside lane
+    outside_promoted: str | None = None   # ids file the local screen appends to (kits/swe-agent/outside/screen_loop.py);
+                                          # read at each step start, new ids go first in the outside order
+    outside_docker_host: str | None = None   # sandbox Docker host of the outside lane (None = local Docker)
+    outside_remote: str = ""          # ssh host of that Docker host, for its free disk / RAM ("" = this machine)
+    outside_concurrency: int = 48     # outside-lane tries at once (multiple of tries); Kaggle lane: the rest of rollout.concurrency
+    prefetch: int = 24                # outside images kept pulled ahead of the launch point
+    pull_par: int = 6                 # pulls at once
+    disk_floor_gb: float = 50.0       # never pull below this much free disk on the outside Docker host (+15 GB per pull)
+    ram_gate_gb: float = 8.0          # no new outside group while the host has less RAM available
+    prior_mixed: tuple = (0.5, 0.35)  # starting guess of the mixed-group rate (Kaggle, outside); updated from each step
+    thread_cap: bool = False          # outside sandboxes: OMP/OPENBLAS/MKL_NUM_THREADS=2, PYTEST_XDIST_AUTO_NUM_WORKERS=2
+    cancel_unpickable: bool = True    # after the close: stop waiting for in-flight groups that can never be kept (at least
+                                      # `groups` done mixed groups were launched before each); selection is unchanged
+    retire_window: int = 0            # Kaggle pool: retire a task whose last N groups solved >= retire_frac of their valid
+                                      # tries (0 = off; ScaleRL no-positive-resampling, per run; 3 with 0.9 = 22 of 24)
+    retire_frac: float = 0.9
+    retire_recheck_every: int = 10    # a retired task gets one group every N steps ...
+    retire_keep_below: float = 0.875  # ... and returns to the pool when that group solves less than this (7 of 8)
+
+
+@dataclass(frozen=True)
+class Trainer:
+    """The update step's GPUs (training/rl/dist.py). num_processes 1 = one GPU, no torchrun (as before)."""
+    num_processes: int = 1            # GPUs (one process each); loop.py launches torchrun when > 1
+    strategy: str = "ddp"             # "ddp": whole model per GPU (E2B/E4B); "fsdp": FSDP2-sharded layers (12B/31B)
+
+
+@dataclass(frozen=True)
 class RLConfig:
     name: str
     init_adapter: str                 # adapter folder of the step-0 policy (peft format)
@@ -101,6 +145,8 @@ class RLConfig:
     model: Model = field(default_factory=Model)
     eval: Eval = field(default_factory=Eval)
     scan: Scan = field(default_factory=Scan)
+    sampling: Sampling = field(default_factory=Sampling)
+    trainer: Trainer = field(default_factory=Trainer)
     steps: int = 30
     out_root: str = "runs/rl"
     gpu_hold: bool = True             # touch /tmp/gpu_hold while running (the screen pipelines wait on it)
@@ -120,7 +166,8 @@ class RLConfig:
         return json.loads(json.dumps(dataclasses.asdict(self)))   # plain lists/dicts: safe to dump and reload
 
 
-_SECTIONS = {"rollout": Rollout, "algo": Algo, "optim": Optim, "model": Model, "eval": Eval, "scan": Scan}
+_SECTIONS = {"rollout": Rollout, "algo": Algo, "optim": Optim, "model": Model, "eval": Eval, "scan": Scan,
+             "sampling": Sampling, "trainer": Trainer}
 
 
 def _build(cls, d: dict, where: str):
@@ -165,6 +212,8 @@ def validate(cfg: RLConfig) -> None:
         raise ValueError(f"rollout.concurrency ({r.concurrency}) must be a multiple of tries ({r.tries})")
     if r.nudge_penalty < 0:
         raise ValueError(f"rollout.nudge_penalty ({r.nudge_penalty}) must be >= 0")
+    if r.nudge_mode not in ("try", "turn"):
+        raise ValueError(f"rollout.nudge_mode ({r.nudge_mode!r}) must be 'try' or 'turn'")
     if a.adv_estimator not in advantage.SUPPORTED:
         raise ValueError(f"algo.adv_estimator {a.adv_estimator!r} not in {sorted(advantage.SUPPORTED)}")
     if a.loss_agg_mode not in losses.ALLOWED_AGG:
@@ -176,7 +225,33 @@ def validate(cfg: RLConfig) -> None:
     if cfg.optim.lr <= 0 or cfg.steps < 1:
         raise ValueError("optim.lr > 0 and steps >= 1")
     e = cfg.eval
+    if e.kaggle_jsonl and not (ROOT / e.kaggle_jsonl).is_file():
+        raise ValueError(f"eval.kaggle_jsonl {e.kaggle_jsonl} is not a file")
     if bool(e.outside_tasks) != bool(e.outside_jsonl) or (e.outside_tasks and not e.outside_docker_host):
         raise ValueError("eval.outside_tasks, outside_jsonl and outside_docker_host go together")
     if cfg.scan.every and (not cfg.scan.tasks or cfg.scan.tries < 1):
         raise ValueError("scan.every needs scan.tasks and scan.tries >= 1")
+    t = cfg.trainer
+    if t.num_processes < 1 or t.strategy not in ("ddp", "fsdp"):
+        raise ValueError("trainer: num_processes >= 1, strategy 'ddp' or 'fsdp'")
+    if t.num_processes > 1 and a.use_kl_loss:
+        raise ValueError("trainer.num_processes > 1: algo.use_kl_loss is single-GPU only")
+    if t.num_processes > 1 and cfg.model.offload_ple:
+        # DDP: Accelerate moves the model back to the GPU and DDP refuses mixed-device modules; FSDP shards the table
+        raise ValueError("trainer.num_processes > 1: model.offload_ple must be false")
+    s = cfg.sampling
+    if s.groups:
+        if bool(s.outside_tasks) != bool(s.outside_jsonl):
+            raise ValueError("sampling.outside_tasks and outside_jsonl go together")
+        if s.outside_tasks and (s.outside_concurrency % r.tries or not 0 < s.outside_concurrency < r.concurrency):
+            raise ValueError("sampling.outside_concurrency: a multiple of tries, below rollout.concurrency")
+        if s.outside_tasks and s.prefetch < 1:
+            raise ValueError("sampling.prefetch >= 1 with outside tasks (0 = the lane can never launch)")
+        if s.outside_promoted and not s.outside_tasks:
+            raise ValueError("sampling.outside_promoted needs sampling.outside_tasks")
+        if s.retire_window < 0 or not 0 < s.retire_frac <= 1 or s.retire_recheck_every < 1 or \
+                not 0 < s.retire_keep_below <= 1:
+            raise ValueError("sampling: retire_window >= 0, 0 < retire_frac <= 1, retire_recheck_every >= 1, "
+                             "0 < retire_keep_below <= 1")
+        if not 0 <= s.kaggle_frac <= 1 or s.max_groups < s.groups or len(s.prior_mixed) != 2:
+            raise ValueError("sampling: 0 <= kaggle_frac <= 1, max_groups >= groups, prior_mixed = (kaggle, outside)")

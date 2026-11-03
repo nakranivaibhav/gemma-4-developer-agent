@@ -16,6 +16,10 @@ epoch then adds kl_coef * KL(policy || ref) to the loss, scaled like the policy 
 Only trained segments (advantage != 0) carry the KL term: a zero-advantage try is not forwarded at all.
 
 The on-policy guard: the batch was rolled out with adapter sha X; the adapter loaded here must be X.
+
+Multi-GPU (trainer.num_processes > 1, loop.py launches torchrun): each rank trains its share of the segments and
+the gradients are summed across ranks once per epoch (dist.py: DDP or FSDP2 through Accelerate). One process: as
+before, segments in batch order.
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ import torch
 
 from . import config as C, losses
 from .batch import Batch
+from .dist import Dist, schedule
 from .publish import sha16
 
 
@@ -42,16 +47,39 @@ def lr_at(optim, step: int) -> float:
 
 
 def trained(segment) -> bool:
-    """A segment the loss sees: it has sampled target tokens and a non-zero advantage."""
-    return any(segment["mask"][1:]) and segment["adv"] != 0
+    """A segment the loss sees: it has sampled target tokens and a non-zero advantage (or turn-mode nudge spans)."""
+    return any(segment["mask"][1:]) and (segment["adv"] != 0 or bool(segment.get("adv_spans")))
+
+
+def target_adv(segment, device="cuda") -> float | torch.Tensor:
+    """The segment's advantage per predicted position (T-1,): the try's number, overwritten on turn-mode nudge spans
+    (target ids[i] is predicted at position i - 1). A plain float when there are no spans."""
+    spans = segment.get("adv_spans") or []
+    if not spans:
+        return segment["adv"]
+    a = torch.full((len(segment["ids"]) - 1,), float(segment["adv"]), device=device)
+    for start, end, value in spans:
+        if not 1 <= start < end <= len(segment["ids"]):
+            raise ValueError(f"adv span [{start}, {end}) outside targets 1..{len(segment['ids']) - 1}")
+        a[start - 1:end - 1] = float(value)
+    return a
 
 
 def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_grad_norm: float,
-                log_mismatch: bool = True, device="cuda", ref=None) -> dict:
+                log_mismatch: bool = True, device="cuda", ref=None, dist: Dist | None = None) -> dict:
     """score(ids, mask, temperature, raw) -> (logp (T-1,), raw_logp (T-1,) | None). Returns metrics.
-    ref(segments, temperature) -> [ref logp (T-1,)] per segment, no grad: needed when algo.use_kl_loss."""
+    ref(segments, temperature) -> [ref logp (T-1,)] per segment, no grad: needed when algo.use_kl_loss.
+    dist: this rank's share of the segments + the cross-rank gradient sum (None = one process)."""
+    dist = dist or Dist()
     cfg = losses.make_config(algo, batch.n_tries, batch.n_tokens)
     use_kl = bool(getattr(algo, "use_kl_loss", False))
+    if use_kl and dist.world > 1:
+        raise ValueError("algo.use_kl_loss is single-GPU only")
+    idx = [i for i, s in enumerate(batch.segments) if trained(s)]
+    # this rank's segments (None = a filler pass, so every rank runs the same number of passes)
+    mine = [None if j is None else idx[j] for j in schedule([len(batch.segments[i]["ids"]) for i in idx],
+                                                            dist.world, dist.rank)]
+    filler = min(idx, key=lambda i: len(batch.segments[i]["ids"])) if idx else None
     old: dict[int, torch.Tensor] = {}
     ref_lp: dict[int, torch.Tensor] = {}
     diffs: list[torch.Tensor] = []
@@ -69,20 +97,26 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
         opt.zero_grad(set_to_none=True)
         t0, loss_sum, n_seg, agg = time.time(), 0.0, 0, {}
         kl_sum, kl_loss_sum = 0.0, 0.0
-        for i, s in enumerate(batch.segments):
-            if not trained(s):
-                continue
-            resp = torch.tensor(s["mask"][1:], device=device)
-            lp, raw = score(s["ids"], s["mask"], temperature, raw=log_mismatch and epoch == 0)
-            if epoch == 0:
-                old[i] = lp.detach()
-            loss, m = losses.segment_loss(algo.policy_loss, lp, old[i], s["adv"], resp, cfg)
-            if use_kl:
-                kl_loss, kl_tok = losses.kl_segment_loss(lp, ref_lp[i], resp, cfg, algo.kl_type)
-                loss = loss + algo.kl_coef * kl_loss
-                kl_sum += kl_tok
-                kl_loss_sum += kl_loss.item()
-            loss.backward()
+        for k, i in enumerate(mine):
+            with dist.sync(last=k == len(mine) - 1):     # forward too: DDP reads the flag in forward
+                if i is None:                             # filler: the shortest segment, zero gradient
+                    s = batch.segments[filler]
+                    lp, _ = score(s["ids"], s["mask"], temperature)
+                    (lp.sum() * 0.0).backward()
+                    del lp
+                    continue
+                s = batch.segments[i]
+                resp = torch.tensor(s["mask"][1:], device=device)
+                lp, raw = score(s["ids"], s["mask"], temperature, raw=log_mismatch and epoch == 0)
+                if epoch == 0:
+                    old[i] = lp.detach()
+                loss, m = losses.segment_loss(algo.policy_loss, lp, old[i], target_adv(s, device), resp, cfg)
+                if use_kl:
+                    kl_loss, kl_tok = losses.kl_segment_loss(lp, ref_lp[i], resp, cfg, algo.kl_type)
+                    loss = loss + algo.kl_coef * kl_loss
+                    kl_sum += kl_tok
+                    kl_loss_sum += kl_loss.item()
+                loss.backward()
             loss_sum += loss.item()
             n_seg += 1
             for k, v in m.items():
@@ -92,18 +126,23 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
                 diffs.append((raw - v_old)[resp.bool()].float().cpu())
             del lp, raw, loss
         grads = [p.grad for p in params if p.grad is not None]
-        gn = torch.nn.utils.clip_grad_norm_(params, max_grad_norm).item() if grads else 0.0
+        if grads:
+            dist.finish_grads(params)               # multi-GPU: cross-rank average -> sum
+        gn = dist.clip(params, max_grad_norm) if grads else 0.0
+        loss_sum, n_seg, kl_sum, kl_loss_sum = dist.sum_floats([loss_sum, n_seg, kl_sum, kl_loss_sum])
+        n_seg, agg = int(n_seg), dist.sum_dict(agg)
         if not math.isfinite(gn):
             raise FloatingPointError(f"epoch {epoch}: grad norm {gn}")
         opt.step()
-        tok = sum(sum(s["mask"]) for s in batch.segments if s["adv"] != 0)
+        tok = sum(sum(s["mask"]) for s in batch.segments if trained(s))
         e = {"loss": loss_sum, "grad_norm": gn, "segments": n_seg, "seconds": round(time.time() - t0, 1),
              **{k: v / max(tok, 1) for k, v in agg.items()}}
         if use_kl:                 # kl: mean per-token KL estimate at this epoch's start weights; kl_loss: unscaled
             e.update(kl=kl_sum / max(tok, 1), kl_loss=kl_loss_sum, kl_coef=algo.kl_coef)
         epochs.append(e)
     out.update(epochs=epochs, n_tries=batch.n_tries, n_tokens=batch.n_tokens,
-               trained_target_tokens=sum(sum(s["mask"]) for s in batch.segments if s["adv"] != 0))
+               trained_target_tokens=sum(sum(s["mask"]) for s in batch.segments if trained(s)))
+    diffs = dist.cat_cpu(diffs)
     if diffs:
         d = torch.cat(diffs)
         r = d.exp()
@@ -114,12 +153,13 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
     return out
 
 
-def load_policy(cfg: C.RLConfig, adapter_dir: Path):
+def load_policy(cfg: C.RLConfig, adapter_dir: Path, device: str = "cuda"):
     from peft import PeftModel
 
     from training import gemma_lora
 
-    base = gemma_lora.load_base(C.ROOT / cfg.model.model_dir, offload_ple=cfg.model.offload_ple)
+    base = gemma_lora.load_base(C.ROOT / cfg.model.model_dir, offload_ple=cfg.model.offload_ple,
+                                attention=cfg.model.attention, device=device)
     model = PeftModel.from_pretrained(base, str(adapter_dir), is_trainable=True)
     for m in model.modules():                 # pi here = the policy vLLM sampled from: vLLM has no dropout
         if isinstance(m, torch.nn.Dropout):
@@ -197,13 +237,16 @@ def main(argv=None):
     from training import gemma_lora
     from .logprob import Scorer
 
+    dist = Dist(cfg.trainer.strategy)
     torch.manual_seed(a.step)
-    model = load_policy(cfg, a.adapter_in)
+    model = load_policy(cfg, a.adapter_in, device=dist.load_device)
     params = [p for p in model.parameters() if p.requires_grad]
     o = cfg.optim
     opt = torch.optim.AdamW(params, lr=lr_at(o, a.step), betas=tuple(o.betas), eps=o.eps, weight_decay=o.weight_decay)
+    model, opt = dist.prepare(model, opt)    # DDP wrapper / FSDP2 shards; one process: unchanged
+    params = [p for p in model.parameters() if p.requires_grad]   # FSDP2 swaps in sharded parameters
     if a.optim_in:
-        opt.load_state_dict(torch.load(a.optim_in, map_location="cuda"))
+        dist.load_optim(model, opt, a.optim_in)
         for g in opt.param_groups:
             g["lr"] = lr_at(o, a.step)
     score = Scorer(model, cfg.model.logit_softcap)
@@ -216,15 +259,19 @@ def main(argv=None):
     t0 = time.time()
     with gemma_lora.sdpa_ctx():               # forward AND the checkpoint recompute in backward
         metrics = train_batch(score, params, opt, batch, cfg.algo, cfg.temperature, o.max_grad_norm,
-                              cfg.model.log_mismatch, ref=ref)
+                              cfg.model.log_mismatch, ref=ref, dist=dist)
     out = sd / "adapter_out"
-    model.save_pretrained(out, selected_adapters=["default"])   # not the frozen "ref" adapter (would land in out/ref)
-    torch.save(opt.state_dict(), sd / "optim.pt")
-    metrics.update(step=a.step, lr=lr_at(o, a.step), seconds=round(time.time() - t0, 1),
-                   peak_gb=round(torch.cuda.max_memory_allocated() / 1e9, 2), adapter_in=sha_in,
-                   adapter_out=sha16(out / "adapter_model.safetensors"))
-    (sd / "train_metrics.json").write_text(json.dumps(metrics, indent=1))
-    print("TRAIN_DONE " + json.dumps({k: v for k, v in metrics.items() if k != "epochs"}), flush=True)
+    dist.save_adapter(model, out)             # selected_adapters=["default"]: not the frozen "ref" adapter
+    dist.save_optim(model, opt, sd / "optim.pt")
+    peak = dist.max_float(torch.cuda.max_memory_allocated() / 1e9)
+    if dist.main:
+        metrics.update(step=a.step, lr=lr_at(o, a.step), seconds=round(time.time() - t0, 1),
+                       peak_gb=round(peak, 2), adapter_in=sha_in, adapter_out=sha16(out / "adapter_model.safetensors"))
+        if dist.world > 1:
+            metrics.update(world=dist.world, strategy=dist.strategy)
+        (sd / "train_metrics.json").write_text(json.dumps(metrics, indent=1))
+        print("TRAIN_DONE " + json.dumps({k: v for k, v in metrics.items() if k != "epochs"}), flush=True)
+    dist.end()
 
 
 if __name__ == "__main__":

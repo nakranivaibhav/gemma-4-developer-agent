@@ -1,0 +1,9 @@
+# Fourth LB submission candidate (2026-11-02): agents/r09_e4b_8tool (E4B base, no adapter, lean prompt, 8 tools,
+# search_similar_code off, T 0.7 / top_p 0.95) unchanged except max_time_minutes 60 -> 5.5 (= the 330 s local cut).
+# Why: a small-model-prize baseline and the E4B local-vs-LB calibration point (local in the clock: 51/369 on the 123
+# public tasks, holdout 12/138; Kaggle time estimate 3.0 h per 120 tasks, 1 try of 369 over the cap).
+evaluation:
+  timeout_seconds: 300
+  max_tool_calls: 100
+  max_time_minutes: 5.5
+  max_turns: 500

@@ -42,6 +42,10 @@ GRAPH_DIR = Path(os.environ.get("OUTSIDE_GRAPH_DIR") or ROOT / "data" / "outside
 EMB_DIR = Path(os.environ.get("OUTSIDE_EMB_DIR") or ROOT / "data" / "outside" / "embeddings")
 VERIFY_TIMEOUT = int(os.environ.get("OUTSIDE_VERIFY_TIMEOUT", "1800"))  # SWE-bench's own per-instance test timeout
 GIT_GC = os.environ.get("OUTSIDE_GIT_GC", "1") == "1"  # prune the scrubbed objects too (0: delete refs only)
+# OUTSIDE_THREAD_CAP=1: math libraries and pytest-xdist see 2 threads / workers, matching the sandbox's 2-CPU quota
+# (scipy-24454 ran its tests in 910-950 s and networkx-8369 started 184 xdist workers in a 4 GB sandbox; with the cap:
+# 72 s and 87 s, same test results; load test 2026-10-31). Off by default.
+THREAD_CAP = os.environ.get("OUTSIDE_THREAD_CAP") == "1"
 
 CURRENT: contextvars.ContextVar[dict | None] = contextvars.ContextVar("outside_task", default=None)
 SPECS: dict[str, dict] = {}
@@ -128,38 +132,62 @@ command -v patch >/dev/null && echo PATCH=1
 """
 
 
-def image_info(image: str) -> dict:
-    """Where the task's env and a Python >= 3.9 for the harness's own helper scripts live in this image (cached).
-    The image must already be pulled: Docker Hub limits anonymous pulls, so pulling is always an explicit step."""
+def image_info(image: str, repo_dir: str = "") -> dict:
+    """Where the task's env, its repo and a Python >= 3.9 for the harness's own helper scripts live in this image
+    (cached). The image must already be pulled: Docker Hub limits anonymous pulls, so pulling is always explicit.
+
+    Layouts (2026-11-01): SWE-rebench V1 = repo at /testbed + conda env `testbed`. SWE-rebench-V2 = repo at the image's
+    WORKDIR (/<name>), system Python, no conda. Scale-SWE = repo at the row's repo_dir (/workspace/<name>), system
+    Python. repo_dir: the row's explicit one, else /testbed when the image has it, else the image's WORKDIR."""
+    key = (image, repo_dir)
     with _IMAGE_LOCK:
-        if image in _IMAGE_INFO:
-            return _IMAGE_INFO[image]
-        r = subprocess.run(["docker", "image", "inspect", image, "--format", "{{json .Config.Env}}"],
+        if key in _IMAGE_INFO:
+            return _IMAGE_INFO[key]
+        r = subprocess.run(["docker", "image", "inspect", image, "--format", "{{json .Config}}"],
                            capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"outside: image {image} is not local; pull it first: docker pull {image}")
-        env = dict(e.split("=", 1) for e in json.loads(r.stdout) or [] if "=" in e)
+        cfg = json.loads(r.stdout) or {}
+        env = dict(e.split("=", 1) for e in cfg.get("Env") or [] if "=" in e)
         p = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/bash", image, "-c", _PROBE],
                            capture_output=True, text=True, timeout=120)
         got = dict(line.split("=", 1) for line in p.stdout.split() if "=" in line)
-        missing = [k for k in ("ENV", "PY", "TESTBED", "GIT") if k not in got]
+        if not repo_dir:
+            repo_dir = "/testbed" if "TESTBED" in got else (cfg.get("WorkingDir") or "")
+        need = ("ENV", "PY", "TESTBED", "GIT") if repo_dir == "/testbed" else ("PY", "GIT")
+        missing = [k for k in need if k not in got] + ([] if repo_dir else ["repo dir"])
         if missing:
             raise RuntimeError(f"outside: image {image} lacks {missing} (probe stdout {p.stdout!r} stderr {p.stderr[-300:]!r})")
-        info = {"env_prefix": got["ENV"], "harness_python": got["PY"], "has_patch": "PATCH" in got,
+        info = {"env_prefix": got.get("ENV") if repo_dir == "/testbed" else None, "harness_python": got["PY"],
+                "has_patch": "PATCH" in got, "repo_dir": repo_dir, "image_env": env,
                 "image_path": env.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")}
-        _IMAGE_INFO[image] = info
+        _IMAGE_INFO[key] = info
         return info
 
 
+def row_image_info(row: dict) -> dict:
+    return image_info(row["docker_image"], row.get("repo_dir") or "")
+
+
 def container_env(row: dict) -> dict[str, str]:
-    """Environment for the task's containers: the task's conda env first on PATH, plus the task's own env_vars."""
-    info = image_info(row["docker_image"])
-    env = {"PATH": f"{info['env_prefix']}/bin:{info['image_path']}", "CONDA_PREFIX": info["env_prefix"],
-           "CONDA_DEFAULT_ENV": "testbed",
+    """Environment for the task's containers: the task's conda env first on PATH (when the image has one), plus the
+    task's own env_vars."""
+    info = row_image_info(row)
+    if info["env_prefix"]:
+        env = {"PATH": f"{info['env_prefix']}/bin:{info['image_path']}", "CONDA_PREFIX": info["env_prefix"],
+               "CONDA_DEFAULT_ENV": "testbed"}
+    else:
+        env = {"PATH": info["image_path"]}
+        # V2 images point pip / pycache / XDG caches into /workspace, which becomes the repo: keep them out of it
+        env.update({k: "/tmp/outside_home" + v[len("/workspace"):] for k, v in info["image_env"].items()
+                    if k != "PATH" and (v == "/workspace" or v.startswith("/workspace/"))})
+    env.update({
            # the harness commits a baseline before the agent starts and diffs against it; without an identity that
            # commit fails and the diff would fall back to HEAD, sweeping pre-existing untracked files into the patch
            "GIT_AUTHOR_NAME": "swegemma", "GIT_AUTHOR_EMAIL": "swegemma@localhost",
-           "GIT_COMMITTER_NAME": "swegemma", "GIT_COMMITTER_EMAIL": "swegemma@localhost"}
+           "GIT_COMMITTER_NAME": "swegemma", "GIT_COMMITTER_EMAIL": "swegemma@localhost"})
+    if THREAD_CAP:   # before the task's own env_vars, which win
+        env.update(OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2", PYTEST_XDIST_AUTO_NUM_WORKERS="2")
     env.update({k: str(v) for k, v in (row.get("env_vars") or {}).items() if v is not None})
     return env
 
@@ -193,6 +221,54 @@ if [ -f issue.md ] && ! git ls-files --error-unmatch issue.md >/dev/null 2>&1; t
 rm -f /issue.md
 echo "HEAD=$(git rev-parse HEAD)"
 """
+# Images whose repo is not at /testbed (SWE-rebench-V2: /<name>; Scale-SWE: /workspace/<name>), 2026-11-01.
+# SRC and PRE are filled in by prep_script(). PRE (Scale-SWE's pre_commands) runs in SRC first: those images are NOT at
+# the base commit until it checks the base out. Then the repo becomes /workspace:
+#   /<name>           -> moved to /workspace, /<name> left as a symlink to it (so the editable install still resolves)
+#   /workspace/<name> -> moved up to /workspace; a symlink inside the repo would loop, so the editable-install files in
+#                        site-packages that name SRC are rewritten to /workspace instead
+GENERIC_PREP = r"""
+set -e
+if [ ! -e /.outside_moved ]; then
+  [ -d "$SRC/.git" ] || { echo "outside: no git repo at $SRC" >&2; exit 3; }
+  if [ -n "$PRE" ]; then (cd "$SRC" && eval "$PRE") >/dev/null; fi
+  case "$SRC" in
+    /workspace) ;;
+    /workspace/*)
+      mv "$SRC" /.outside_repo
+      mv /workspace /.outside_ws_old
+      mv /.outside_repo /workspace
+      for sp in /usr/local/lib/python3*/site-packages /usr/lib/python3*/site-packages /usr/lib/python3/dist-packages \
+                /root/.local/lib/python3*/site-packages; do
+        [ -d "$sp" ] || continue
+        grep -rlF "$SRC" "$sp" --include='*.pth' --include='*.egg-link' --include='__editable__*' \
+             --include='direct_url.json' 2>/dev/null | while read -r f; do
+          sed -i "s#$SRC\([/'\"]\|\$\)#/workspace\1#g" "$f" && echo "REWROTE=$f"
+        done
+      done ;;
+    *)
+      if [ -e /workspace ]; then rmdir /workspace 2>/dev/null || mv /workspace /.outside_ws_old; fi
+      mv "$SRC" /workspace
+      ln -s /workspace "$SRC" && echo "LINK=$SRC" ;;
+  esac
+  touch /.outside_moved
+fi
+cd /workspace
+if [ -f issue.md ] && ! git ls-files --error-unmatch issue.md >/dev/null 2>&1; then rm -f issue.md; fi
+rm -f /issue.md
+echo "HEAD=$(git rev-parse HEAD)"
+"""
+
+
+def prep_script(row: dict) -> str:
+    info = row_image_info(row)
+    if info["repo_dir"] == "/testbed":
+        return PREP
+    pre = (row.get("pre_commands") or "").strip()
+    pre = pre[:-2].rstrip() if pre.endswith("\\n") else pre  # Scale-SWE rows end in a literal backslash-n
+    return f"SRC={shlex.quote(info['repo_dir'].rstrip('/'))}\nPRE={shlex.quote(pre)}\n" + GENERIC_PREP
+
+
 # Agent container only: drop every ref the agent could reach a later commit (the fix) through.
 SCRUB = r"""
 set -e
@@ -213,7 +289,7 @@ def prepare_workspace(docker, container_id: str, row: dict, *, agent: bool) -> s
     Returns the HEAD commit found in the image."""
     from swegemma.harness.container_setup import ContainerSetupError
 
-    r = docker.exec(container_id, PREP, timeout=600)
+    r = docker.exec(container_id, prep_script(row), timeout=1200)
     if r.exit_code != 0:
         raise ContainerSetupError(f"outside: workspace prep failed on {row['instance_id']}: {r.stderr or r.stdout}")
     head = (re.search(r"HEAD=(\S+)", r.stdout or "") or [None, ""])[1]
@@ -248,7 +324,7 @@ def _apply(docker, container_id: str, row: dict, text: str) -> tuple[int, str]:
         host = Path(f.name)
     try:
         docker.copy_to(container_id, host, "/tmp/")
-        pydir = os.path.dirname(image_info(row["docker_image"])["harness_python"])
+        pydir = os.path.dirname(row_image_info(row)["harness_python"])
         code, out, err = apply_patch_in_container(_HarnessPython(docker, pydir), container_id, f"/tmp/{host.name}")
         return code, (err or out or "")
     finally:

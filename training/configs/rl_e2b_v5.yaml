@@ -1,0 +1,76 @@
+# RL v5 for Gemma 4 E2B (2026-11-02, user: "write the fix ... test it properly and then start a new run"): run 4's
+# config (rl_e2b_v4.yaml) with ONE learning change and one infra guard:
+#   1. rollout.nudge_mode: turn. e2b_v4's nudged tries rose 1% -> 44% by step 15 while nudged tries got a negative
+#      advantage every step: the per-try -0.2 per nudge was spread over all of a try's tokens, and a solved try's
+#      text answer that drew the nudge still got a positive advantage. Now the try's reward is the outcome alone and
+#      the ANSWER TEXT of each reply that drew a nudge (no tool call before the try's first submit_patch; reward.py)
+#      gets advantage -0.5; every other token keeps the try's RLOO advantage. A text reply after submit_patch is not
+#      penalised. Tested: tests/test_nudge_turns.py; run-4 step 15 rebuilt on the VM (rule = trace nudges on 246/256
+#      tries, +9 final give-up replies); 1 GPU vs DDP x2 on a 2-task subset match (epoch-0 loss 0.111130 both).
+#   2. rollout.wall_guard_minutes: 45 -> 20. e2b_v4 steps 2 and 10 each waited ~30 min on one hung try (1871 s, 1960 s;
+#      every other step's slowest try <= 823 s). The guard caps tool commands at the session's remaining time and
+#      excludes a try past 20 min (infra:hang_guard).
+# Fresh start from zero-init E2B, as run 4, so run 4 vs run 5 isolates the nudge change.
+name: e2b_v5
+init_adapter: runs/rl/base_init/adapter          # zero-init LoRA r64 = base E2B outputs (as the trial)
+base_agent: agents/rl_start_e2b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64
+steps: 30
+
+rollout:
+  tasks: training/rl/pools/e2b_v2_start.txt       # the Kaggle pool (25 tasks)
+  tries: 8
+  concurrency: 192                                # 96 Kaggle lane + 96 outside lane, both on the VM's Docker (32 vCPU box)
+  spec: ""
+  docker_host: null
+  nudge_penalty: 0.5                              # turn mode: the nudged answer's advantage is -0.5
+  nudge_mode: turn
+  wall_guard_minutes: 20                          # was 45 (user OK 2026-11-01); v4 hangs were 31-33 min, normal <= 14
+
+sampling:
+  groups: 32
+  kaggle_frac: 0.5
+  max_groups: 80
+  outside_tasks: training/rl/pools/outside_e2b_pass1.txt
+  outside_jsonl: data/outside/pass1.jsonl
+  outside_docker_host: null                       # the VM's own Docker
+  outside_remote: ""
+  outside_concurrency: 96                         # 12 groups at once
+  outside_promoted: data/outside/screen_rl_promoted.ids   # appended by the local screen, pushed to the box
+  prefetch: 24
+  pull_par: 6
+  disk_floor_gb: 50
+  ram_gate_gb: 8
+  thread_cap: true                                # user OK 2026-11-01: OMP/OPENBLAS/MKL threads 2, xdist workers 2
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true                      # with dynamic sampling every kept try has a mixed group
+  ppo_epochs: 1
+  use_kl_loss: false
+
+optim:
+  lr: 2.0e-5
+  max_grad_norm: 1.0
+
+trainer:
+  num_processes: 2
+  strategy: ddp
+
+model:
+  max_train_tokens: 32768
+  log_mismatch: true
+  newline_runs: true
+  newline_version: template
+  eos_swap: true
+  args_splice: false
+  attention: flex_swa_f32full                     # sdpa 8 / 12.8x / 1409 s vs this 7 / 15.1x / 875 s on run-3 step 29 (journal 2026-11-01)
+
+eval:
+  every: 0                                        # TODO user: eval cadence
+  final: false
+
+scan:
+  every: 0

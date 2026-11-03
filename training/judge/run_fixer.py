@@ -64,12 +64,22 @@ reference fix beyond a signature or exact string. Answer leaks_implementation ye
 that crosses that line. Answer with the JSON object only."""
 
 
-async def ask(prompt, sysp, cwd, schema, a, add_dirs=()):
-    opts = ClaudeAgentOptions(model=a.model, cwd=str(cwd), system_prompt=sysp, allowed_tools=["Read", "Grep", "Glob"],
+def backend_env(model, a):
+    """gemini-* rides the revideo LiteLLM proxy, as in run_judge.backend_env (tunnel on --proxy-url first)."""
+    if not model.startswith("gemini"):
+        return {}
+    return {"ANTHROPIC_BASE_URL": a.proxy_url, "ANTHROPIC_AUTH_TOKEN": Path(a.proxy_key_file).read_text().strip(),
+            "MAX_THINKING_TOKENS": str(a.thinking_tokens)}
+
+
+async def ask(prompt, sysp, cwd, schema, a, add_dirs=(), model=None):
+    model = model or a.model
+    opts = ClaudeAgentOptions(model=model, cwd=str(cwd), system_prompt=sysp, allowed_tools=["Read", "Grep", "Glob"],
                               disallowed_tools=["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch",
                                                 "WebSearch", "Task", "Agent", "TodoWrite"],
-                              setting_sources=[], max_turns=a.max_turns, effort=a.effort, add_dirs=list(add_dirs),
-                              output_format={"type": "json_schema", "schema": schema})
+                              setting_sources=[], max_turns=a.max_turns,
+                              effort=None if model.startswith("gemini") else a.effort, add_dirs=list(add_dirs),
+                              output_format={"type": "json_schema", "schema": schema}, env=backend_env(model, a))
     res, err = None, None
     try:
         async for m in query(prompt=prompt, options=opts):
@@ -96,7 +106,7 @@ def with_addendum(task_md, addendum):
 
 async def fix_one(tid, verdict, a, fixer_sysp):
     src = Path(a.packets) / tid
-    work = DATA / "fixwork" / tid
+    work = DATA / "fixwork" / a.run / tid
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     for f in ("TASK.md", "REFERENCE_FIX.diff", "TEST_CHANGES.diff", "REQUIRED_TESTS.txt"):
@@ -110,7 +120,7 @@ async def fix_one(tid, verdict, a, fixer_sysp):
     out = {"id": tid, "fix": fix, "error": err, "cost_usd": c1 or 0}
     final = None
     if fix and fix["fixable"] == "yes" and fix["addendum"].strip():
-        tw = DATA / "trimwork" / tid
+        tw = DATA / "trimwork" / a.run / tid
         shutil.rmtree(tw, ignore_errors=True)
         tw.mkdir(parents=True)
         for f in ("TASK.md", "TEST_CHANGES.diff", "REQUIRED_TESTS.txt"):
@@ -121,16 +131,20 @@ async def fix_one(tid, verdict, a, fixer_sysp):
                                    TRIM_PROMPT.replace("{REPO}", str(repo)), tw, TRIM_SCHEMA, a, add_dirs=[repo])
         out.update(trim=trim, trim_error=errt, cost_usd=out["cost_usd"] + (ct or 0))
         final = (trim or {}).get("addendum", "").strip() if trim else fix["addendum"].strip()
+        if not final:  # the trim dropped every line (seen with Gemini, 2026-11-03): keep the untrimmed note
+            final = fix["addendum"].strip()
+            out["trim_emptied"] = True
         out["final_addendum"] = final
     if final:
-        lw = DATA / "leakwork" / tid
+        lw = DATA / "leakwork" / a.run / tid
         shutil.rmtree(lw, ignore_errors=True)
         lw.mkdir(parents=True)
         issue = (src / "TASK.md").read_text().split("## Issue", 1)[-1].split("\n## Hints", 1)[0]
         (lw / "ISSUE.md").write_text(issue.strip() + "\n")
         (lw / "ADDENDUM.md").write_text(final + "\n")
         shutil.copy(src / "REFERENCE_FIX.diff", lw / "REFERENCE_FIX.diff")
-        leak, c2, err2 = await ask("Check the addendum. Read all three files.", LEAK_PROMPT, lw, LEAK_SCHEMA, a)
+        leak, c2, err2 = await ask("Check the addendum. Read all three files.", LEAK_PROMPT, lw, LEAK_SCHEMA, a,
+                                   model=a.leak_model or a.model)
         out.update(leak=leak, leak_error=err2, cost_usd=out["cost_usd"] + (c2 or 0))
         # two packets: the trimmed addendum (what we want) and the full one (fallback if the trimmed one fails re-judge)
         for root, text in ((Path(a.fixed), final), (Path(a.fixed + "_full"), fix["addendum"])):
@@ -198,6 +212,10 @@ if __name__ == "__main__":
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--max-turns", type=int, default=60)
+    ap.add_argument("--leak-model", default="", help="model for the blind leak check (default: --model)")
+    ap.add_argument("--proxy-url", default="http://127.0.0.1:14400")
+    ap.add_argument("--proxy-key-file", default="/home/vaibhav/data/gemma4/judge/.gemini_proxy_key")
+    ap.add_argument("--thinking-tokens", type=int, default=4096)
     ap.add_argument("--prompt", default=str(ROOT / "training/judge/fixer_prompt.md"))
     ap.add_argument("--cap-5h", type=float, default=0.90)
     ap.add_argument("--cap-7d", type=float, default=1.0)

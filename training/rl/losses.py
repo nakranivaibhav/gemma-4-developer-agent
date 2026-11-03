@@ -37,15 +37,21 @@ def make_config(algo, n_tries: int, n_tokens: int):
     return cfg
 
 
-def segment_loss(name: str, log_prob: torch.Tensor, old_log_prob: torch.Tensor, adv: float,
+def segment_loss(name: str, log_prob: torch.Tensor, old_log_prob: torch.Tensor, adv: float | torch.Tensor,
                  resp_mask: torch.Tensor, cfg) -> tuple[torch.Tensor, dict]:
-    """log_prob, old_log_prob, resp_mask: (T,) over predicted positions; returns this segment's share of the loss."""
+    """log_prob, old_log_prob, resp_mask: (T,) over predicted positions; returns this segment's share of the loss.
+    adv: one number for every target, or a (T,) tensor of per-target advantages (turn-mode nudge spans)."""
     from verl.trainer.ppo.core_algos import get_policy_loss_fn
 
     if not (log_prob.shape == old_log_prob.shape == resp_mask.shape) or log_prob.dim() != 1:
         raise ValueError(f"shapes differ: {log_prob.shape} {old_log_prob.shape} {resp_mask.shape}")
     m = resp_mask.to(log_prob.dtype)[None]
-    a = torch.full_like(m, float(adv)) * m
+    if isinstance(adv, torch.Tensor):
+        if adv.shape != resp_mask.shape:
+            raise ValueError(f"per-target advantages {tuple(adv.shape)} vs mask {tuple(resp_mask.shape)}")
+        a = adv.to(device=log_prob.device, dtype=log_prob.dtype)[None] * m
+    else:
+        a = torch.full_like(m, float(adv)) * m
     loss, metrics = get_policy_loss_fn(name)(
         old_log_prob=old_log_prob[None].detach(), log_prob=log_prob[None], advantages=a, response_mask=m,
         loss_agg_mode=cfg.loss_agg_mode, config=cfg)

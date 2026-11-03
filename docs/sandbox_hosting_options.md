@@ -58,3 +58,47 @@ Live search 2026-10-31 08:30Z (prices include 300 GB disk; sandbox hosts 500 GB)
 Sandbox CPU sizing: a v3 rollout (200 tries) used ~10,400 CPU-thread-seconds (12 threads of the local Ryzen 5 7600X at
 ~90% for ~16 min), ~52 per try. 64 EPYC Zen 3 threads are ~3.5x that: est. 5-6 min per rollout; 128 threads: the
 rollout is bound by its slowest try instead. Estimates, not measured. Nothing rented.
+
+## Update 2026-10-31 (evening): measured on one Vast VM (load test v2)
+
+Box: Vast m49398 Quebec VM, delivered 184 vCPU EPYC 9B14 (listed 192), 98 GB RAM (listed 126), 776 GB disk, 2x RTX
+5090, $2.08/h. CPUs were switched off through hotplug to emulate smaller boxes. Tasks: the 25-task RL pool + 23 big
+outside tasks (most tests per repo). Kit: `kits/swe-agent/remote/` (loadtest.sh, loadtest_summary.py); raw results in
+`runs/lt_vast/` (local). Journal: SCORE loadtest_v2.
+
+Setup on a fresh box: R2 fetch 303 files (13.8 GB) in ~1-2 min; 25 outside images from Docker Hub in 155 s (41.6 GB
+compressed, ~16 GB/min, 103.5 GB unpacked). The Vast VM image ships the closed NVIDIA 575 module; the 5090 needs the
+open one: building NVIDIA open-gpu-kernel-modules at the same tag (575.51.03, 69 s) and swapping the .ko files worked.
+
+Gold check (no model), steady tasks/min by vCPUs x sandboxes at once, every rung 100% resolved:
+
+| vCPU | 48 | 96 | 192 | 288 |
+|---|---|---|---|---|
+| 184 | 66 | 85 | 72 | - |
+| 128 | 67 | 86 | 95 | 78 |
+| 64 | 69 | 87 | 87 | 76 |
+| 32 | 68 | 55 | - | - |
+
+Busy cores averaged 13-27 on every rung at 64+ vCPU; RAM peak <= 29%. Above ~64 vCPU the box is not CPU-bound; the
+~85-95 tasks/min level is set by something unmeasured (docker daemon / disk are candidates).
+
+Real rollouts (zero-init adapter, one 5090 on the same box), tries per minute of wall time:
+
+| vCPU | at once | wall | tries/min | note |
+|---|---|---|---|---|
+| 184 | 192 | 9.4 min | 20.4 | |
+| 184 | 384 | 59.6 min | 6.4 | one pandas try stalled 56 min in a graph-tool call (51 MB graph) |
+| 184 | 576 | 75.3 min (cap) | 7.6 | GPU-bound: vLLM waiting up to 256, KV 75%, agent time 4x |
+| 64 | 192 | 10.2 min | 18.8 | |
+| 64 | 384 | 13.9 min | 27.6 | vLLM running mean 98, max 246, KV max 58% |
+
+Busy cores averaged 6-19 in every batch. For reference, run 3 on revideo + the local 5090 (96 at once) did ~13
+tries/min.
+
+Found on the way:
+- Sandboxes see the host's CPU count. On a 184-vCPU host, networkx-8369 (`pytest -n auto`) starts 184 xdist workers in a
+  4 GB sandbox and is OOM-killed every time; scipy-24454 runs 15x slower (899 s vs 59 s). Setting
+  `OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTEST_XDIST_AUTO_NUM_WORKERS=2` in the sandbox env fixed
+  both with identical test outcomes (networkx 6,423/6,423; scipy 5,344 passed / 134 skipped / 7 xfailed / 3 xpassed).
+- The graph tool has no time limit; one neighbors call on the pandas graph took 3,373 s.
+- 'NoneType' object has no attribute 'qsize' on 2-6 Kaggle tries per 384-at-once batch, none at 192 (unexplained).

@@ -149,3 +149,45 @@ and RAM 21 GB of 93; the GPU was 50–82% busy on average.
   for its tool-call format.
 - **Since then:** the E2B pass-count run added 984 more runs with full request capture, 72 of them solved (see
   `pass_histogram_e2b.md`).
+
+## Where the output tokens go (measured 2026-11-02)
+
+Each step of the saved traces was re-tokenized with the Gemma tokenizer (`analysis/token_split.py`). Shares are of all
+output tokens. "Leftover" is tool-call formatting plus anything the trace does not store. Only the 31B and E2B traces
+are still on disk.
+
+| model (runs) | reasoning text | new source code | edit anchors (old_string) | scratch code (repro/tests) | shell commands | other args | leftover |
+|---|---|---|---|---|---|---|---|
+| 31B + adapter, solved (121) | 74.4% | 2.2% | 1.8% | 5.3% | 6.3% | 3.0% | 7.0% |
+| E2B base, solved (23) | 69.3% | 4.3% | 2.2% | 0.3% | 0.2% | 2.3% | 21.4% |
+| E2B + adapter, solved (10) | 87.3% | 2.1% | 2.5% | 0.5% | 0.4% | 2.0% | 5.3% |
+
+Median new source code in a solved run: 118 tokens (31B), 54–65 (E2B). The fixes are small; reasoning carries the time.
+
+Output budget in a 330 s Kaggle task = (330 − 1.9 s × tool calls − new prompt tokens ÷ prefill speed) × decode speed,
+with each model's typical solved-run tool calls and peak context:
+
+| model | tool calls | output budget | of which non-reasoning at the measured mix |
+|---|---|---|---|
+| 31B + adapter | 28 | 8.5k | 2.2k (new source code ~190, scratch code ~450) |
+| 12B | 18.5 | 19.8k | not measured (no traces left; ledger thinking chars suggest ~70% reasoning) |
+| E4B | 5 | 33.2k | not measured (ledger suggests ~90% reasoning) |
+| E2B base | 7 | 49.4k | 15.2k |
+| E2B + adapter | 7 | 32.8k | 4.2k |
+
+Only the 31B fills its budget; the small models stop after ~3k output tokens, a tenth of theirs.
+
+### Room left for code at 20–50 tool calls (2026-11-02)
+
+Code room = output budget − tool calls × (reasoning per call + tool-call text per call), at today's per-call means.
+Reasoning per tool call: 31B 240, 12B ~626, E4B ~505 (estimates: ledger thinking chars ÷ 3.37 chars per token, the
+31B ratio), E2B base 406, E2B + adapter 397. Tool-call text (arguments + formatting, no code) is ~51–54 per call
+(129 for E2B base). Context grows ~300 tokens per call because thoughts are not kept, so 50 calls stay under 32k.
+
+| model | budget at 30 / 40 / 50 calls | code room at 20 / 30 / 40 / 50 calls | reasoning alone fills the budget at |
+|---|---|---|---|
+| 31B + adapter | 8.6k / 7.8k / 7.1k | 3.5k / 0 / 0 / 0 | 29 calls |
+| 12B | 19.5k / 17.7k / 16.1k | 8.0k / 0 / 0 / 0 | 29 calls |
+| E4B | 27.1k / 24.6k / 22.4k | 18.7k / 10.4k / 2.4k / 0 | 43 calls |
+| E2B base | 40.1k / 36.2k / 32.9k | 33.6k / 24.1k / 14.8k / 6.1k | 57 calls |
+| E2B + adapter | 27.1k / 24.7k / 22.6k | 20.7k / 13.6k / 6.7k / 0 | 49 calls |

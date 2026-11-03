@@ -94,11 +94,14 @@ async def smoke(tid):
         tools = ctx.create_tools()
         files = re.findall(r"^diff --git a/(\S+) b/", task.patch, re.M)
         pyfile = next((f for f in files if f.endswith(".py")), files[0])
-        top = pyfile.split("/")[0] if pyfile.split("/")[0] not in ("src", "lib") else pyfile.split("/")[1]
+        top = pyfile.split("/")[0] if pyfile.split("/")[0].lower() not in ("src", "lib") else pyfile.split("/")[1]
         pkg = top[:-3] if top.endswith(".py") else top
         r = tools["run_command"](f'python -c "import sys, {pkg}; print({pkg}.__file__); print(sys.executable, sys.version.split()[0])"')
         rec["import"] = r.get("stdout", r.get("error_message", "")).strip() if isinstance(r, dict) else str(r)[:200]
-        rec["import_from_workspace"] = rec["import"].startswith(("/workspace/", "/testbed/"))  # the repo, not a copy
+        # the repo, not a copy: /workspace, or the symlink left at the image's own repo dir (/testbed, V2's /<name>)
+        link = outside.row_image_info(row)["repo_dir"].rstrip("/")
+        roots = ("/workspace/", "/testbed/") + ((link + "/",) if not link.startswith("/workspace") else ())
+        rec["import_from_workspace"] = rec["import"].startswith(roots)
         r = tools["run_command"]("git log --all --oneline | wc -l; git branch -a | tr '\\n' ' '; echo; git remote | wc -l; "
                                  "git rev-parse HEAD; git status --short | wc -l; whoami; pwd")
         rec["git"] = (r.get("stdout") or "").split("\n")[:6]

@@ -33,9 +33,11 @@ class Scorer:
         dev = "cuda"
         x = torch.tensor([ids], device=dev)
         y = torch.tensor(ids[1:], device=dev).masked_fill(torch.tensor(mask[1:], device=dev) == 0, -100)
-        W = gemma_lora.lm_head_weight(self.model)
+        masks = gemma_lora.attention_masks(self.model, len(ids))   # None under SDPA; per-layer masks under flex_swa
         with gemma_lora.final_hidden(self.model) as grab, gemma_lora.sdpa_ctx():
-            self.model(input_ids=x, logits_to_keep=1)          # logits_to_keep=1: skip the 262k-wide logits
+            self.model(input_ids=x, logits_to_keep=1,          # logits_to_keep=1: skip the 262k-wide logits
+                       **({"attention_mask": masks} if masks else {}))
+        W = gemma_lora.lm_head_weight(self.model)              # after the forward: gathered there under FSDP2
         h = grab["h"][0, :-1].to(W.dtype)                      # position j predicts ids[j + 1]
         logp = -self._loss(temperature)(W, h / temperature, y).float()
         raw_lp = None

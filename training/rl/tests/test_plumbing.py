@@ -343,3 +343,20 @@ def test_eval_runs_kaggle_then_outside_part_with_vm_env(tmp_path):
 def test_eval_outside_and_scan_validation(over):
     with pytest.raises(ValueError):
         cfg(**over)
+
+
+def test_eval_kaggle_lane_reads_repaired_rows_only_when_set(tmp_path):
+    ev = {"every": 0, "tasks": "fastapi_14463", "tries": 1, "kaggle_jsonl": "data/outside/test_v2/test_v2_kaggle.jsonl"}
+    lp, _ = stub_loop(tmp_path, eval=ev)
+    lp._rollout_tasks, seen = fake_rollout_tasks(lp, {})
+    L.Loop._eval(lp, 1, lp.step_dir(1))
+    assert seen[0][3] == {"TASKS_JSONL": str(ROOT / "data/outside/test_v2/test_v2_kaggle.jsonl")}
+    lp2, _ = stub_loop(tmp_path / "b", eval={"every": 0, "tasks": "fastapi_14463", "tries": 1})
+    lp2._rollout_tasks, seen2 = fake_rollout_tasks(lp2, {})
+    L.Loop._eval(lp2, 1, lp2.step_dir(1))
+    assert seen2[0][3] is None                                  # default: run_tasks.py reads data/tasks.jsonl
+
+
+def test_eval_kaggle_jsonl_must_exist():
+    with pytest.raises(ValueError, match="kaggle_jsonl"):
+        cfg(eval={"kaggle_jsonl": "data/outside/test_v2/nope.jsonl"})

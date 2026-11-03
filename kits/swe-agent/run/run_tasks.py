@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 import litellm
@@ -285,7 +286,7 @@ async def run_one(i, tid, sem, extra=None):
     async with sem:
         t0 = time.time()
         rollout_tag.ROLLOUT_ID.set(f"{RUN_ID}/{tid}")  # this asyncio task only (see rollout_tag.py)
-        print(f"START {tid}", flush=True)
+        print(f"START {tid} {t0:.1f}", flush=True)  # epoch: per-try setup / agent / verify split with the capture
         try:
             r = await evaluator.evaluate_task(task=tasks[tid], task_index=i, total_tasks=len(task_ids))
             # keep the patch and the pytest output: per-test pass counts and failure kinds come from them for free
@@ -306,7 +307,10 @@ async def run_one(i, tid, sem, extra=None):
             if tid in OUTSIDE:  # the task's own image and the F2P / P2P counts of verify_outside
                 row.update(image=OUTSIDE[tid]["docker_image"], outside=getattr(r, "outside", None))
         except Exception as exc:  # keep going so one bad task does not hide the others
-            row = {"id": tid, "error": f"{type(exc).__name__}: {exc}"[:500], "wall_seconds": round(time.time() - t0, 1)}
+            row = {"id": tid, "error": f"{type(exc).__name__}: {exc}"[:500], "wall_seconds": round(time.time() - t0, 1),
+                   # where it came from: e.g. "'NoneType' object has no attribute 'qsize'" (2-6 tries per 384 in the
+                   # 2026-10-31 load test) left no trace of its origin
+                   "traceback": traceback.format_exc()[-2000:]}
         clock = CLOCKS.pop(tid, None)
         if clock is not None:
             row.update(clock.row(row.get("resolved")))
@@ -361,6 +365,48 @@ async def run_all():
     hb.cancel()
 
 
+# TASK_FEED=<file> (RL dynamic sampling, training/rl/sampler.py): the task list on the command line only declares
+# which tasks may come (their rows, outside specs); the tasks actually run are read from the feed file, one id per
+# line, in order, as the sampler appends them; a line "END" closes the feed. Every try-index process of a step reads
+# the same feed, so each fed task gets one try per process. Tasks this run id already has are skipped (resume).
+TASK_FEED = os.environ.get("TASK_FEED")
+
+
+async def feed_all():
+    _big_pool()
+    hb = asyncio.create_task(heartbeat())
+    feed, seen, todo, closed = Path(TASK_FEED), set(), asyncio.Queue(), False
+    skip = done_before if "done_before" in globals() else set()
+
+    async def worker():
+        while True:
+            tid = await todo.get()
+            if tid is None:
+                return
+            await run_one(len(seen), tid, asyncio.Semaphore(1))
+
+    workers = [asyncio.create_task(worker()) for _ in range(CONCURRENCY)]
+    while not closed:
+        lines = feed.read_text().split() if feed.exists() else []
+        for tid in lines:
+            if tid == "END":
+                closed = True
+                break
+            if tid in seen:
+                continue
+            seen.add(tid)
+            if tid not in tasks:
+                print(f"FEED_UNKNOWN {tid}", flush=True)
+            elif tid not in skip:
+                todo.put_nowait(tid)
+        if not closed:
+            await asyncio.sleep(3)
+    for _ in workers:
+        todo.put_nowait(None)
+    await asyncio.gather(*workers)
+    hb.cancel()
+
+
 async def fleet_worker(k, sem, counter):
     last_say = time.time()
     while True:
@@ -399,6 +445,6 @@ import faulthandler  # noqa: E402
 import signal  # noqa: E402
 faulthandler.register(signal.SIGUSR1, all_threads=True)
 t_all = time.time()
-asyncio.run(fleet_all() if FLEET_DIR else run_all())
+asyncio.run(fleet_all() if FLEET_DIR else feed_all() if TASK_FEED else run_all())
 print(f"RESOLVED {split_line(DONE, TAGS)}", flush=True)
 print(f"ALL_DONE tasks={len(task_ids)} concurrency={CONCURRENCY} wall_seconds={time.time() - t_all:.0f}", flush=True)

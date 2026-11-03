@@ -40,6 +40,9 @@ def row_out(r, source):
         "docker_image": r["docker_image"], "test_cmd": ic.get("test_cmd") or "", "env_vars": env_vars,
         "environment_setup_commit": r.get("environment_setup_commit") or "", "version": str(r.get("version") or ""),
         "source": Path(source).name,
+        # new layouts (2026-11-01): where the repo is in the image (empty = /testbed or the image WORKDIR) and the
+        # commands that put it at the base commit (Scale-SWE)
+        "repo_dir": r.get("workdir") or "", "pre_commands": r.get("pre_commands") or "",
     }
 
 

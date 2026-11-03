@@ -1,0 +1,68 @@
+# RL v4 for Gemma 4 E2B (2026-11-01, user: "start a prod run on new sampler tonight", 2x RTX 5090 Vast VM): the trial
+# config (rl_e2b_v4_trial.yaml, 3 steps OK 2026-11-01 10:54Z) at full size:
+#   1. KL off.  2. Dynamic sampling, 32 mixed groups per step: Kaggle pool + the 565 outside tasks E2B solved in pass 1
+#      + tasks the local RL screen promotes during the run (kits/swe-agent/outside/screen_rl.sh -> outside_promoted).
+#   3. trainer: flex_swa_f32full attention; 2 GPUs, DDP (training/rl/dist.py).
+#   Box: one Vast VM (Docker works there): vLLM + trainer on the 2 GPUs, every sandbox on the VM's own Docker.
+name: e2b_v4
+init_adapter: runs/rl/base_init/adapter          # zero-init LoRA r64 = base E2B outputs (as the trial)
+base_agent: agents/rl_start_e2b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64
+steps: 30
+
+rollout:
+  tasks: training/rl/pools/e2b_v2_start.txt       # the Kaggle pool (25 tasks)
+  tries: 8
+  concurrency: 192                                # 96 Kaggle lane + 96 outside lane, both on the VM's Docker (32 vCPU box)
+  spec: ""
+  docker_host: null
+  nudge_penalty: 0.2
+  wall_guard_minutes: 45                          # user OK 2026-11-01: a stuck try is excluded after 45 min
+
+sampling:
+  groups: 32
+  kaggle_frac: 0.5
+  max_groups: 80
+  outside_tasks: training/rl/pools/outside_e2b_pass1.txt
+  outside_jsonl: data/outside/pass1.jsonl
+  outside_docker_host: null                       # the VM's own Docker
+  outside_remote: ""
+  outside_concurrency: 96                         # 12 groups at once
+  outside_promoted: data/outside/screen_rl_promoted.ids   # appended by the local screen, pushed to the box
+  prefetch: 24
+  pull_par: 6
+  disk_floor_gb: 50
+  ram_gate_gb: 8
+  thread_cap: true                                # user OK 2026-11-01: OMP/OPENBLAS/MKL threads 2, xdist workers 2
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true                      # with dynamic sampling every kept try has a mixed group
+  ppo_epochs: 1
+  use_kl_loss: false
+
+optim:
+  lr: 2.0e-5
+  max_grad_norm: 1.0
+
+trainer:
+  num_processes: 2
+  strategy: ddp
+
+model:
+  max_train_tokens: 32768
+  log_mismatch: true
+  newline_runs: true
+  newline_version: template
+  eos_swap: true
+  args_splice: false
+  attention: flex_swa_f32full                     # sdpa 8 / 12.8x / 1409 s vs this 7 / 15.1x / 875 s on run-3 step 29 (journal 2026-11-01)
+
+eval:
+  every: 0                                        # TODO user: eval cadence
+  final: false
+
+scan:
+  every: 0

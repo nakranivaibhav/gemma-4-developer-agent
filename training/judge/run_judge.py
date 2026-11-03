@@ -7,8 +7,11 @@ usage:
 Output: runs/judge/<run>/<id>.json  {id, verdict (R1..R7 + summary), cost_usd, usage, turns, seconds, error}
         runs/judge/<run>/run.json    the settings of the run (model, effort, prompt sha, rubric sha)
 A task with an existing verdict file is skipped, so a stopped run resumes where it left off.
+--follow MARKER: stream mode for packets still being built: ids join when <packets>/<id>/TASK.md exists; the run ends
+once MARKER exists and the queue is empty.
 
-Auth: the local Claude Code login (no API key). The judge's tools are Read / Grep / Glob inside the packet folder;
+Auth: the local Claude Code login (no API key). A gemini-* --model goes through the revideo LiteLLM proxy instead
+(backend_env; ssh -f -N -L 14400:127.0.0.1:4400 revideo first), billed to that proxy's Vertex project. The judge's tools are Read / Grep / Glob inside the packet folder;
 no shell, no writes, no web, and no user or project settings are loaded (so no hooks, no CLAUDE.md).
 
 Usage limits: a limit hit arrives as a failure that cost nothing (same signature as in agent-video-v2's seat logic).
@@ -79,7 +82,8 @@ async def judge_one(tid, a, sysp):
         setting_sources=[],
         max_turns=a.max_turns,
         output_format={"type": "json_schema", "schema": SCHEMA},
-        effort=a.effort,
+        effort=None if a.model.startswith("gemini") else a.effort,
+        env=backend_env(a),
     )
     t0, res, err = time.time(), None, None
     try:
@@ -100,6 +104,18 @@ async def judge_one(tid, a, sysp):
     return out
 
 
+def backend_env(a):
+    """gemini-* models ride the LiteLLM proxy on revideo (agent-video-v2/orchestrator/gemini-proxy, Anthropic
+    /v1/messages -> Vertex Gemini), reached through an ssh tunnel (--proxy-url, default http://127.0.0.1:14400).
+    The proxy key is read from --proxy-key-file, never passed on the command line. Like agent-video-v2's
+    videogen/config.py: no effort for Gemini, an explicit thinking budget instead (no thinking config makes Flash
+    run thinking-off in tool loops). Claude models keep the local login (env None)."""
+    if not a.model.startswith("gemini"):
+        return {}
+    return {"ANTHROPIC_BASE_URL": a.proxy_url, "ANTHROPIC_AUTH_TOKEN": Path(a.proxy_key_file).read_text().strip(),
+            "MAX_THINKING_TOKENS": str(a.thinking_tokens)}
+
+
 def looks_like_limit(o):
     if o.get("api_error_status") == 429:
         return True
@@ -113,24 +129,55 @@ async def main(a):
     sysp = system_prompt(a.prompt)
     (out_dir / "run.json").write_text(json.dumps({
         "model": a.model, "effort": a.effort, "prompt": a.prompt, "prompt_sha": sha(a.prompt),
+        "thinking_tokens": a.thinking_tokens if a.model.startswith("gemini") else None,
         "rubric_sha": sha(ROOT / "docs/judge_rubric.md"), "packets": a.packets, "n": len(ids),
         "started": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())}, indent=1))
     todo = asyncio.Queue()
-    for t in ids:
-        f = out_dir / f"{t}.json"
-        if not (f.exists() and json.loads(f.read_text()).get("verdict")):  # redo tasks that ended without a verdict
-            todo.put_nowait(t)
-    print(f"{a.run}: {todo.qsize()} to judge ({len(ids) - todo.qsize()} already done)", flush=True)
+    queued = set()
+
+    def ready(t):  # --follow: a task joins once its packet is complete (TASK.md is written last)
+        return not a.follow or (Path(a.packets) / t / "TASK.md").exists()
+
+    def refill():
+        for t in ids:
+            if t in queued or not ready(t):
+                continue
+            f = out_dir / f"{t}.json"
+            queued.add(t)
+            if not (f.exists() and json.loads(f.read_text()).get("verdict")):  # redo tasks that ended without a verdict
+                todo.put_nowait(t)
+
+    refill()
+    print(f"{a.run}: {todo.qsize()} to judge now ({len(queued) - todo.qsize()} already done)"
+          + (f"; following {a.follow}" if a.follow else ""), flush=True)
     gate = asyncio.Event()
     gate.set()
     cap = Cap(a.cap_5h, a.cap_7d, every=a.probe_seconds, log=lambda m: print(m, flush=True))
+    claude = not a.model.startswith("gemini")       # the Claude usage cap does not apply to proxied Gemini
+
+    async def feeder():  # --follow: pick up new packets until the marker exists and a last scan found nothing new
+        while a.follow:
+            final = Path(a.follow).exists()
+            n = len(queued)
+            refill()
+            if final and len(queued) == n:
+                break
+            await asyncio.sleep(30)
+
+    feed = asyncio.create_task(feeder())
 
     async def worker():
-        while not todo.empty():
-            await gate.wait()
-            await cap.wait()
+        while True:
             if todo.empty():
-                break
+                if feed.done():
+                    break
+                await asyncio.sleep(5)
+                continue
+            await gate.wait()
+            if claude:
+                await cap.wait()
+            if todo.empty():
+                continue
             t = await todo.get()
             o = await judge_one(t, a, sysp)
             if looks_like_limit(o):
@@ -148,6 +195,7 @@ async def main(a):
                   f"{o['seconds']}s err={bool(o['error'])}", flush=True)
 
     await asyncio.gather(*[worker() for _ in range(a.concurrency)])
+    await feed
     print("JUDGE_DONE", a.run, flush=True)
 
 
@@ -160,6 +208,11 @@ if __name__ == "__main__":
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--max-turns", type=int, default=60)
+    ap.add_argument("--proxy-url", default="http://127.0.0.1:14400")
+    ap.add_argument("--proxy-key-file", default="/home/vaibhav/data/gemma4/judge/.gemini_proxy_key")
+    ap.add_argument("--thinking-tokens", type=int, default=4096)
+    ap.add_argument("--follow", default="", help="marker file: keep picking up ids whose packet TASK.md appears "
+                    "until this file exists (a streaming packet builder writes it when done)")
     ap.add_argument("--prompt", default=str(ROOT / "training/judge/judge_prompt.md"))
     ap.add_argument("--pause-minutes", type=float, default=20)
     ap.add_argument("--cap-5h", type=float, default=0.90)

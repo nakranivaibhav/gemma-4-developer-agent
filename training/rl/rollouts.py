@@ -32,7 +32,9 @@ class Rollout:
     calls: list[dict] = field(default_factory=list)   # tito records in call order
     exclude: str | None = None                          # why the try is not used; None = used
     nudges: int = 0                                     # continuation nudges in the trace (counted when penalised)
-    nudge_penalty: float = 0.0
+    nudge_penalty: float = 0.0                          # try mode: subtracted from the reward per nudge
+    nudge_turns: list[int] = field(default_factory=list)  # turn mode: calls whose answer text drew a nudge
+    turn_penalty: float = 0.0                           # turn mode: those answers get advantage -turn_penalty
 
     @property
     def reward(self) -> float | None:
@@ -86,7 +88,14 @@ def adapter_sha(row: dict) -> str | None:
 
 def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: str,
           allow_untagged: int = 0, capture_stats: dict | None = None, nudge_penalty: float = 0.0,
-          root: Path = Path(".")) -> list[Rollout]:
+          root: Path = Path("."), nudge_mode: str = "try", tool_call_id: int | None = None,
+          decode=None) -> list[Rollout]:
+    """nudge_mode "try": reward = outcome - nudge_penalty x nudges. "turn": reward = outcome; the calls found by
+    reward.nudge_turns (needs tool_call_id + decode) are penalised in batch.make instead (see reward.py)."""
+    if nudge_mode not in ("try", "turn"):
+        raise ValueError(f"nudge_mode {nudge_mode!r} not in ['try', 'turn']")
+    if nudge_mode == "turn" and nudge_penalty and (tool_call_id is None or decode is None):
+        raise ValueError("turn-mode nudge penalty needs tool_call_id and decode")
     if capture_stats and capture_stats.get("untagged", 0) > allow_untagged:
         raise ValueError(f"{capture_stats['untagged']} captured calls carry no rollout id (ROLLOUT_TAG off?)")
     seen, out = set(), []
@@ -109,7 +118,12 @@ def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: s
         elif any(c["prompt_ids"] == ro.calls[0]["prompt_ids"] for c in ro.calls[1:]):
             ro.exclude = "restarted"          # a resumed rollout re-ran this try: two attempts share the id
         if nudge_penalty and not ro.exclude:
-            ro.nudges, ro.nudge_penalty = reward.nudges(r, root), nudge_penalty
+            ro.nudges = reward.nudges(r, root)
+            if nudge_mode == "try":
+                ro.nudge_penalty = nudge_penalty
+            else:
+                ro.nudge_turns = reward.nudge_turns(ro.calls, tool_call_id, decode)
+                ro.turn_penalty = nudge_penalty
         out.append(ro)
     orphans = set(capture) - seen
     if orphans:

@@ -60,6 +60,8 @@ def hist_env(cfg, agent_dir: Path, ledger: Path, label: str, extra: dict | None 
         env["SPEC"] = cfg.rollout.spec         # "" = plain decoding
     if cfg.rollout.docker_host:
         env["DOCKER_HOST"] = cfg.rollout.docker_host
+    if cfg.rollout.wall_guard_minutes:
+        env["WALL_GUARD_MINUTES"] = str(cfg.rollout.wall_guard_minutes)
     env.update(extra or {})                    # e.g. outside test tasks: their task file and the sandbox VM
     return env
 
@@ -67,7 +69,7 @@ def hist_env(cfg, agent_dir: Path, ledger: Path, label: str, extra: dict | None 
 def outside_env(ev) -> dict:
     """hist.sh env for outside (SWE-rebench) tasks: their own task rows, sandboxes on the VM behind the tunnel."""
     return {"TASKS_JSONL": str(ROOT / ev.outside_jsonl), "DOCKER_HOST": ev.outside_docker_host,
-            "OUTSIDE_REMOTE": ev.outside_remote, "OUTSIDE_RAM_GATE_GB": "8", "OUTSIDE_DISK_FLOOR_GB": "50"}
+            "OUTSIDE_REMOTE": ev.outside_remote or "", "OUTSIDE_RAM_GATE_GB": "8", "OUTSIDE_DISK_FLOOR_GB": "50"}
 
 
 def remove_leftover_sandboxes(run_ids: list[str], env: dict, runner=subprocess.run) -> int:

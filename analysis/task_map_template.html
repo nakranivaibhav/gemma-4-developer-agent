@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaggle Task Difficulty Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Plan: a lab notebook for one competition. Slate neutrals with a cool bias, one blue accent; status colours only for
+   feasibility tiers. Layout: summary, then task type as the spine (profile table, clock tiers per type, fix size per type,
+   every task by type, bug fixes up close), then other signals, then the full task table. */
+:root {
+  --bg: #f6f7f8;
+  --surface: #ffffff;
+  --ink: #12161c;
+  --ink-2: #4a525e;
+  --ink-3: #7a8390;
+  --line: #dde1e6;
+  --accent: #2a78d6;
+  --s31: #2a78d6;
+  --se2: #eb6834;
+  --train: #1baf7a;
+  --hold: #6250d6;
+  --kag: #eda100;
+  --tst: #e87ba4;
+  --good: #0ca30c;
+  --warn: #fab219;
+  --serious: #ec835a;
+  --critical: #d03b3b;
+  --na: #a7adb5;
+  --chip: #eef1f4;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121417; --surface: #1a1d21; --ink: #eef0f2; --ink-2: #b9c0c9; --ink-3: #8a929d; --line: #2c3138;
+    --accent: #3987e5; --s31: #3987e5; --se2: #d95926; --train: #199e70; --hold: #9085e9; --kag: #c98500; --tst: #d55181; --na: #5d636b; --chip: #23272d;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121417; --surface: #1a1d21; --ink: #eef0f2; --ink-2: #b9c0c9; --ink-3: #8a929d; --line: #2c3138;
+  --accent: #3987e5; --s31: #3987e5; --se2: #d95926; --train: #199e70; --hold: #9085e9; --kag: #c98500; --tst: #d55181; --na: #5d636b; --chip: #23272d;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--font-body); }
+main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; display: grid; gap: 28px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; letter-spacing: 0.005em; }
+h1 { font-size: 32px; font-weight: 600; }
+h2 { font-size: 22px; font-weight: 600; }
+h3 { font-size: 16px; font-weight: 600; }
+p { margin: 0; max-width: 72ch; }
+.muted { color: var(--ink-2); }
+.small { font-size: 13px; color: var(--ink-3); }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+header { display: grid; gap: 8px; }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px; display: grid; gap: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 2px; background: var(--surface); }
+.tile .big { font: 600 28px/1.1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.tile .lbl { font-size: 13px; color: var(--ink-2); }
+.stripe { border-left: 4px solid var(--na); }
+.findings { display: grid; gap: 8px; margin: 0; padding-left: 20px; max-width: 90ch; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 18px; }
+.chart { display: grid; gap: 6px; }
+.chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart text { fill: var(--ink-2); font: 12px var(--font-body); }
+.chart text.v { fill: var(--ink); font: 11px var(--font-mono); }
+.chart .grid line { stroke: var(--line); }
+.tierbar { display: grid; gap: 10px; }
+.trow { display: grid; grid-template-columns: 90px 1fr; gap: 10px; align-items: center; }
+.tbar { display: flex; gap: 2px; height: 30px; }
+.tseg { border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #0b0d10; font: 500 12px var(--font-mono); min-width: 22px; cursor: default; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: grid; gap: 10px; align-content: start; }
+.card h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ex { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; max-height: 360px; overflow-y: auto; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--chip); color: var(--ink-2); white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.pill i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { position: sticky; top: 0; background: var(--surface); font-weight: 600; color: var(--ink-2); cursor: pointer; white-space: nowrap; user-select: none; }
+th:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+td.n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+tr:hover td { background: var(--chip); }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.controls label { display: grid; gap: 3px; font-size: 12px; color: var(--ink-2); }
+select, input[type="search"] { font: 13px var(--font-body); padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); min-width: 140px; }
+.tt { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.14); max-width: 320px; z-index: 10; display: none; }
+.tt b { font-weight: 600; }
+.cut { color: var(--ink-3); font-size: 12px; }
+details summary { cursor: pointer; color: var(--ink-2); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (max-width: 480px) { .trow { grid-template-columns: 1fr; } h1 { font-size: 26px; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Kaggle Task Difficulty Map</h1>
+  <p class="muted">The 129 public tasks of the Gemma 4 Developer Agent competition, by type: 77 training, 46 holdout and 6 that can't be scored. Each type shows how many tasks it has, what its fixes look like, and how often our models solve it, using every run they made on these tasks (__RUNS__ runs).</p>
+  <p class="small">Built __DATE__. Sources: <span class="num">data/tasks.jsonl</span>, <span class="num">tasks/manifest.csv</span>, <span class="num">results/task_runs.jsonl</span>. The type is judged from what the reference fix does (two Opus passes over each issue and its fix).</p>
+</header>
+
+<section aria-labelledby="s-sum">
+  <h2 id="s-sum">Summary</h2>
+  <div class="tiles" id="tiles"></div>
+  <ul class="findings" id="findings"></ul>
+</section>
+
+<section aria-labelledby="s-prof">
+  <h2 id="s-prof">The types at a glance</h2>
+  <p class="muted">One row per type, scoreable tasks only. Medians are over the type's tasks. Solve rates average each task's rate over all its runs. "In clock" means some model solved it within the 330 s Kaggle limit.</p>
+  <div class="tablewrap"><table id="profile"></table></div>
+  <div class="grid2">
+    <div class="chart" id="catCount"></div>
+    <div class="chart" id="catSolve"></div>
+  </div>
+</section>
+
+<section aria-labelledby="s-tier">
+  <h2 id="s-tier">Who can solve each type inside the 6-minute clock</h2>
+  <p class="muted">A run counts inside the clock when its predicted Kaggle time is 330 s or less. "Small model" means E2B or E4B, with or without our adapter. Hover a segment to list its tasks.</p>
+  <div class="legend" id="tierLegend"></div>
+  <div class="tierbar" id="tierBars"></div>
+</section>
+
+<section aria-labelledby="s-size">
+  <h2 id="s-size">How big each type's fixes are</h2>
+  <p class="muted">One dot per scoreable task, placed at the tokens its reference fix adds (log scale). Colour shows the clock tier. Bug fixes cluster under 100 tokens; features and refactors spread into the thousands.</p>
+  <div class="legend" id="stripLegend"></div>
+  <div class="chart" id="strip"></div>
+</section>
+
+<section aria-labelledby="s-ex">
+  <h2 id="s-ex">What each type asks for</h2>
+  <p class="muted">Every task of each type, easiest first by 31B solve rate, with the area it touches.</p>
+  <div class="cards" id="cards"></div>
+</section>
+
+<section aria-labelledby="s-test">
+  <h2 id="s-test">Our test set next to the Kaggle public tasks</h2>
+  <p class="muted">test_v2 has 133 tasks: 43 Kaggle holdout (rich) and 90 outside held-out tasks from 10 SWE-rebench repos. It is close in size to the 123 scoreable Kaggle public tasks, so the shares compare directly. Labels use the same scheme. The holdout's clarity labels were made on the original text, before 16 of them got notes.</p>
+  <ul class="findings" id="testFindings"></ul>
+  <div class="legend"><span><i class="sw" style="background:var(--kag)"></i>Kaggle public, scoreable (123)</span><span><i class="sw" style="background:var(--tst)"></i>Our test set, test_v2 (133)</span></div>
+  <div class="grid2" id="testCharts"></div>
+  <div class="tablewrap"><table id="testTable"></table></div>
+</section>
+
+<section aria-labelledby="s-bug">
+  <h2 id="s-bug">Bug fixes up close</h2>
+  <p class="muted">Bug fixes are two thirds of the tasks, so it pays to know which ones are hard. These charts cover the 83 scoreable bug fixes only.</p>
+  <div class="legend"><span><i class="sw" style="background:var(--s31)"></i>31B solve rate</span><span><i class="sw" style="background:var(--se2)"></i>E2B solve rate</span></div>
+  <div class="grid2" id="bugCharts"></div>
+</section>
+
+<section aria-labelledby="s-vert">
+  <h2 id="s-vert">Other signals, all types together</h2>
+  <p class="muted">The same solve rates grouped by other properties, across all 123 scoreable tasks. n is the number of tasks in the group.</p>
+  <div class="legend"><span><i class="sw" style="background:var(--s31)"></i>31B solve rate</span><span><i class="sw" style="background:var(--se2)"></i>E2B solve rate</span></div>
+  <div class="grid2" id="verticals"></div>
+</section>
+
+<section aria-labelledby="s-tab">
+  <h2 id="s-tab">Every task</h2>
+  <div class="controls">
+    <label for="fSplit">Split<select id="fSplit"><option value="">All</option><option>train</option><option>holdout</option><option>unscoreable</option></select></label>
+    <label for="fTier">Clock tier<select id="fTier"><option value="">All</option></select></label>
+    <label for="fCat">Type<select id="fCat"><option value="">All</option></select></label>
+    <label for="fQ">Search<input id="fQ" type="search" placeholder="id, area, summary…"></label>
+    <span class="small" id="tCount"></span>
+  </div>
+  <div class="tablewrap" style="max-height: 640px; overflow-y: auto;"><table id="allTable"></table></div>
+</section>
+
+<section aria-labelledby="s-notes">
+  <h2 id="s-notes">How this was measured</h2>
+  <ul class="findings">
+    <li><b>Type</b> is one of nine labels (bug fix, behaviour change, new feature, deprecation/removal, docs, performance, refactor, tooling/release, compatibility), judged from what the reference fix actually does. The fastapi gitmoji titles (🐛 ✨ ♻️) don't always match the change.</li>
+    <li><b>Fix size</b> is the Gemma-tokenizer count of the lines the reference fix adds, tests excluded. Docstrings and comments in the fix count too.</li>
+    <li><b>Solve rate</b> is solved runs ÷ runs over the run ledger, on the original issue text. Runs on our repaired issue text are left out. Prompts, tools, sampling and adapters varied between runs, so read the rates as a difficulty signal, not a benchmark.</li>
+    <li>The 6 unscoreable tasks (the reference fix fails, or an empty patch passes) are left out of every rate.</li>
+  </ul>
+</section>
+</main>
+
+<div class="tt" id="tt" role="tooltip"></div>
+<script>
+const ROWS = __DATA__;
+const TIERS = [
+  {k: "small_model_can", label: "A small model has solved it in clock", c: "var(--good)"},
+  {k: "big_model_only", label: "Only 31B/12B have solved it in clock", c: "var(--warn)"},
+  {k: "over_budget_only", label: "Solved, but only beyond the clock", c: "var(--serious)"},
+  {k: "never_solved", label: "Never solved by any model", c: "var(--critical)"},
+  {k: "unscoreable", label: "Can't be scored", c: "var(--na)"},
+];
+const TIER = Object.fromEntries(TIERS.map(t => [t.k, t]));
+const CAT_LABEL = {bug_fix: "Bug fix", enhancement: "Behaviour change", feature: "New feature", refactor: "Refactor",
+  deprecation_removal: "Deprecation / removal", docs: "Docs", perf: "Performance", tooling_ci: "Tooling / release", compat_deps: "Compatibility"};
+const U = ROWS.filter(r => r.split !== "unscoreable");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const pct = v => v == null ? "–" : (v * 100).toFixed(v * 100 < 10 && v > 0 ? 1 : 0) + "%";
+const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
+const fmtTok = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : String(v);
+const tt = document.getElementById("tt");
+function showTT(e, html) { tt.innerHTML = html; tt.style.display = "block"; moveTT(e); }
+function moveTT(e) { const w = tt.offsetWidth, h = tt.offsetHeight; let x = e.clientX + 14, y = e.clientY + 14;
+  if (x + w > innerWidth - 8) x = e.clientX - w - 14; if (y + h > innerHeight - 8) y = e.clientY - h - 14; tt.style.left = x + "px"; tt.style.top = y + "px"; }
+function hideTT() { tt.style.display = "none"; }
+function hover(el, html) { el.addEventListener("mouseenter", e => showTT(e, html)); el.addEventListener("mousemove", moveTT); el.addEventListener("mouseleave", hideTT);
+  el.addEventListener("focus", e => { const r = el.getBoundingClientRect(); showTT({clientX: r.right, clientY: r.top}, html); }); el.addEventListener("blur", hideTT); }
+const NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+
+// ---------- generic horizontal bar chart (one or two series, one 0..max axis)
+function hbar(el, {title, note, cats, series, max, fmt, tip}) {
+  const lw = 150, rowH = series.length > 1 ? 30 : 22, padT = 8, W = 520, plotW = W - lw - 46;
+  const H = padT + cats.length * rowH + 22;
+  el.innerHTML = `<h3>${esc(title)}</h3>${note ? `<p class="small">${note}</p>` : ""}`;
+  const svg = svgEl("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title}, el);
+  const x = v => lw + (max ? v / max : 0) * plotW;
+  const g = svgEl("g", {class: "grid"}, svg);
+  const ticks = fmt === "pct" ? [0, 0.25, 0.5, 0.75, 1].filter(t => t <= max + 1e-9) : niceTicks(max);
+  for (const t of ticks) { svgEl("line", {x1: x(t), x2: x(t), y1: padT - 2, y2: H - 20}, g);
+    const tx = svgEl("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, svg); tx.textContent = fmt === "pct" ? Math.round(t * 100) + "%" : t; }
+  cats.forEach((c, i) => {
+    const y0 = padT + i * rowH;
+    const lab = svgEl("text", {x: lw - 8, y: y0 + rowH / 2 + 4, "text-anchor": "end"}, svg); lab.textContent = c.label;
+    const bh = series.length > 1 ? 10 : 13;
+    series.forEach((s, j) => {
+      const v = s.values[i]; const yy = y0 + (rowH - bh * series.length - 2 * (series.length - 1)) / 2 + j * (bh + 2);
+      if (v == null) return;
+      const w = Math.max(x(v) - lw, v > 0 ? 2 : 0);
+      const r = svgEl("rect", {x: lw, y: yy, width: w, height: bh, rx: 3, fill: s.color, tabindex: 0}, svg);
+      const vt = svgEl("text", {x: lw + w + 4, y: yy + bh - 2, class: "v"}, svg);
+      vt.textContent = fmt === "pct" ? pct(v) : v;
+      const hit = svgEl("rect", {x: lw, y: y0, width: plotW + 40, height: rowH, fill: "transparent"}, svg);
+      hover(hit, tip ? tip(c, i) : `<b>${esc(c.label)}</b><br>${series.map(ss => `${ss.name}: ${fmt === "pct" ? pct(ss.values[i]) : ss.values[i]}`).join("<br>")}`);
+    });
+  });
+}
+function niceTicks(max) { const step = max <= 10 ? 2 : max <= 25 ? 5 : max <= 60 ? 10 : 20; const t = []; for (let v = 0; v <= max; v += step) t.push(v); return t; }
+
+function pill(k) { const t = TIER[k]; return `<span class="pill"><i style="background:${t.c}"></i>${esc(t.label.replace("A small model has solved it in clock", "Small model OK").replace("Only 31B/12B have solved it in clock", "Big model only").replace("Solved, but only beyond the clock", "Beyond clock").replace("Never solved by any model", "Never solved").replace("Can't be scored", "Unscoreable"))}</span>`; }
+
+const TYPES = Object.keys(CAT_LABEL).filter(k => ROWS.some(r => r.cat === k)).sort((a, b) => ROWS.filter(r => r.cat === b).length - ROWS.filter(r => r.cat === a).length);
+const UT = k => U.filter(r => r.cat === k);
+const median = a => { const s = [...a].sort((x, y) => x - y); const n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null; };
+const rateOf = (rs, f) => mean(rs.filter(r => r[f] != null).map(r => r[f]));
+
+// ---------- summary tiles + findings
+(function () {
+  const train = ROWS.filter(r => r.split === "train").length, hold = ROWS.filter(r => r.split === "holdout").length;
+  const tiles = [[ROWS.length, `tasks: ${train} training, ${hold} holdout, ${ROWS.length - train - hold} unscoreable`, "var(--na)"]];
+  const tcol = {bug_fix: "var(--s31)", enhancement: "var(--train)", feature: "var(--hold)"};
+  for (const k of TYPES.slice(0, 3)) tiles.push([UT(k).length, `${CAT_LABEL[k].toLowerCase()} tasks (${Math.round(100 * UT(k).length / U.length)}% of scoreable)`, tcol[k] || "var(--na)"]);
+  const rest = TYPES.slice(3).reduce((s, k) => s + UT(k).length, 0);
+  tiles.push([rest, `other types: ${TYPES.slice(3).map(k => CAT_LABEL[k].toLowerCase()).join(", ")}`, "var(--na)"]);
+  document.getElementById("tiles").innerHTML = tiles.map(([v, l, col]) =>
+    `<div class="tile stripe" style="border-left-color:${col}"><span class="big">${v}</span><span class="lbl">${esc(l)}</span></div>`).join("");
+  document.getElementById("findings").innerHTML = __FINDINGS__;
+})();
+
+// ---------- profile table
+(function () {
+  const pctN = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
+  const head = ["Type", "Tasks", "Training", "Holdout", "Median fix tokens", "Median files", "One line or one function", "Exact or clear issue", "Needs outside knowledge", "31B solve", "E2B solve", "Solved in clock", "Never solved"];
+  const body = TYPES.filter(k => UT(k).length).map(k => {
+    const v = UT(k), n = v.length;
+    return `<tr><td><b>${CAT_LABEL[k]}</b></td><td class="n">${n}</td><td class="n">${v.filter(r => r.split === "train").length}</td><td class="n">${v.filter(r => r.split === "holdout").length}</td>
+      <td class="n">${fmtTok(Math.round(median(v.map(r => r.add))))}</td><td class="n">${median(v.map(r => r.files))}</td>
+      <td class="n">${pctN(v.filter(r => r.scope === "one_line" || r.scope === "small_local").length, n)}</td>
+      <td class="n">${pctN(v.filter(r => r.spec !== "vague").length, n)}</td><td class="n">${pctN(v.filter(r => r.dom !== "none").length, n)}</td>
+      <td class="n">${pct(rateOf(v, "r31"))}</td><td class="n">${pct(rateOf(v, "re2"))}</td>
+      <td class="n">${v.filter(r => r.tier === "small_model_can" || r.tier === "big_model_only").length} / ${n}</td><td class="n">${v.filter(r => r.tier === "never_solved").length}</td></tr>`; }).join("");
+  document.getElementById("profile").innerHTML = `<thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody>`;
+
+  const cnt = (sp, k) => ROWS.filter(r => r.split === sp && r.cat === k).length;
+  hbar(document.getElementById("catCount"), {title: "Tasks per type, by split", note: "Counts include the 6 unscoreable tasks.",
+    cats: TYPES.map(k => ({label: CAT_LABEL[k], k})),
+    series: [{name: "Training", color: "var(--train)", values: TYPES.map(k => cnt("train", k))}, {name: "Holdout", color: "var(--hold)", values: TYPES.map(k => cnt("holdout", k))}],
+    max: Math.max(...TYPES.map(k => Math.max(cnt("train", k), cnt("holdout", k)))) + 2, fmt: "n",
+    tip: (c) => `<b>${esc(c.label)}</b><br>Training ${cnt("train", c.k)} · Holdout ${cnt("holdout", c.k)} · Unscoreable ${cnt("unscoreable", c.k)}`});
+  document.getElementById("catCount").insertAdjacentHTML("beforeend", `<div class="legend"><span><i class="sw" style="background:var(--train)"></i>Training</span><span><i class="sw" style="background:var(--hold)"></i>Holdout</span></div>`);
+  const ut = TYPES.filter(k => UT(k).length);
+  hbar(document.getElementById("catSolve"), {title: "Solve rate by type", note: "Scoreable tasks only.",
+    cats: ut.map(k => ({label: `${CAT_LABEL[k]} (n=${UT(k).length})`, k})),
+    series: [{name: "31B", color: "var(--s31)", values: ut.map(k => rateOf(UT(k), "r31"))}, {name: "E2B", color: "var(--se2)", values: ut.map(k => rateOf(UT(k), "re2"))}],
+    max: 1, fmt: "pct"});
+  document.getElementById("catSolve").insertAdjacentHTML("beforeend", `<div class="legend"><span><i class="sw" style="background:var(--s31)"></i>31B</span><span><i class="sw" style="background:var(--se2)"></i>E2B</span></div>`);
+})();
+
+// ---------- clock tiers per type
+(function () {
+  const tiers = TIERS.filter(t => t.k !== "unscoreable");
+  document.getElementById("tierLegend").innerHTML = tiers.map(t => `<span><i class="sw" style="background:${t.c}"></i>${t.label}</span>`).join("");
+  const box = document.getElementById("tierBars");
+  const groups = [["All types", U]].concat(TYPES.filter(k => UT(k).length).map(k => [CAT_LABEL[k], UT(k)]));
+  for (const [name, set] of groups) {
+    const row = document.createElement("div"); row.className = "trow";
+    row.innerHTML = `<div><b>${esc(name)}</b><div class="small num">${set.length} tasks</div></div><div class="tbar"></div>`;
+    const bar = row.querySelector(".tbar");
+    for (const t of tiers) {
+      const ids = set.filter(r => r.tier === t.k); if (!ids.length) continue;
+      const seg = document.createElement("div"); seg.className = "tseg"; seg.tabIndex = 0;
+      seg.style.flex = ids.length; seg.style.background = t.c; seg.textContent = ids.length;
+      hover(seg, `<b>${esc(name)}: ${t.label}</b><br>${ids.length} of ${set.length} tasks (${Math.round(100 * ids.length / set.length)}%)<br><span class="cut">${esc(ids.slice(0, 16).map(r => r.id).join(", "))}${ids.length > 16 ? " …" : ""}</span>`);
+      bar.appendChild(seg);
+    }
+    box.appendChild(row);
+  }
+})();
+
+// ---------- strip plot: fix size per type
+(function () {
+  const tiers = TIERS.filter(t => t.k !== "unscoreable");
+  document.getElementById("stripLegend").innerHTML = tiers.map(t => `<span><i class="sw" style="background:${t.c}"></i>${t.label}</span>`).join("");
+  const types = TYPES.filter(k => UT(k).length);
+  const el = document.getElementById("strip");
+  const W = 1000, L = 170, R = 20, T = 10, rowH = 34, B = 40, H = T + types.length * rowH + B;
+  const svg = svgEl("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "fix size per task, grouped by type"}, el);
+  const lx = v => Math.log10(Math.max(v, 1)), xmax = Math.ceil(lx(Math.max(...U.map(r => r.add))));
+  const X = v => L + lx(v) / xmax * (W - L - R);
+  const g = svgEl("g", {class: "grid"}, svg);
+  for (let e = 0; e <= xmax; e++) { svgEl("line", {x1: X(10 ** e), x2: X(10 ** e), y1: T, y2: H - B + 4}, g);
+    const t = svgEl("text", {x: X(10 ** e), y: H - B + 20, "text-anchor": "middle"}, svg); t.textContent = e === 0 ? "1" : fmtTok(10 ** e); }
+  const xl = svgEl("text", {x: (L + W - R) / 2, y: H - 6, "text-anchor": "middle"}, svg); xl.textContent = "tokens added by the reference fix (log scale)";
+  types.forEach((k, i) => {
+    const y0 = T + i * rowH + rowH / 2;
+    svgEl("line", {x1: L, x2: W - R, y1: y0, y2: y0, stroke: "var(--line)"}, svg);
+    const lab = svgEl("text", {x: L - 10, y: y0 + 4, "text-anchor": "end"}, svg); lab.textContent = `${CAT_LABEL[k]} (${UT(k).length})`;
+    const med = median(UT(k).map(r => r.add));
+    svgEl("line", {x1: X(med), x2: X(med), y1: y0 - 12, y2: y0 + 12, stroke: "var(--ink)", "stroke-width": 2}, svg);
+    const v = UT(k).slice().sort((a, b) => a.add - b.add);
+    v.forEach((r, j) => {
+      const jit = ((j % 3) - 1) * 7;
+      const c = svgEl("circle", {cx: X(r.add), cy: y0 + jit, r: 5.5, fill: TIER[r.tier].c, stroke: "var(--surface)", "stroke-width": 2, tabindex: 0}, svg);
+      hover(c, `<b>${esc(r.id)}</b> (${r.split})<br>${esc(r.summary)}<br>fix: ${r.add} tokens, ${r.files} file(s)<br>31B ${r.s31}/${r.n31} · E2B ${r.se2}/${r.ne2}<br>${esc(TIER[r.tier].label)}`);
+    });
+  });
+  el.insertAdjacentHTML("beforeend", `<p class="small">The black tick on each row marks the type's median.</p>`);
+})();
+
+// ---------- example cards per type
+(function () {
+  const box = document.getElementById("cards");
+  for (const k of TYPES) {
+    const v = ROWS.filter(r => r.cat === k).sort((a, b) => (b.r31 ?? -1) - (a.r31 ?? -1));
+    const areas = {}; v.forEach(r => { const a = r.area.toLowerCase(); areas[a] = (areas[a] || 0) + 1; });
+    const top = Object.entries(areas).sort((a, b) => b[1] - a[1]).slice(0, 6);
+    box.insertAdjacentHTML("beforeend", `<article class="card"><h3>${CAT_LABEL[k]} <span class="small num">${v.length} task${v.length > 1 ? "s" : ""}</span></h3>
+      <div class="chips">${top.map(([a, n]) => `<span class="chip">${esc(a)}${n > 1 ? ` ×${n}` : ""}</span>`).join("")}</div>
+      <ul class="ex">${v.map(r => `<li><span class="num">${esc(r.id)}</span> ${pill(r.tier)}<br>${esc(r.summary)}</li>`).join("")}</ul></article>`);
+  }
+})();
+
+// ---------- test set vs Kaggle public
+(function () {
+  const TEST = __TEST__;
+  document.getElementById("testFindings").innerHTML = __TESTFINDINGS__;
+  const K = U, box = document.getElementById("testCharts");
+  const share = (xs, f, k) => xs.length ? xs.filter(r => f(r) === k).length / xs.length : 0;
+  const D = [
+    ["Task type", r => r.cat, TYPES.map(k => [k, CAT_LABEL[k]]).filter(([k]) => K.some(r => r.cat === k) || TEST.some(r => r.cat === k))],
+    ["What the issue text is", r => r.kind, [["pr_description", "PR description"], ["bug_report", "User bug report"], ["minimal", "Title / one line"]]],
+    ["Issue clarity", r => r.spec, [["exact", "Exact change"], ["clear", "Clear behaviour"], ["vague", "Vague"]]],
+    ["Scope of the fix", r => r.scope, [["one_line", "One line"], ["small_local", "One function"], ["multi_place", "Several places"], ["large", "Large"]]],
+    ["Outside knowledge needed", r => r.dom, [["none", "None"], ["library", "A library's internals"], ["spec", "A standard"]]],
+    ["Fix size (tokens added)", r => r.add <= 50 ? "a" : r.add <= 200 ? "b" : r.add <= 1000 ? "c" : "d", [["a", "≤ 50"], ["b", "51–200"], ["c", "201–1,000"], ["d", "> 1,000"]]],
+  ];
+  for (const [title, f, buckets] of D) {
+    const el = document.createElement("div"); el.className = "chart"; box.appendChild(el);
+    hbar(el, {title, cats: buckets.map(([k, l]) => ({label: l, k})),
+      series: [{name: "Kaggle public", color: "var(--kag)", values: buckets.map(([k]) => share(K, f, k))}, {name: "test_v2", color: "var(--tst)", values: buckets.map(([k]) => share(TEST, f, k))}],
+      max: 1, fmt: "pct",
+      tip: c => { const a = K.filter(r => f(r) === c.k).length, b = TEST.filter(r => f(r) === c.k), bo = b.filter(r => r.source === "outside_heldout").length;
+        return `<b>${esc(title)}: ${esc(c.label)}</b><br>Kaggle public: ${a} of ${K.length} (${pct(a / K.length)})<br>test_v2: ${b.length} of ${TEST.length} (${pct(b.length / TEST.length)}): ${bo} outside, ${b.length - bo} Kaggle holdout`; }});
+  }
+  const parts = [["Kaggle public, scoreable", K], ["test_v2, all", TEST], ["test_v2, outside", TEST.filter(r => r.source === "outside_heldout")], ["test_v2, Kaggle holdout", TEST.filter(r => r.source === "kaggle_holdout")]];
+  const repos = xs => { const c = {}; xs.forEach(r => c[r.repo] = (c[r.repo] || 0) + 1); return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", "); };
+  document.getElementById("testTable").innerHTML = `<thead><tr><th>Set</th><th>Tasks</th><th>Bug fixes</th><th>Median fix tokens</th><th>Median files</th><th>Median issue tokens</th><th>Mean difficulty</th><th>Repos</th></tr></thead><tbody>` +
+    parts.map(([n, xs]) => `<tr><td><b>${n}</b></td><td class="n">${xs.length}</td><td class="n">${pct(xs.filter(r => r.cat === "bug_fix").length / xs.length)}</td><td class="n">${Math.round(median(xs.map(r => r.add)))}</td><td class="n">${median(xs.map(r => r.files))}</td><td class="n">${Math.round(median(xs.map(r => r.itok)))}</td><td class="n">${mean(xs.map(r => r.diff)).toFixed(1)}</td><td>${esc(repos(xs))}</td></tr>`).join("") + `</tbody>`;
+})();
+
+// ---------- bug fixes up close
+(function () {
+  const B = U.filter(r => r.cat === "bug_fix"), box = document.getElementById("bugCharts");
+  const V = [
+    ["Issue clarity", "spec", [["exact", "States the exact change"], ["clear", "Clear behaviour, open how"], ["vague", "Vague"]]],
+    ["Scope of the fix", "scope", [["one_line", "One line"], ["small_local", "One function"], ["multi_place", "Several places"], ["large", "Large"]]],
+    ["Outside knowledge needed", "dom", [["none", "None"], ["library", "A library's internals"], ["spec", "A standard (Unicode, HTTP…)"]]],
+    ["Repository", "repo", [["requests", "requests"], ["fastapi", "fastapi"], ["rich", "rich"]]],
+  ];
+  for (const [title, key, buckets] of V) {
+    const el = document.createElement("div"); el.className = "chart"; box.appendChild(el);
+    const grp = k => B.filter(r => r[key] === k); const bs = buckets.filter(([k]) => grp(k).length);
+    hbar(el, {title: `Bug fixes by ${title.toLowerCase()}`, cats: bs.map(([k, l]) => ({label: `${l} (n=${grp(k).length})`, k, l})),
+      series: [{name: "31B", color: "var(--s31)", values: bs.map(([k]) => rateOf(grp(k), "r31"))}, {name: "E2B", color: "var(--se2)", values: bs.map(([k]) => rateOf(grp(k), "re2"))}],
+      max: 1, fmt: "pct", tip: c => { const g = grp(c.k); return `<b>Bug fixes, ${esc(c.l)}</b><br>${g.length} tasks<br>31B ${pct(rateOf(g, "r31"))} · E2B ${pct(rateOf(g, "re2"))}<br>never solved: ${g.filter(r => r.tier === "never_solved").length}`; }});
+  }
+})();
+
+// ---------- verticals
+(function () {
+  const V = [
+    ["Issue clarity", "spec", [["exact", "States the exact change"], ["clear", "Clear behaviour, open how"], ["vague", "Vague"]]],
+    ["What the issue text is", "kind", [["pr_description", "PR description"], ["bug_report", "Bug report"], ["minimal", "Title / one line"]]],
+    ["Location given in the issue", "loc", [["file", "Names the file"], ["symbol", "Names the function/class"], ["behaviour_only", "Behaviour only"], ["none", "Nothing"]]],
+    ["Scope of the fix", "scope", [["one_line", "One line"], ["small_local", "One function (<20 lines)"], ["multi_place", "Several places"], ["large", "Large (100+ lines)"]]],
+    ["Fix size (tokens added)", r => r.add <= 50 ? "a" : r.add <= 200 ? "b" : r.add <= 1000 ? "c" : "d", [["a", "≤ 50"], ["b", "51–200"], ["c", "201–1,000"], ["d", "> 1,000"]]],
+    ["Files the fix touches", r => r.files >= 3 ? "3" : String(r.files), [["1", "1 file"], ["2", "2 files"], ["3", "3+ files"]]],
+    ["Outside knowledge needed", "dom", [["none", "None"], ["library", "A library's internals"], ["spec", "A standard (Unicode, HTTP, OpenAPI)"]]],
+    ["Issue length (tokens)", r => r.itok <= 50 ? "a" : r.itok <= 200 ? "b" : r.itok <= 600 ? "c" : "d", [["a", "≤ 50"], ["b", "51–200"], ["c", "201–600"], ["d", "> 600"]]],
+    ["Labelled difficulty", r => String(r.diff), [["1", "1 trivial"], ["2", "2"], ["3", "3"], ["4", "4"], ["5", "5 very hard"]]],
+    ["Created", r => r.created < "2025-01-01" ? "pre" : r.created < "2026-01-01" ? "2025" : "2026", [["pre", "Before Jan 2025 cutoff"], ["2025", "2025"], ["2026", "2026"]]],
+    ["Repository", "repo", [["fastapi", "fastapi"], ["requests", "requests"], ["rich", "rich"], ["httpx", "httpx"]]],
+  ];
+  const box = document.getElementById("verticals");
+  for (const [title, key, buckets] of V) {
+    const f = typeof key === "function" ? key : (r => r[key]);
+    const bs = buckets.filter(([k]) => U.some(r => f(r) === k));
+    const el = document.createElement("div"); el.className = "chart"; box.appendChild(el);
+    const grp = k => U.filter(r => f(r) === k);
+    hbar(el, {title, cats: bs.map(([k, l]) => ({label: `${l} (n=${grp(k).length})`, k, l})),
+      series: [{name: "31B", color: "var(--s31)", values: bs.map(([k]) => mean(grp(k).filter(r => r.r31 != null).map(r => r.r31)))},
+               {name: "E2B", color: "var(--se2)", values: bs.map(([k]) => mean(grp(k).filter(r => r.re2 != null).map(r => r.re2)))}],
+      max: 1, fmt: "pct",
+      tip: (c) => { const g = grp(c.k); const tr = g.filter(r => r.split === "train").length;
+        return `<b>${esc(title)}: ${esc(c.l)}</b><br>${g.length} tasks (${tr} training, ${g.length - tr} holdout)<br>31B ${pct(mean(g.filter(r => r.r31 != null).map(r => r.r31)))} · E2B ${pct(mean(g.filter(r => r.re2 != null).map(r => r.re2)))}<br>never solved: ${g.filter(r => r.tier === "never_solved").length}`; }});
+  }
+})();
+
+// ---------- full table
+(function () {
+  const fT = document.getElementById("fTier"), fC = document.getElementById("fCat");
+  TIERS.forEach(t => fT.insertAdjacentHTML("beforeend", `<option value="${t.k}">${esc(t.label)}</option>`));
+  Object.keys(CAT_LABEL).filter(k => ROWS.some(r => r.cat === k)).forEach(k => fC.insertAdjacentHTML("beforeend", `<option value="${k}">${CAT_LABEL[k]}</option>`));
+  const cols = [["id", "Task"], ["split", "Split"], ["tier", "Clock tier"], ["cat", "Type"], ["summary", "What it asks"], ["spec", "Issue clarity"], ["scope", "Scope"],
+    ["add", "Fix tokens", 1], ["files", "Files", 1], ["tests", "Tests", 1], ["itok", "Issue tokens", 1], ["diff", "Difficulty", 1], ["r31", "31B", 1], ["re2", "E2B", 1], ["minS", "Fastest solve (s)", 1], ["created", "Created"]];
+  let sortK = "tier", sortD = 1;
+  const tierOrd = Object.fromEntries(TIERS.map((t, i) => [t.k, i]));
+  function render() {
+    const q = document.getElementById("fQ").value.toLowerCase(), sp = document.getElementById("fSplit").value;
+    let rs = ROWS.filter(r => (!sp || r.split === sp) && (!fT.value || r.tier === fT.value) && (!fC.value || r.cat === fC.value) &&
+      (!q || (r.id + " " + r.area + " " + r.summary + " " + r.title + " " + r.hard).toLowerCase().includes(q)));
+    rs.sort((a, b) => { let x = a[sortK], y = b[sortK]; if (sortK === "tier") { x = tierOrd[x]; y = tierOrd[y]; }
+      if (x == null) return 1; if (y == null) return -1; return (x < y ? -1 : x > y ? 1 : 0) * sortD; });
+    document.getElementById("tCount").textContent = `${rs.length} of ${ROWS.length} tasks`;
+    document.getElementById("allTable").innerHTML = `<thead><tr>${cols.map(([k, l]) => `<th tabindex="0" data-k="${k}" aria-sort="${k === sortK ? (sortD > 0 ? "ascending" : "descending") : "none"}">${l}${k === sortK ? (sortD > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>` +
+      rs.map(r => `<tr><td class="num" title="${esc(r.title)}">${esc(r.id)}</td><td>${r.split}</td><td>${pill(r.tier)}</td><td>${CAT_LABEL[r.cat] || r.cat}</td>
+        <td>${esc(r.summary)}${r.excl ? `<div class="cut">${esc(r.excl)}</div>` : ""}</td><td>${r.spec}</td><td>${r.scope.replace("_", " ")}</td>
+        <td class="n">${fmtTok(r.add)}</td><td class="n">${r.files}</td><td class="n">${r.tests}</td><td class="n">${r.itok}</td><td class="n">${r.diff}</td>
+        <td class="n" title="${r.s31}/${r.n31} runs">${pct(r.r31)}</td><td class="n" title="${r.se2}/${r.ne2} runs">${pct(r.re2)}</td><td class="n">${r.minS == null ? "–" : Math.round(r.minS)}</td><td class="num">${r.created}</td></tr>`).join("") + `</tbody>`;
+    document.querySelectorAll("#allTable th").forEach(th => { const go = () => { const k = th.dataset.k; if (k === sortK) sortD = -sortD; else { sortK = k; sortD = cols.find(c => c[0] === k)[2] ? -1 : 1; } render(); };
+      th.addEventListener("click", go); th.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); });
+  }
+  ["fSplit", "fTier", "fCat", "fQ"].forEach(id => document.getElementById(id).addEventListener("input", render));
+  render();
+})();
+</script>
+</body>
+</html>

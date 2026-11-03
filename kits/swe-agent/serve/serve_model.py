@@ -18,7 +18,7 @@ model_dir, agent_dir = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 adapters = discover_adapters(str(agent_dir), adapter_extensions=ALLOWED_ADAPTER_EXTENSIONS)
 cfg = VllmConfig(
     model=str(model_dir),
-    port=8000,
+    port=int(os.environ.get("SERVE_PORT", "8000")),   # 8002: the RL rollout replica (serve_fast.sh)
     host="127.0.0.1",
     # TOOL_PARSER / REASONING_PARSER / ENABLE_LORA=0: serve a non-Gemma reference model (Qwen: qwen3_coder / qwen3)
     tool_call_parser=os.environ.get("TOOL_PARSER", "gemma4"),
@@ -44,7 +44,7 @@ cmd, env = server.build_cmd(), server.build_env()
 # NVFP4 checkpoint's quantized lm_head, "no parameter lm_head.input_scale", 2026-10-15). Gemma runs never set it.
 if os.environ.get("VLLM_PY"):
     cmd[0] = os.environ["VLLM_PY"]
-if "--print" not in sys.argv:
+if "--print" not in sys.argv and cfg.port == 8000:
     # leave a note of this server's settings for the run ledger (kits/swe-agent/run/pin.py reads it)
     root = Path(__file__).resolve().parents[3]  # the repo root
     note = root / "runs" / "logs" / "current_server.json"  # same path whatever the cwd
