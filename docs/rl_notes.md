@@ -5,7 +5,7 @@ when a number or decision changes; date every update. The journal stays the even
 -->
 # RL notes: runs 2-5 and ideas to revisit
 
-Last updated 2026-11-03 (section 7: the run-5 collapse).
+Last updated 2026-11-03 (section 7: the run-5 collapse; 7.5 item 2, support scoring, built the same day).
 
 ## 1. Run 2: what happened
 
@@ -234,7 +234,7 @@ renormalised one: the size of the "flatten" push and how much of it the truncati
 
 ### 7.5 Mitigations, in the order we would try them
 
-1. **A leash or a ceiling.** KL to the base (`use_kl_loss`, `kl_coef` 0.02-0.05, k3+): the one knob that differs in
+1. **A leash.** KL to the base (`use_kl_loss`, `kl_coef` 0.02-0.05, k3+): the one knob that differs in
    the run that held. Needs the multi-GPU path (`config.py` and `train_step.py` refuse it with more than one process; the
    reference pass per rank is one no-grad forward over that rank's own segments, so the guard is the main work). Cheapest alternative without a reference model: a
    **stop rule on the proxy**: log the per-channel mean sampled log-prob each step (free, from `old_logp`) and stop
@@ -245,10 +245,20 @@ renormalised one: the size of the "flatten" push and how much of it the truncati
    as it is (serve like prod). The worked plan is in the ccnb notebook, Chat 1 of 2026-11-01 (local; `.ccnb/` is
    gitignored): vLLM returns the post-cut log-prob with `--logprobs-mode processed_logprobs`, which on our PyTorch
    sampling path changes nothing about sampling (FlashInfer sampling is opt-in via `VLLM_USE_FLASHINFER_SAMPLER`,
-   never set; the `train_step.py` docstring saying otherwise is wrong); the trainer picks vLLM's kept set with a
-   no-grad chunked full-vocab pass and scores `z_y − logsumexp over the set` with gradient on at most 65 rows of
-   `W`; the mismatch metric moves to `log π_S − log μ_S` at 0.7 plus the share of sampled tokens outside the
-   trainer's set, log Z and entropy; seven files plus tests, nothing implemented yet as of 2026-11-03.
+   never set; the old `train_step.py` docstring saying otherwise was wrong and is fixed); the trainer picks vLLM's
+   kept set with a no-grad chunked full-vocab pass and scores `z_y − logsumexp over the set` with gradient on at
+   most 65 rows of `W`; the mismatch metric moves to `log π_S − log μ_S` at 0.7 plus the share of sampled tokens
+   outside the trainer's set, log Z and entropy. **Built 2026-11-03** as `model.score_support: topk_topp` (off by
+   default; write-up and numbers in `training/rl/README.md`, "Support scoring"), one real step run on the local
+   5090 (`runs/rl/support_smoke2`), three adversarial reviews and a fix round. What the measurements say: the kept
+   set holds a single token at 67-73% of trained positions, and those positions now get exactly zero gradient (in
+   full mode they carried 1.5% of the gradient mass, the slow push described in 7.4); the trainer's kept set is
+   built on vLLM's own bf16 logit chain and matches vLLM's set on all but 7 of 32,765 real rows; sampling itself
+   is unchanged (vLLM's sampler drew 1,680 of 1,680 identical ids with and without the flag); grad norm 0.0509 vs
+   0.0519 full, 1.76 vs 2.00 s per segment, no change in peak memory. Two things to know before pairing it with
+   other knobs: a KL term also gets zero gradient at one-token positions, so KL plus support scoring needs the KL
+   scored over the full vocabulary (not built); and in both modes the 85 `<channel|>` targets that follow a
+   template-inserted newline carry 76% of the trainer-vs-vLLM mismatch, a join-rule follow-up.
 3. **Shrink the thinking channel's share of the gradient.** Weight thought tokens by 0.1-0.25, or mask them in
    negative-advantage tries and keep them in solved ones (`batch.make` can emit them as `adv_spans`, the machinery
    turn mode uses). Nudged prose can then no longer hide in the thought.

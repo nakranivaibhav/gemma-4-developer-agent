@@ -227,6 +227,26 @@ def test_kaggle_only_and_short_when_the_cap_is_hit(monkeypatch, tmp_path):
     assert res["lanes"]["kaggle"]["launched"] == 5 and len(res["kept"]) < 5 and "outside" not in res["lanes"]
 
 
+def test_sampler_server_is_the_training_rollout_and_records_its_start(monkeypatch, tmp_path):
+    """sampler.run starts the step's server with train_rollout=True (processed logprobs in topk_topp mode; lanes and
+    sandbox cleanup do not ask for it) and writes sd/rollout_server.json for the batch stamp."""
+    d = json.loads(json.dumps(BASE))
+    d["out_root"] = str(tmp_path / "rl")
+    d["sampling"] = {"groups": 2, "max_groups": 3}
+    cfg = C.from_dict(d)
+    pool = [f"k{i}" for i in range(4)]
+    sd = cfg.run_dir / "step_0000"
+    sd.mkdir(parents=True)
+    simulate(monkeypatch, tmp_path, {t: 0.5 for t in pool}, cfg.run_dir / "ledger.jsonl", seed=2)
+    seen, real = [], rollout.hist_env
+    monkeypatch.setattr(rollout, "hist_env", lambda *a, **k: (seen.append(k.get("train_rollout", False)), real(*a, **k))[1])
+    S.run(cfg, tmp_path / "agent", "rl_zz_test_s0000", sd, cfg.run_dir / "ledger.jsonl", "lbl", pool, 0,
+          log=lambda s: None)
+    assert seen.count(True) == 1 and seen[0] is True                  # the server env first, nothing else
+    rec = json.loads((sd / rollout.SERVER_RECORD).read_text())
+    assert rec["logprobs_mode"] is None and rec["serve_log"].endswith("serve_rl_zz_test_s0000.log")   # fake server
+
+
 def test_proxy_needs_tito_and_capture_check(tmp_path):
     with pytest.raises(ValueError, match="LOG_PROXY_TITO"):
         S.start_proxy(tmp_path, {"PATH": "/usr/bin"})

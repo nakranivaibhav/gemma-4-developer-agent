@@ -38,7 +38,8 @@ at the first missing marker. Run folder: `runs/rl/<name>/` (`config.yaml`, `ledg
   (2026-10-26): trainer vs vLLM mean |dlogp| 0.018 on the first call, 0.006 on later calls with 9 spliced newlines.
 - **Loss** (`losses.py`, `train_step.py`): verl policy loss per segment with the step's global counts
   (`global_batch_info`), gradient accumulation, one optimizer step per epoch. B counts tries, not segments.
-  `logprob.py` gets log pi from the final hidden state with liger (softcap 30, temperature folded in).
+  `logprob.py` gets log pi from the final hidden state with liger (softcap 30, temperature folded in), or over
+  the sampling support only with `model.score_support: topk_topp` (below).
 - **On-policy guard**: every ledger row pins the served adapter's sha; the batch refuses rows from another adapter,
   and `train_step` refuses a batch whose sha is not the adapter it loads.
 - **GPU sharing** (`gpu.py`): the loop touches `/tmp/gpu_hold` (the screen pipelines wait on it) and, before
@@ -114,3 +115,78 @@ Metrics per epoch: `kl` (mean per-token k3 at that epoch's start weights), `kl_l
   other adapter, so the exact trainable set is restored and checked after each reference pass.
 - Tests: `tests/test_kl.py` (CPU: hand-formula gradient, zero at the reference, pulls back to the reference, PPO
   epochs clip only after the first update, RefScorer on a tiny real PEFT model); `tests/test_gpu.py` (real policy).
+
+### Support scoring (built 2026-11-03, off by default)
+
+`model.score_support: topk_topp` scores each sampled token over vLLM's sampling support S instead of the full
+262k softmax: log pi_S(y) = z_y - logsumexp over S, z = softcapped logits / T, S = top-k (ties at the k-th logit
+kept), then top-p on the probabilities renormalised over those (vLLM 0.19.1's order). k, p and T come from the agent's
+`configs/sampling.yaml` (`cfg.top_k`, `cfg.top_p`, `cfg.temperature`), so trainer and server share one source; at
+batch time the step's own `agent/configs/sampling.yaml` must match the trainer's (else the step is refused), and every
+trained call's request params are checked (topk_topp: a call with other params is an error naming it; full: it is
+dropped and counted as `sampling_mismatch_dropped`). Why: with the full softmax, tokens vLLM can never sample still
+get pushed up by every negative-advantage token (rl_notes 7.4-7.5).
+- Trainer (`logprob.support_logp`): per chunk x = bf16(h W^T) once. S is chosen on vLLM's own numeric chain
+  (`vllm_logits`: bf16 x / 30, tanh, * 30 as vLLM's LogitsProcessor, then fp32 / T as its Sampler), top k + 16 (widened
+  to the whole tie group when more than k + 16 values reach the k-th one; `tie_overflow` counts the rows where that
+  group is in S). The value and the analytic gradient (one-hot(y) - pi_S) x softcap' use the fp32 path
+  (cap/T) tanh(fp32(x)/cap) on the rows of W in S (+ y); the gradient is returned in h's dtype. A sampled y outside the
+  trainer's S is added to S and counted. When the top-p cut falls inside a group of exactly tied logits the whole
+  group is kept. `full` keeps the liger path untouched; RefScorer uses the same mode (`Scorer.from_config`);
+  `decision_probe` always scores the full softmax (it measures where full-vocab mass goes).
+- Containment: on identical logits, S is a superset of what vLLM keeps (its PyTorch path keeps an order-dependent
+  part of a tie group at the cut; its Triton kernel normalises over exactly k, never splits a tie group, and cuts whole
+  groups early on k-th ties: 172/172 synthetic rows follow that rule, QA1 `triton_rule.py`). vLLM picks
+  `apply_top_k_top_p` by batch size, so the path changes with server load: Triton for >= 8 rows, PyTorch below.
+- Rollout: only the training rollout server (`rollout.hist_env(train_rollout=True)`, from `sampler.run` and
+  `Loop._rollout`; not eval, scan or Kaggle serving) gets `--logprobs-mode processed_logprobs` through `MODEL_EXTRA`,
+  so `old_logp` = log mu_S(y) at T. That changes what vLLM reports, not how it samples: our sampler path is
+  `forward_native`; `hist_env` refuses `VLLM_USE_FLASHINFER_SAMPLER=1` with processed logprobs. `sampler.run` records
+  the serve log's size before starting the server and writes `step_NNNN/rollout_server.json` (`logprobs_mode`, the
+  CMD line of this start only, `serve_log`, `offset`, `started_utc`); the batch stamp reads that record, then the
+  whole serve log (older steps, the non-sampled path), then the config (logged). `train_step` refuses a batch of the
+  other mode (`--allow-logprobs-mode-mismatch`: offline comparisons only).
+- Metrics: `mismatch` (lp - old_logp, both over S at T: mean |d|, p99, k3, ratio band; `basis`), plus
+  `trivial_zero_frac` (old_logp == 0.0 exactly: vLLM's S held only y, the trainer reads 0 too) and `nontrivial` (the
+  same stats on old_logp < 0). The trivial zeros dilute the headline: on the real step (32,765 targets) mean |d| 0.0179
+  over all, 0.0499 on the 10,839 nontrivial ones; k3 0.0033 vs 0.0073. `support`: `outside_frac`,
+  `support_size1_frac`, `log_z_mean` / `log_z_p1` (log of the full-vocab mass of S), `ent_s_mean`, `ent_full_mean`,
+  `size_mean` (|S|), `tie_overflow`; all token-weighted and gathered on every rank. No extra temperature-1 pass.
+- Measured on 70,196 targets of e2b_v5 step 0 (3 groups, its own adapter; 2026-11-03, rerun after the vLLM-chain
+  change): support - full log-prob of the same logits mean 0.0089, p99 0.051, max 0.063, min 0; |S| = 1 on 72.5%; y
+  outside S 0.07%; grad norm 0.0509 vs 0.0519 full; 1.76 vs 2.00 s per segment. Liger rounds bf16((h/T) W^T) while
+  support mode rounds bf16(h W^T) (vLLM's), so support - liger at T 0.7 can be negative (min -0.118 here); at T 1
+  the two agree to 3e-6 (`test_gpu.py`).
+- Against vLLM's own masks at full width (262,144 columns) on the 32,765 trained rows of a real step
+  (`support_smoke2`, QA1's hidden-state dump), all on the same logits: the trainer's S differs from Triton's on 7 rows
+  (0.021%, max |d lp| 0.025) and from PyTorch's on 593 (1.8%, mean |d| 0.017 on those, max 0.048); vLLM never kept a
+  token the trainer dropped, and the trainer's lp is at most vLLM's on every row (Triton and PyTorch themselves
+  differ on 596 rows). Before S was chosen on vLLM's chain (S from bf16((h/T) W^T)), the trainer's S differed from
+  Triton's on 1,246 rows (3.8%): it dropped a vLLM token on 810 and kept an extra on 436.
+- Remaining disagreement: mean |old_logp - lp| 0.0179 (0.0137 if the value were also computed on vLLM's bf16 chain).
+  It comes from vLLM's own hidden states (W4A16 Marlin kernels, batch-dependent), which the trainer cannot reproduce or
+  measure. The server is not run-to-run repeatable either (QA): the first-token lp differs in 20/20 repeated requests; of
+  2,783 shared-prefix tokens only 111 are bitwise equal (max |d lp| 0.22); seeds fix only the exponential noise
+  (`topk_topp_sampler.py:344-345`), and RL requests send no seed. processed_logprobs only looks more repeatable because
+  67% of its logprobs are exactly 0.
+- |S| = 1 (QA, 2026-11-03): 72.5% of targets offline, 67.0% in the real step (66.9% have old_logp == 0), 63% in the step-0 probe. These
+  carry 1.5% of the full mode's logit-gradient mass. Their gradient is exactly zero, including the KL term
+  (`losses.py:73` scores KL with the same lp) and negative advantages. Open decision, not implemented: score the KL
+  with the full softmax, or keep it on S and log it separately.
+- `<channel|>` (token 101) outliers in the real step (QA): 85 targets (0.26% of rows) carry 76% of k3 (0.00334 overall,
+  0.00080 without them); they are the 10 worst rows and 10 of the 26 outside-S rows. 60 of them follow a
+  template-inserted newline, so they are scored with context vLLM never saw (e.g. k1/fastapi_14301 position 2934,
+  old_logp -1.356). Follow-up, not fixed.
+- Memory (flex_swa_f32full, E2B, one GPU): a 27,885-token segment peaks 13.77 GB full vs 13.76 GB support; a
+  32,700-token segment 27.62 GB in both modes, 18.4 s full vs 17.7 s support. The LM head adds a 1.88 GB transient
+  (liger 0.47 GB) that does not raise the peak. (The 28.0 GB in `test_gpu.py` uses the SDPA fixture.)
+- Not verified: under FSDP2 `save_for_backward(W)` may keep a gathered copy of W (~0.8 GB E2B, 2.8 GB 31B);
+  speculative decoding with processed_logprobs (`rejection_sampler.py` lines 111/124/158) is neither refused nor
+  checked.
+- Tests: `tests/test_support.py` (CPU: keep mask vs vLLM's rule and vLLM itself via `tests/vllm_keep_check.py` in
+  envs/harness, incl. the whole `Sampler.forward` raw vs processed seeded/unseeded at batch 4-48 on CUDA; value and
+  gradient vs dense autograd incl. k-th ties, a tie group at the top-p cut, tie overflow, chunk 1, a masked chunk;
+  |S| = 1 exact zero; bf16 vs a straight-through reference; plumbing: server record, batch stamp, sampling-param
+  checks, FlashInfer refusal, train_rollout wiring); `tests/test_gpu.py` (real segment vs dense < 1e-4 and >= full of
+  the same logits, k = V vs liger < 1e-4 at T 1, d/dh vs fp32 autograd < 1e-3, LoRA-gradient cosine > 0.999, 32.7k
+  update fits, vLLM sampler/masks on CUDA); `tests/test_rollouts_batch.py` (mode round trip, refusal).

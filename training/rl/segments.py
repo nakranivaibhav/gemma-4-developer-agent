@@ -37,7 +37,9 @@ from typing import Callable
 class Segment:
     ids: list[int] = field(default_factory=list)
     mask: list[int] = field(default_factory=list)          # 1 = sampled by the policy (gets loss)
-    old_logp: list[float | None] = field(default_factory=list)  # vLLM raw log-prob where mask = 1, else None
+    old_logp: list[float | None] = field(default_factory=list)  # vLLM's log-prob where mask = 1, else None: raw
+                                                                # (T 1, full softmax) or processed (rollout T, top-k/
+                                                                # top-p support), as the server ran; Batch.logprobs_mode
     call_of: list[int | None] = field(default_factory=list)     # which call sampled the token, else None
     calls: list[int] = field(default_factory=list)
     swapped: set = field(default_factory=set)                # positions where the model's version was kept

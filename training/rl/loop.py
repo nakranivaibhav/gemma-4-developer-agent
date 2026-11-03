@@ -143,10 +143,10 @@ class Loop:
     def _policy_sha(self, sd) -> str:
         return json.loads((sd / "agent.done").read_text())["policy_sha"]
 
-    def _rollout_tasks(self, prefix, sd, ids, tries, label, extra_env=None):
+    def _rollout_tasks(self, prefix, sd, ids, tries, label, extra_env=None, train_rollout=False):
         gpu.wait_free(self.cfg.rollout.need_gpu_mb, log=self.log)
         return rollout.run(self.cfg, sd / "agent", prefix, ids, tries, self.ledger, sd / f"{prefix}.tasks", label,
-                           extra_env=extra_env)
+                           extra_env=extra_env, train_rollout=train_rollout)
 
     def _stalls(self, prefix) -> int:
         """Tool calls the patched parser had to rescue (kits/swe-agent/serve/patch_gemma4_parser.py): each would hang
@@ -208,7 +208,7 @@ class Loop:
         if self.cfg.sampling.groups:
             return self._sampled_rollout(k, sd, ids)
         rr = self._rollout_tasks(f"rl_{self.cfg.name}_s{k:04d}", sd, ids, self.cfg.rollout.tries,
-                                 f"rl={self.cfg.name} step={k}")
+                                 f"rl={self.cfg.name} step={k}", train_rollout=True)
         n = rollout.ledger_count(self.ledger, rr.run_ids)
         if n == 0:
             raise RuntimeError(f"step {k}: rollout produced no ledger rows (see runs/logs/serve_{rr.prefix}.log)")
@@ -239,13 +239,19 @@ class Loop:
             rows = [x for x in rows if x["id"] in kept]
             cap = {rid: c for rid, c in cap.items() if rid.split("/", 1)[1] in kept}
         nl, ch = self.tokenizer_ids()                 # loads self._tokenizer (turn mode needs it in build)
+        want = self._check_agent_sampling(sd)
         ro = rollouts.build(rows, cap, self._policy_sha(sd), capture_stats=stats,
                             nudge_penalty=self.cfg.rollout.nudge_penalty, root=C.ROOT,
                             nudge_mode=self.cfg.rollout.nudge_mode,
                             tool_call_id=self._tokenizer.convert_tokens_to_ids("<|tool_call>"),
-                            decode=self._tokenizer.decode)
+                            decode=self._tokenizer.decode, sampling=want,
+                            strict_sampling=self.cfg.model.score_support == "topk_topp")
+        if stats.get("sampling_mismatch_dropped"):
+            self.log(f"BATCH step {k}: {stats['sampling_mismatch_dropped']} call(s) sampled with other params than "
+                     f"{want} dropped")
         b = batch_mod.make(ro, self.cfg.algo, self.cfg.model.max_train_tokens, self._policy_sha(sd), nl, ch,
-                           self.cfg.model.newline_runs, batch_mod.join_rules(self._tokenizer, self.cfg.model))
+                           self.cfg.model.newline_runs, batch_mod.join_rules(self._tokenizer, self.cfg.model),
+                           logprobs_mode=self._logprobs_mode(k, sd))
         with gzip.open(sd / "batch.json.gz", "wt") as fh:
             json.dump(b.to_dict(), fh)
         extra = {}
@@ -255,7 +261,17 @@ class Loop:
                 self.log(f"BATCH step {k}: {lost} of {len(kept)} kept groups are not mixed after exclusions")
             extra["kept_unmixed"] = max(lost, 0)
         return {**b.stats, "n_tries": b.n_tries, "n_tokens": b.n_tokens, "capture_calls": stats["calls"],
-                "summary_calls_dropped": stats.get("summary", 0), **extra}
+                "summary_calls_dropped": stats.get("summary", 0),
+                "sampling_mismatch_dropped": stats.get("sampling_mismatch_dropped", 0), **extra}
+
+    def _check_agent_sampling(self, sd) -> dict:
+        """The step's agent (sd/agent, made by publish.make_agent) is what the server sampled with; the trainer reads
+        the base agent's sampling.yaml (cfg.temperature / top_k / top_p). Raise if the two differ; -> the params."""
+        want, served = self.cfg.sampling_params(), self.cfg.sampling_params(sd / "agent")
+        if served != want:
+            raise RuntimeError(f"step sampling.yaml {sd / 'agent'} has {served}, the trainer reads {want} from "
+                               f"{self.cfg.base_agent}: the step was rolled out with other sampling params")
+        return want
 
     def _train(self, k, sd):
         b = json.loads((sd / "batch.done").read_text())
@@ -291,6 +307,27 @@ class Loop:
         return {k2: v for k2, v in m.items() if k2 != "epochs"} | {"epoch0": m["epochs"][0]}
 
     # ------------------------------------------------------------------ helpers
+    def _logprobs_mode(self, k, sd) -> str:
+        """What the step's old_logp mean, from what was served: sd/rollout_server.json (sampler.run records the CMD
+        line its server start appended to the serve log); without it (steps rolled out before 2026-11-03, or the
+        non-sampled path, whose hist.sh truncates its serve log) every CMD line of runs/logs/serve_<prefix>.log;
+        the config's mode when neither has one (then logged)."""
+        want = self.cfg.logprobs_mode
+        rec = sd / rollout.SERVER_RECORD
+        if rec.exists():
+            served, src = json.loads(rec.read_text())["logprobs_mode"], str(rec)
+        else:
+            slog = C.ROOT / "runs" / "logs" / f"serve_rl_{self.cfg.name}_s{k:04d}.log"
+            served, src = rollout.served_logprobs_mode(slog), str(slog)
+        if served is None:
+            self.log(f"BATCH step {k}: no server CMD line in {src}; logprobs_mode taken from config: {want}")
+            return want
+        if served != want:
+            raise RuntimeError(f"step {k}: the rollout server ran with {served} ({src}), the config asks for {want} "
+                               f"(model.score_support {self.cfg.model.score_support}); roll the step out again "
+                               f"(remove {sd / 'rollout.done'})")
+        return served
+
     def tokenizer_ids(self):
         if self._tok is None:
             from transformers import AutoTokenizer

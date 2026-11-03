@@ -1,14 +1,28 @@
 """One RL update: adapter vN + the step's batch -> adapter vN+1 (+ optimizer state, metrics).
 
 usage: uv run python -m training.rl.train_step --config C.yaml --step-dir runs/rl/<name>/step_0003 \
-           --adapter-in DIR [--optim-in FILE] --step 3
+           --adapter-in DIR [--optim-in FILE] --step 3 [--allow-logprobs-mode-mismatch]
 
 Per epoch: zero_grad; for every segment: forward, verl policy loss with the step's global counts, backward
 (gradient accumulation); then one clip + optimizer step. Epoch 1 runs at the rollout weights, so its detached
 log-probs are the "old" log-probs (ratio exactly 1, verl-style recompute); later epochs reuse them (PPO).
-vLLM's own log-probs are raw (temperature 1, before top-k/top-p): they are only compared, at temperature 1, as the
-rollout-vs-trainer mismatch metric. (vLLM's processed_logprobs mode would switch its top-k/top-p sampler from
-FlashInfer to the PyTorch path: a sampling change, so it stays off.)
+vLLM's own log-probs (old_logp in the batch) are only compared, as the rollout-vs-trainer mismatch metric:
+- model.score_support full: the trainer scores the full softmax (liger); vLLM's log-probs are raw_logprobs
+  (temperature 1, before top-k/top-p), so the comparison is one extra no-grad full-softmax pass at temperature 1.
+- model.score_support topk_topp: the trainer scores log pi_S over the sampling support S (top-k, then top-p, at the
+  rollout temperature; logprob.py) and the rollout server runs --logprobs-mode processed_logprobs, so vLLM reports
+  log mu_S(y) on the same footing: the mismatch is lp - old_logp directly, no extra pass. Also logged: the share of
+  sampled tokens outside the trainer's S, log Z_S (full-vocab mass of S), entropy over S and over the full vocabulary,
+  the share of targets with |S| = 1. Two thirds of sampled tokens can have old_logp == 0.0 exactly (vLLM's S held
+  only y; the trainer then reads 0 too), which dilutes the mismatch: mismatch.nontrivial repeats it on old_logp < 0,
+  trivial_zero_frac is that share.
+  processed_logprobs does not change sampling: vLLM 0.19.1 samples on the PyTorch path (forward_native) unless
+  VLLM_USE_FLASHINFER_SAMPLER=1, which no serve script sets; that path already builds the filtered logits and the mode
+  only adds their log_softmax. Checked 2026-11-03 in-process (tests/vllm_keep_check.py): the same logits and seeded
+  generators give identical ids in both modes (PyTorch and Triton top-k/top-p paths). A live-server A/B cannot show
+  it: the server itself is not run-to-run deterministic with fixed seeds (raw vs raw again: 6/20 identical).
+A batch whose logprobs_mode does not match the scoring is refused (--allow-logprobs-mode-mismatch: offline comparisons
+only; the mismatch metric is then skipped).
 
 KL (algo.use_kl_loss): before epoch 1, one no-grad pass scores every trained segment under the frozen reference
 (RefScorer: algo.kl_ref "init" = init_adapter loaded as a second adapter "ref", "base" = adapter disabled); every
@@ -66,10 +80,14 @@ def target_adv(segment, device="cuda") -> float | torch.Tensor:
 
 
 def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_grad_norm: float,
-                log_mismatch: bool = True, device="cuda", ref=None, dist: Dist | None = None) -> dict:
+                log_mismatch: bool = True, device="cuda", ref=None, dist: Dist | None = None,
+                support: str = "full") -> dict:
     """score(ids, mask, temperature, raw) -> (logp (T-1,), raw_logp (T-1,) | None). Returns metrics.
     ref(segments, temperature) -> [ref logp (T-1,)] per segment, no grad: needed when algo.use_kl_loss.
-    dist: this rank's share of the segments + the cross-rank gradient sum (None = one process)."""
+    dist: this rank's share of the segments + the cross-rank gradient sum (None = one process).
+    support: the scorer's mode (logprob.SUPPORTS). "full": the mismatch compares a raw temperature-1 pass with vLLM's
+    raw log-probs; "topk_topp": lp itself with vLLM's processed log-probs, plus score.last's per-token support stats."""
+    in_support = support == "topk_topp"
     dist = dist or Dist()
     cfg = losses.make_config(algo, batch.n_tries, batch.n_tokens)
     use_kl = bool(getattr(algo, "use_kl_loss", False))
@@ -83,6 +101,8 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
     old: dict[int, torch.Tensor] = {}
     ref_lp: dict[int, torch.Tensor] = {}
     diffs: list[torch.Tensor] = []
+    olds: list[torch.Tensor] = []                 # vLLM's old_logp of the same targets (0.0 = vLLM's S held only y)
+    sup: dict[str, list[torch.Tensor]] = {}       # support mode: per-token stats of the trained targets (epoch 0)
     epochs = []
     out = {}
     if use_kl:
@@ -107,9 +127,16 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
                     continue
                 s = batch.segments[i]
                 resp = torch.tensor(s["mask"][1:], device=device)
-                lp, raw = score(s["ids"], s["mask"], temperature, raw=log_mismatch and epoch == 0)
+                lp, raw = score(s["ids"], s["mask"], temperature,
+                                raw=log_mismatch and epoch == 0 and not in_support)
                 if epoch == 0:
                     old[i] = lp.detach()
+                    if in_support:
+                        rb = resp.bool()
+                        for key, v in (getattr(score, "last", None) or {}).items():
+                            sup.setdefault(key, []).append(v[rb].float().cpu())
+                        if log_mismatch:            # both sides over S at the rollout temperature
+                            raw = lp.detach()
                 loss, m = losses.segment_loss(algo.policy_loss, lp, old[i], target_adv(s, device), resp, cfg)
                 if use_kl:
                     kl_loss, kl_tok = losses.kl_segment_loss(lp, ref_lp[i], resp, cfg, algo.kl_type)
@@ -124,6 +151,7 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
             if raw is not None:
                 v_old = torch.tensor([x if x is not None else 0.0 for x in s["old_logp"][1:]], device=device)
                 diffs.append((raw - v_old)[resp.bool()].float().cpu())
+                olds.append(v_old[resp.bool()].float().cpu())
             del lp, raw, loss
         grads = [p.grad for p in params if p.grad is not None]
         if grads:
@@ -142,15 +170,36 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
         epochs.append(e)
     out.update(epochs=epochs, n_tries=batch.n_tries, n_tokens=batch.n_tokens,
                trained_target_tokens=sum(sum(s["mask"]) for s in batch.segments if trained(s)))
-    diffs = dist.cat_cpu(diffs)
+    out["score_support"] = support
+    diffs, olds = dist.cat_cpu(diffs), dist.cat_cpu(olds)     # every rank calls both (a rank may have none)
     if diffs:
-        d = torch.cat(diffs)
-        r = d.exp()
-        out["mismatch"] = {"n": d.numel(), "mean_diff": d.mean().item(), "mean_abs_diff": d.abs().mean().item(),
-                           "p99_abs_diff": d.abs().quantile(0.99).item() if d.numel() < 2 ** 24 else None,
-                           "k3_kl": (r - 1 - d).mean().item(),   # KL(vLLM || trainer) estimate at temperature 1
-                           "ratio_in_0.8_1.2": ((r > 0.8) & (r < 1.2)).float().mean().item()}
+        d, o = torch.cat(diffs), torch.cat(olds)
+        nz = o < 0               # targets where vLLM's distribution had more than y (old_logp == 0.0: |S_vLLM| = 1)
+        out["mismatch"] = {**mismatch_stats(d), "basis": f"support_T{temperature}" if in_support else "full_T1",
+                           "trivial_zero_frac": (o == 0).float().mean().item(),
+                           "nontrivial": mismatch_stats(d[nz]) if nz.any() else {"n": 0}}
+    if in_support:                # every rank gathers every key (a rank with only filler passes has none)
+        from .logprob import STAT_KEYS
+        cat = {key: dist.cat_cpu(sup.get(key, [])) for key in STAT_KEYS}
+        cat = {key: torch.cat(v) if v else torch.zeros(0) for key, v in cat.items()}
+    if in_support and cat["log_z"].numel():
+        z = cat["log_z"]
+        out["support"] = {"n": z.numel(), "outside_frac": cat["outside"].mean().item(),
+                          "support_size1_frac": (cat["size"] == 1).float().mean().item(),
+                          "log_z_mean": z.mean().item(),
+                          "log_z_p1": z.quantile(0.01).item() if z.numel() < 2 ** 24 else None,
+                          "ent_s_mean": cat["ent_s"].mean().item(), "ent_full_mean": cat["ent_full"].mean().item(),
+                          "size_mean": cat["size"].mean().item(), "tie_overflow": int(cat["tie_overflow"].sum())}
     return out
+
+
+def mismatch_stats(d: torch.Tensor) -> dict:
+    """Per-token lp - old_logp (trainer minus vLLM) on the trained targets, token-weighted."""
+    r = d.exp()
+    return {"n": d.numel(), "mean_diff": d.mean().item(), "mean_abs_diff": d.abs().mean().item(),
+            "p99_abs_diff": d.abs().quantile(0.99).item() if d.numel() < 2 ** 24 else None,
+            "k3_kl": (r - 1 - d).mean().item(),   # KL(vLLM || trainer) estimate, on `basis`
+            "ratio_in_0.8_1.2": ((r > 0.8) & (r < 1.2)).float().mean().item()}
 
 
 def load_policy(cfg: C.RLConfig, adapter_dir: Path, device: str = "cuda"):
@@ -213,6 +262,20 @@ class RefScorer:
                 raise RuntimeError("policy state changed by the reference pass")
 
 
+def check_logprobs_mode(batch: Batch, cfg: C.RLConfig, allow_mismatch: bool = False) -> bool:
+    """True when the batch's old_logp were made the way this config scores (vLLM raw_logprobs for score_support full,
+    processed_logprobs for topk_topp). A mismatch is an error, unless allow_mismatch (offline comparisons): then False
+    (the caller skips the mismatch metric, which would compare different quantities)."""
+    if batch.logprobs_mode == cfg.logprobs_mode:
+        return True
+    msg = (f"logprobs-mode guard: the batch was rolled out with {batch.logprobs_mode}, but model.score_support "
+           f"{cfg.model.score_support} needs {cfg.logprobs_mode}")
+    if not allow_mismatch:
+        raise SystemExit(msg + " (--allow-logprobs-mode-mismatch for an offline comparison only)")
+    print(f"WARNING {msg}; allowed, mismatch metric skipped", flush=True)
+    return False
+
+
 def read_batch(path: Path) -> Batch:
     with gzip.open(path, "rt") as fh:
         return Batch.from_dict(json.load(fh))
@@ -226,6 +289,9 @@ def main(argv=None):
     ap.add_argument("--adapter-in", type=Path, required=True)
     ap.add_argument("--optim-in", type=Path)
     ap.add_argument("--step", type=int, required=True)
+    ap.add_argument("--allow-logprobs-mode-mismatch", action="store_true",
+                    help="offline comparisons only: score a batch whose logprobs_mode differs from model.score_support "
+                         "(the mismatch metric is then skipped)")
     a = ap.parse_args(argv)
     cfg = C.load(a.config, a.set)
     sd = a.step_dir
@@ -233,6 +299,7 @@ def main(argv=None):
     sha_in = sha16(a.adapter_in / "adapter_model.safetensors")
     if batch.policy_sha != sha_in:
         raise SystemExit(f"on-policy guard: batch rolled out with {batch.policy_sha}, adapter-in is {sha_in}")
+    mode_ok = check_logprobs_mode(batch, cfg, a.allow_logprobs_mode_mismatch)
 
     from training import gemma_lora
     from .logprob import Scorer
@@ -249,7 +316,7 @@ def main(argv=None):
         dist.load_optim(model, opt, a.optim_in)
         for g in opt.param_groups:
             g["lr"] = lr_at(o, a.step)
-    score = Scorer(model, cfg.model.logit_softcap)
+    score = Scorer.from_config(model, cfg)
     ref = None
     if cfg.algo.use_kl_loss:
         ref = RefScorer(model, score, None if cfg.algo.kl_ref == "base" else C.ROOT / cfg.init_adapter)
@@ -259,12 +326,14 @@ def main(argv=None):
     t0 = time.time()
     with gemma_lora.sdpa_ctx():               # forward AND the checkpoint recompute in backward
         metrics = train_batch(score, params, opt, batch, cfg.algo, cfg.temperature, o.max_grad_norm,
-                              cfg.model.log_mismatch, ref=ref, dist=dist)
+                              cfg.model.log_mismatch and mode_ok, ref=ref, dist=dist,
+                              support=cfg.model.score_support)
     out = sd / "adapter_out"
     dist.save_adapter(model, out)             # selected_adapters=["default"]: not the frozen "ref" adapter
     dist.save_optim(model, opt, sd / "optim.pt")
     peak = dist.max_float(torch.cuda.max_memory_allocated() / 1e9)
     if dist.main:
+        metrics.update(logprobs_mode=batch.logprobs_mode, **({} if mode_ok else {"logprobs_mode_override": True}))
         metrics.update(step=a.step, lr=lr_at(o, a.step), seconds=round(time.time() - t0, 1),
                        peak_gb=round(peak, 2), adapter_in=sha_in, adapter_out=sha16(out / "adapter_model.safetensors"))
         if dist.world > 1:

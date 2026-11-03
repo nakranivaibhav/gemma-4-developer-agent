@@ -30,7 +30,8 @@ def subset(b: Batch, tasks: set[str]) -> Batch:
     stats = {"subset_of": {"n_tries": b.n_tries, "segments": len(b.segments)}, "tasks": sorted(tasks),
              "kept_tries": len(tries), "trained_tries": kept_trained, "segments": len(segs),
              "segment_tokens": sum(len(s["ids"]) for s in segs), "target_tokens": sum(sum(s["mask"]) for s in segs)}
-    return Batch(b.policy_sha, n_tries, sum(sum(s["mask"]) for s in segs), segs, tries, stats)
+    return Batch(b.policy_sha, n_tries, sum(sum(s["mask"]) for s in segs), segs, tries, stats,
+                 logprobs_mode=b.logprobs_mode)
 
 
 def main(argv=None):

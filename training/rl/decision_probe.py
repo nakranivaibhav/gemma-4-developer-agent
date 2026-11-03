@@ -5,6 +5,9 @@ segment-join switch. This probe fixes a set of real decision points -- the posit
 captured completions of one rollout -- and scores log P(<|tool_call>) there under each adapter, no gradient, at the
 sampling temperature. The change from one adapter to the next is what that step's update did to the choice.
 Decision points are split by what the sampling policy actually emitted next: a tool call, or text.
+Always the full-vocabulary softmax, also for runs with model.score_support topk_topp: <|tool_call> is scored where it
+was not sampled, and over the top-k/top-p support it reads exactly 0 whenever it is alone in S (whatever the margin)
+and gets a made-up finite value when it is outside S (sampling probability 0).
 
 usage: uv run python -m training.rl.decision_probe --run-dir runs/rl/e2b_v2 --capture-step 16 \
          --adapters 10,12,14,15,16,17,18,19,20,22,25,29 [--n-tool 200] [--n-text 100] --out FILE
@@ -49,7 +52,7 @@ def score(cfg, adapter: Path, points, temperature: float) -> list[float]:
 
     model = load_policy(cfg, adapter)
     model.eval()
-    sc = Scorer(model, cfg.model.logit_softcap)
+    sc = Scorer(model, cfg.model.logit_softcap)    # full softmax in every mode (module docstring)
     out = []
     with torch.no_grad(), gemma_lora.sdpa_ctx():
         for p in points:

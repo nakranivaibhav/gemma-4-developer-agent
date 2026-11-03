@@ -164,3 +164,38 @@ def test_tokenizer_ids_on_real_tokenizer():
     nl, ch = B.tokenizer_ids(tok)
     assert tok.convert_ids_to_tokens(ch) == "<channel|>"
     assert {107, 108} <= nl and all(set(tok.decode([i])) == {"\n"} for i in nl)
+
+
+def test_logprobs_mode_round_trips_through_batch_json_gz_and_old_batches_read_as_raw(tmp_path):
+    from training.rl import subset_batch
+    from training.rl.train_step import read_batch
+    rows, cap = group("a", [1, 0], 1)
+    b = B.make(R.build(rows, cap, "aaaa"), algo(), 10_000, "aaaa", NEWLINES, CH, logprobs_mode="processed_logprobs")
+    p = tmp_path / "batch.json.gz"
+    with gzip.open(p, "wt") as fh:
+        json.dump(b.to_dict(), fh)
+    back = read_batch(p)
+    assert back.logprobs_mode == "processed_logprobs" and back.to_dict() == b.to_dict()
+    assert subset_batch.subset(back, {"a"}).logprobs_mode == "processed_logprobs"
+    old = b.to_dict()
+    del old["logprobs_mode"]                         # a batch written before the field existed
+    assert B.Batch.from_dict(old).logprobs_mode == "raw_logprobs"
+    assert make([("a", [1, 0], 1)]).logprobs_mode == "raw_logprobs"
+    with pytest.raises(ValueError, match="logprobs_mode"):
+        B.make(R.build(rows, cap, "aaaa"), algo(), 10_000, "aaaa", NEWLINES, CH, logprobs_mode="processed")
+
+
+def test_train_step_refuses_a_batch_of_the_other_logprobs_mode():
+    from training.rl import config as C
+    from training.rl.train_step import check_logprobs_mode
+    base = {"name": "t", "init_adapter": "runs/rl/base_init/adapter", "base_agent": "agents/rl_start_e2b_zero",
+            "rollout": {"tasks": "fastapi_14463", "tries": 4, "concurrency": 8}}
+    full = C.from_dict(base)
+    sup = C.from_dict({**base, "model": {"score_support": "topk_topp"}})
+    raw_b, proc_b = B.Batch("x", 1, 1), B.Batch("x", 1, 1, logprobs_mode="processed_logprobs")
+    assert check_logprobs_mode(raw_b, full) and check_logprobs_mode(proc_b, sup)
+    with pytest.raises(SystemExit, match="raw_logprobs.*topk_topp needs processed_logprobs"):
+        check_logprobs_mode(raw_b, sup)
+    with pytest.raises(SystemExit, match="processed_logprobs.*full needs raw_logprobs"):
+        check_logprobs_mode(proc_b, full)
+    assert check_logprobs_mode(raw_b, sup, allow_mismatch=True) is False      # offline comparison: allowed, flagged

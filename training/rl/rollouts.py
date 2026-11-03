@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import reward
+from .config import SAMPLING_KEYS
 
 ADAPTER_KEY = "adapters/main_lora/adapter_model.safetensors"   # run_tasks.py pins sha256[:16] of every agent file
 # ADK's history-compaction call (google/adk/apps/llm_event_summarizer.py) sends none of the agent's sampling params:
@@ -66,7 +67,9 @@ def read_capture(path: str | Path) -> tuple[dict[str, list[dict]], dict]:
                 stats["summary"] += 1
                 continue
             tito = row.get("tito") or {"error": f"no tito record (status {row.get('status')})"}
-            by_id[rid].append({"utc": row["utc"], "status": row.get("status"), **tito})
+            req = row.get("request") or {}
+            by_id[rid].append({"utc": row["utc"], "status": row.get("status"),
+                               "params": {key: req.get(key) for key in SAMPLING_KEYS}, **tito})
     for calls in by_id.values():
         calls.sort(key=lambda c: c["utc"])
     return dict(by_id), stats
@@ -86,12 +89,27 @@ def adapter_sha(row: dict) -> str | None:
     return ((row.get("settings") or {}).get("file_sha") or {}).get(ADAPTER_KEY)
 
 
+def params_match(got: dict | None, want: dict) -> bool:
+    """A call's request sampling params (read_capture) equal the trainer's (config.sampling_params); None = not sent
+    (the server's default) and only matches None. top_k may arrive as a float (64.0)."""
+    got = got or {}
+    for key in SAMPLING_KEYS:
+        a, b = got.get(key), want.get(key)
+        if (a is None) != (b is None) or (a is not None and abs(float(a) - float(b)) > 1e-6):
+            return False
+    return True
+
+
 def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: str,
           allow_untagged: int = 0, capture_stats: dict | None = None, nudge_penalty: float = 0.0,
           root: Path = Path("."), nudge_mode: str = "try", tool_call_id: int | None = None,
-          decode=None) -> list[Rollout]:
+          decode=None, sampling: dict | None = None, strict_sampling: bool = False) -> list[Rollout]:
     """nudge_mode "try": reward = outcome - nudge_penalty x nudges. "turn": reward = outcome; the calls found by
-    reward.nudge_turns (needs tool_call_id + decode) are penalised in batch.make instead (see reward.py)."""
+    reward.nudge_turns (needs tool_call_id + decode) are penalised in batch.make instead (see reward.py).
+    sampling ({"temperature", "top_k", "top_p"}, config.sampling_params): every call of a used try must have been
+    sampled with exactly these; a call that was not is dropped and counted in capture_stats["sampling_mismatch_
+    dropped"] (the next call starts a new segment, as after a summary call), or, strict_sampling (score_support
+    topk_topp, which rebuilds S from these params), raises naming the call."""
     if nudge_mode not in ("try", "turn"):
         raise ValueError(f"nudge_mode {nudge_mode!r} not in ['try', 'turn']")
     if nudge_mode == "turn" and nudge_penalty and (tool_call_id is None or decode is None):
@@ -109,6 +127,15 @@ def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: s
             raise ValueError(f"on-policy guard: {rid} was served adapter {sha}, the batch policy is {policy_sha}")
         oc = reward.classify(r)
         ro = Rollout(rid, r["id"], r["run_id"], oc, capture.get(rid, []))
+        if sampling is not None and not oc.excluded:
+            bad = [i for i, c in enumerate(ro.calls) if not params_match(c.get("params"), sampling)]
+            if bad and strict_sampling:
+                raise ValueError(f"{rid} call {bad[0]} was sampled with {ro.calls[bad[0]].get('params')}, the trainer "
+                                 f"scores with {sampling} (score_support topk_topp rebuilds S from them)")
+            if bad:
+                ro.calls = [c for i, c in enumerate(ro.calls) if i not in set(bad)]
+                if capture_stats is not None:
+                    capture_stats["sampling_mismatch_dropped"] = capture_stats.get("sampling_mismatch_dropped", 0) + len(bad)
         if oc.excluded:
             ro.exclude = oc.kind
         elif not ro.calls:

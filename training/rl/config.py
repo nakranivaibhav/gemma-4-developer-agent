@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+SAMPLING_KEYS = ("temperature", "top_k", "top_p")     # the request params the trainer must score with
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,12 @@ class Model:
     model_dir: str = "data/external/models/gemma-4-e2b-it-qat-w4a16-ct"
     logit_softcap: float = 30.0       # Gemma 4 final_logit_softcapping
     max_train_tokens: int = 32768     # a try with a longer segment is not trained (still counted in B)
-    log_mismatch: bool = True         # trainer vs vLLM log-prob gap at temperature 1 (vLLM logprobs are raw)
+    log_mismatch: bool = True         # trainer vs vLLM log-prob gap on the sampled tokens: score_support full ->
+                                      # full softmax at temperature 1 (vLLM raw_logprobs); topk_topp -> over the
+                                      # sampling support at the rollout temperature (vLLM processed_logprobs)
+    score_support: str = "full"       # "full": log-probs over the whole vocabulary (liger); "topk_topp": over vLLM's
+                                      # sampling support (top_k then top_p from the agent's sampling.yaml, logprob.py);
+                                      # the rollout server then reports processed_logprobs (rollout.hist_env)
     offload_ple: bool = False         # E4B: per-layer embeddings on CPU (see sft_train.py)
     attention: str = "sdpa"           # "flex_swa_f32full": FlexAttention sliding + fp32 global (gemma_lora.py); "flex_swa" not for training
     newline_runs: bool = False        # segments: splice newline runs of any length before <channel|> (segments.py)
@@ -76,6 +82,8 @@ class Model:
             raise ValueError(f"model.attention: 'sdpa', 'flex_swa' or 'flex_swa_f32full', not {self.attention!r}")
         if self.newline_version == "template" and not self.newline_runs:
             raise ValueError("model.newline_version: template needs model.newline_runs: true")
+        if self.score_support not in ("full", "topk_topp"):
+            raise ValueError(f"model.score_support: 'full' or 'topk_topp', not {self.score_support!r}")
 
 
 @dataclass(frozen=True)
@@ -156,10 +164,38 @@ class RLConfig:
     def run_dir(self) -> Path:
         return ROOT / self.out_root / self.name
 
+    def _sampling(self, key: str):
+        """One value of the agent's own sampling config (configs/sampling.yaml), so trainer and server never disagree."""
+        d = yaml.safe_load(open(ROOT / self.base_agent / "configs" / "sampling.yaml"))
+        if key not in d:
+            raise ValueError(f"{self.base_agent}/configs/sampling.yaml has no {key!r}")
+        return d[key]
+
     @property
     def temperature(self) -> float:
         """The rollout temperature, read from the agent's own sampling config so the two can never disagree."""
-        return float(yaml.safe_load(open(ROOT / self.base_agent / "configs" / "sampling.yaml"))["temperature"])
+        return float(self._sampling("temperature"))
+
+    @property
+    def top_k(self) -> int:
+        """The rollout top-k (sampling.yaml), what model.score_support topk_topp rebuilds in the trainer."""
+        return int(self._sampling("top_k"))
+
+    @property
+    def top_p(self) -> float:
+        """The rollout top-p (sampling.yaml), what model.score_support topk_topp rebuilds in the trainer."""
+        return float(self._sampling("top_p"))
+
+    @property
+    def logprobs_mode(self) -> str:
+        """vLLM --logprobs-mode the RL rollout server runs with: what old_logp in the batch means."""
+        return "processed_logprobs" if self.model.score_support == "topk_topp" else "raw_logprobs"
+
+    def sampling_params(self, agent_dir: Path | None = None) -> dict:
+        """{"temperature", "top_k", "top_p"} as written in an agent's configs/sampling.yaml (None = not set, the
+        server's default): the base agent's by default, or a step's own copy (agent_dir) to check against it."""
+        d = yaml.safe_load(open((agent_dir or ROOT / self.base_agent) / "configs" / "sampling.yaml")) or {}
+        return {key: d.get(key) for key in SAMPLING_KEYS}
 
     def to_dict(self) -> dict:
         import json
@@ -224,6 +260,14 @@ def validate(cfg: RLConfig) -> None:
         raise ValueError(f"algo: kl_coef >= 0, kl_type in {sorted(losses.KL_TYPES)}, kl_ref in ['base', 'init']")
     if cfg.optim.lr <= 0 or cfg.steps < 1:
         raise ValueError("optim.lr > 0 and steps >= 1")
+    if cfg.model.score_support == "topk_topp":      # read the server's settings now: a bad value fails at load
+        raw_k, raw_p, temp = cfg._sampling("top_k"), cfg._sampling("top_p"), cfg.temperature
+        if isinstance(raw_k, bool) or not isinstance(raw_k, int) or raw_k < 1:
+            raise ValueError(f"score_support topk_topp: sampling.yaml top_k must be an integer >= 1, not {raw_k!r}")
+        if isinstance(raw_p, bool) or not isinstance(raw_p, (int, float)) or not 0 < raw_p <= 1:
+            raise ValueError(f"score_support topk_topp: sampling.yaml top_p must be in (0, 1], not {raw_p!r}")
+        if not temp > 0:
+            raise ValueError(f"score_support topk_topp: sampling.yaml temperature must be > 0, not {temp!r}")
     e = cfg.eval
     if e.kaggle_jsonl and not (ROOT / e.kaggle_jsonl).is_file():
         raise ValueError(f"eval.kaggle_jsonl {e.kaggle_jsonl} is not a file")

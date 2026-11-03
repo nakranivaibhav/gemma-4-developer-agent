@@ -34,6 +34,29 @@ def test_liger_per_token_logprob_and_gradient_match_hand():
     assert torch.allclose(g_lig, g_hand, atol=1e-4)
 
 
+def test_vllm_masks_and_sampler_on_cuda():
+    """vLLM's own CUDA paths (envs/harness): the sampler draws the same ids with raw and processed logprobs from the
+    same logits and seeds (also through the Triton kernel, batches >= 8); the keep mask equals vLLM's PyTorch path up
+    to the documented tie rule; against the Triton kernel it differs only on rows with exact ties at the k-th logit,
+    and there it is a superset. Placed before the module-scoped policy loads: the subprocess needs GPU memory."""
+    import subprocess
+    py = ROOT / "envs/harness/bin/python"
+    if not py.exists():
+        pytest.skip("envs/harness missing")
+    out = subprocess.run([str(py), "-I", str(ROOT / "training/rl/tests/vllm_keep_check.py"), "--cuda"], cwd=ROOT,
+                         capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0, out.stderr[-2000:]
+    res = {r["impl"]: r for r in (json.loads(x) for x in out.stdout.splitlines() if x.startswith("{"))}
+    print("\n" + "\n".join(json.dumps(r) for r in res.values()))
+    assert res["sampler_cuda"]["same_ids"] == res["sampler_cuda"]["rows"]
+    assert res["sampler_cuda"]["processed_is_log_softmax_of_kept"]
+    sf = res["sampler_forward_cuda"]                      # whole Sampler.forward, seeded and unseeded, batch 4-48
+    assert sf["same_ids"] == sf["rows"] and sf["processed_is_log_softmax_of_kept"]
+    assert res["pytorch_cuda"]["mismatch"] == 0
+    t = res["triton_cuda"]
+    assert t["mismatch"] == t.get("mismatch_ours_superset", 0) and set(t.get("mismatch_by_case", {})) <= {"bf16_ties"}
+
+
 @pytest.fixture(scope="module")
 def policy():
     from types import SimpleNamespace
@@ -41,7 +64,7 @@ def policy():
     from training.rl import train_step
     from training.rl.logprob import Scorer
     cfg = SimpleNamespace(model=SimpleNamespace(model_dir="data/external/models/gemma-4-e2b-it-qat-w4a16-ct",
-                                                offload_ple=False))
+                                                offload_ple=False, attention="sdpa"))
     model = train_step.load_policy(cfg, ADAPTER)
     yield model, Scorer(model, 30.0)
     del model
@@ -108,7 +131,7 @@ def test_scorer_matches_fp32_reference_and_model_alignment(policy):
     assert shifted > 10 * d07.mean()                    # an off-by-one comparison is far off
 
 
-def test_drift_of_the_newline_splice(policy):
+def test_drift_of_the_newline_splice(policy, tmp_path):
     """Trainer (T=1) vs vLLM raw logprobs on the spliced segment with the most calls: first call (no spliced token
     in its history) vs later calls (1+ spliced newlines). Records the numbers; fails only on a gross gap."""
     _, score = policy
@@ -126,7 +149,7 @@ def test_drift_of_the_newline_splice(policy):
                      "p99_abs": f.abs().quantile(0.99).item()},
            "later": {"n": len(later), "mean": lt.mean().item(), "mean_abs": lt.abs().mean().item(),
                      "p99_abs": lt.abs().quantile(0.99).item()}}
-    (ROOT / "runs/tito_smoke1/drift.json").write_text(json.dumps(rep, indent=1))
+    (tmp_path / "drift.json").write_text(json.dumps(rep, indent=1))     # never into a run dir
     print("\ndrift:", json.dumps(rep))
     assert rep["first"]["mean_abs"] < 0.1 and rep["later"]["mean_abs"] < 0.1
 
@@ -207,3 +230,181 @@ def test_kl_reference_adapter_on_the_real_policy(policy):
                     p.copy_(nudged[n])
     assert {n for n, p in model.named_parameters() if p.requires_grad} == before
 
+
+# ------------------------------------------------------------------ score_support topk_topp (2026-11-03)
+BATCH_V5 = ROOT / "runs/rl/e2b_v5/step_0000/batch.json.gz"     # real RL segments (local, not in the repo)
+
+
+def real_segment(n=3000):
+    """The last n tokens of the shortest real RL segment of e2b_v5 step 0 (the tail holds the sampled targets)."""
+    from training.rl.train_step import read_batch
+    if not BATCH_V5.exists():
+        pytest.skip(f"{BATCH_V5} not present")
+    s = min(read_batch(BATCH_V5).segments, key=lambda x: len(x["ids"]))
+    ids, mask = s["ids"][-n:], s["mask"][-n:]
+    assert sum(mask[1:]) > 100
+    return ids, mask
+
+
+def dense_support(h, W, y, cap, T, k, p, chunk):
+    """Reference for the support mode: per chunk the full logits from the same bf16 matmul x = h W^T, S by the keep
+    rule on vLLM's chain (vllm_logits) over a fully sorted row (sort, not topk), S + y, then a dense log_softmax of the
+    fp32 logits (cap/T) tanh(x/cap) over S; also the full-vocabulary log-softmax of those same logits."""
+    from training.rl.logprob import support_keep, vllm_logits
+    out, outside, full = [], [], []
+    for s in range(0, h.shape[0], chunk):
+        x = h[s:s + chunk] @ W.T
+        vals, idx = vllm_logits(x, T, cap).sort(-1, descending=True)
+        keep = torch.zeros_like(vals, dtype=torch.bool).scatter_(1, idx, support_keep(vals, k, p))
+        z = (cap / T) * torch.tanh(x.float() / cap)
+        yc = y[s:s + chunk].clamp_min(0)
+        outside.append(~keep.gather(1, yc[:, None])[:, 0])
+        keep.scatter_(1, yc[:, None], True)
+        out.append(torch.log_softmax(z.masked_fill(~keep, float("-inf")), -1).gather(1, yc[:, None])[:, 0])
+        full.append(torch.log_softmax(z, -1).gather(1, yc[:, None])[:, 0])
+    v = (y >= 0).float()
+    return torch.cat(out) * v, torch.cat(outside) & (y >= 0), torch.cat(full) * v
+
+
+def hidden(model, ids):
+    from training import gemma_lora
+    with gemma_lora.final_hidden(model) as grab:
+        model(input_ids=torch.tensor([ids], device="cuda"), logits_to_keep=1)
+    W = gemma_lora.lm_head_weight(model)
+    return grab["h"][0, :-1].to(W.dtype), W
+
+
+def test_support_mode_equals_dense_on_a_real_segment_and_is_at_least_full(policy):
+    """On a real segment with the real model: support mode = a dense full-logits computation of log pi_S(y), and
+    support log-prob >= the full-vocabulary log-prob of the same logits (renormalising over fewer tokens can only
+    raise it; the gap is -log Z_S). Liger's full mode rounds (h/T) W^T in bf16, support mode h W^T (vLLM's): their
+    difference is printed, not bounded here."""
+    from training import gemma_lora
+    from training.rl.logprob import Scorer
+    model, full = policy
+    ids, mask = real_segment()
+    sup = Scorer(model, 30.0, "topk_topp", 64, 0.95)
+    with torch.no_grad(), gemma_lora.sdpa_ctx():
+        lp_s, _ = sup(ids, mask, 0.7)
+        st = sup.last
+        lp_liger, _ = full(ids, mask, 0.7)
+        h, W = hidden(model, ids)
+        assert not W.requires_grad                                  # the support path needs a frozen LM head
+        y = torch.tensor(ids[1:], device="cuda").masked_fill(torch.tensor(mask[1:], device="cuda") == 0, -100)
+        ref, ref_out, lp_f = dense_support(h, W, y, 30.0, 0.7, 64, 0.95, sup.chunk)
+    m = y >= 0
+    d = (lp_s - ref)[m].abs()
+    gap = (lp_s - lp_f)[m]
+    lig = (lp_s - lp_liger)[m]
+    inside = ~st["outside"][m].bool()
+    print(f"\nsupport vs dense: mean|d| {d.mean():.2e} max {d.max():.2e}; support - full (same x): mean "
+          f"{gap.mean():.4f} min {gap.min():.2e}; support - liger: mean {lig.mean():.4f} min {lig.min():.2e}; "
+          f"outside {st['outside'][m].mean():.4f}; log Z mean {st['log_z'][m].mean():.4f}; |S| mean "
+          f"{st['size'][m].mean():.2f}, |S|=1 {(st['size'][m] == 1).float().mean():.3f}; H_S {st['ent_s'][m].mean():.3f} "
+          f"H_full {st['ent_full'][m].mean():.3f}")
+    assert d.max() < 1e-4
+    assert torch.equal(st["outside"][m].bool(), ref_out[m])
+    assert (lp_s[~m] == 0).all()
+    assert gap.min() > -1e-5                                        # cannot be negative: fewer tokens, same logits
+    assert torch.allclose(gap[inside], -st["log_z"][m][inside], atol=1e-5)
+
+
+def test_support_mode_over_the_whole_vocabulary_equals_liger(policy):
+    """top_k = vocabulary, top_p = 1: S is everything, so support mode must give liger's full-softmax log-probs. At
+    T = 1 both round the same bf16 matmul h W^T; at T = 0.7 liger rounds (h/T) W^T instead (printed only)."""
+    from training.rl.logprob import Scorer
+    model, full = policy
+    ids, mask = real_segment(600)
+    sup = Scorer(model, 30.0, "topk_topp", 262144, 1.0, chunk=128)
+    m = torch.tensor(mask[1:], device="cuda").bool()
+    res = {}
+    with torch.no_grad():
+        for T in (1.0, 0.7):
+            lp_s, _ = sup(ids, mask, T)
+            lp_f, _ = full(ids, mask, T)
+            res[T] = (lp_s - lp_f)[m].abs()
+    print(f"\nsupport(k=V, p=1) vs liger: T 1: mean|d| {res[1.0].mean():.2e} max {res[1.0].max():.2e}; "
+          f"T 0.7: mean|d| {res[0.7].mean():.2e} max {res[0.7].max():.2e}")
+    assert res[1.0].max() < 1e-4
+
+
+def test_support_mode_gradient_on_a_real_segment(policy):
+    """The analytic backward on the real model: d/dh (h a leaf) against fp32 autograd of the same log pi_S (value
+    from the same bf16 matmul, gradient through an fp32 matmul), and the LoRA gradients of a whole backward through
+    the model against the same reference driven through the model."""
+    from training import gemma_lora
+    from training.rl.logprob import Scorer, support_logp, support_keep, vllm_logits
+    model, _ = policy
+    ids, mask = real_segment(700)
+    T, cap, k, p = 0.7, 30.0, 64, 0.95
+    y = torch.tensor(ids[1:], device="cuda").masked_fill(torch.tensor(mask[1:], device="cuda") == 0, -100)
+    w = torch.randn(len(ids) - 1, generator=torch.Generator().manual_seed(3)).cuda()
+
+    def ref_lp(h, W):
+        x16 = h.detach().to(W.dtype) @ W.T
+        lin = h.float() @ W.float().T
+        x = lin + (x16.float() - lin).detach()
+        with torch.no_grad():
+            vals, idx = vllm_logits(x16, T, cap).sort(-1, descending=True)
+            S = torch.zeros_like(vals, dtype=torch.bool).scatter_(1, idx, support_keep(vals, k, p))
+            S[torch.arange(len(y), device="cuda"), y.clamp_min(0)] = True
+        z = (cap / T) * torch.tanh(x / cap)
+        return torch.log_softmax(z.masked_fill(~S, float("-inf")), -1).gather(1, y.clamp_min(0)[:, None])[:, 0] * (y >= 0)
+
+    with torch.no_grad(), gemma_lora.sdpa_ctx():
+        h0, W = hidden(model, ids)
+    h1 = h0.detach().clone().requires_grad_()
+    lp, st = support_logp(h1, W, y, T, cap, k, p)
+    g, = torch.autograd.grad((w * lp).sum(), h1)
+    h2 = h0.detach().float().requires_grad_()
+    g_ref, = torch.autograd.grad((w * ref_lp(h2, W)).sum(), h2)
+    dh = (g.float() - g_ref)
+    rel = dh.norm() / g_ref.norm()
+    size1 = (st["size"] == 1) & (y >= 0)
+    print(f"\nd/dh vs fp32 reference: max|d| {dh.abs().max():.2e} (max|g| {g_ref.abs().max():.2e}), rel {rel:.2e}; "
+          f"|S|=1 rows {int(size1.sum())} with zero gradient: {bool((g[size1] == 0).all())}")
+    assert dh.abs().max() < 1e-3 and rel < 1e-2 and (g[size1] == 0).all()
+
+    params = [q for q in model.parameters() if q.requires_grad]
+
+    def lora_grads(fn):
+        model.zero_grad(set_to_none=True)
+        with gemma_lora.sdpa_ctx():
+            (w * fn()).sum().backward()
+        out = torch.cat([q.grad.detach().float().flatten() for q in params if q.grad is not None])
+        model.zero_grad(set_to_none=True)
+        return out
+
+    sup = Scorer(model, cap, "topk_topp", k, p)
+    ga = lora_grads(lambda: sup(ids, mask, T)[0])
+    gr = lora_grads(lambda: ref_lp(*hidden(model, ids)))
+    cos = (ga @ gr / (ga.norm() * gr.norm())).item()
+    print(f"LoRA gradients, support mode vs the fp32 reference: cosine {cos:.6f}, |g| {ga.norm():.3e} vs {gr.norm():.3e}")
+    assert cos > 0.999
+
+
+def test_support_mode_32k_segment_update_fits(policy):
+    from training import gemma_lora
+    from training.rl.batch import Batch
+    from training.rl.logprob import Scorer
+    from training.rl.train_step import train_batch
+    model, _ = policy
+    base, _ = real_segment(3000)
+    ids = (base * (32_700 // len(base) + 1))[:32_700]
+    mask = [0] * 24_000 + [1] * 8_700
+    sup = Scorer(model, 30.0, "topk_topp", 64, 0.95)
+    b = Batch("x", 1, 8700, [{"rollout_id": "a", "adv": 1.0, "ids": ids, "mask": mask, "old_logp": [None] * 32_700}],
+              logprobs_mode="processed_logprobs")
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=0.0)                 # lr 0: the module-scoped policy stays unchanged
+    algo = SimpleNamespace(policy_loss="vanilla", loss_agg_mode="seq-mean-token-sum-norm", loss_scale_factor=4096.0,
+                           clip_ratio_low=0.2, clip_ratio_high=0.2, clip_ratio_c=3.0, ppo_epochs=1)
+    torch.cuda.reset_peak_memory_stats()
+    with gemma_lora.sdpa_ctx():
+        out = train_batch(sup, params, opt, b, algo, 0.7, 1.0, log_mismatch=False, support="topk_topp")
+    peak = torch.cuda.max_memory_allocated() / 1e9
+    print(f"\n32.7k-token segment, support mode: peak {peak:.1f} GB, grad norm {out['epochs'][0]['grad_norm']:.3f}, "
+          f"{out['epochs'][0]['seconds']} s, support {out['support']}")
+    assert out["epochs"][0]["grad_norm"] > 0 and peak < 31.0 and out["support"]["n"] == 8700
+    assert 0 <= out["support"]["support_size1_frac"] <= 1
+    opt.zero_grad(set_to_none=True)

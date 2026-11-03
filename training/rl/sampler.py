@@ -602,9 +602,14 @@ def run(cfg, agent_dir: Path, prefix: str, sd: Path, ledger: Path, label: str, p
     out0 = ROOT / "runs" / prefix
     out0.mkdir(parents=True, exist_ok=True)
     total = r.concurrency
-    senv = rollout.hist_env(cfg, agent_dir, ledger, label)
+    senv = rollout.hist_env(cfg, agent_dir, ledger, label, train_rollout=True)   # the server whose log-probs train
     t0 = time.time()
+    slog = ROOT / "runs/logs" / f"serve_{prefix}.log"     # appended to: only this start's lines tell what was served
+    offset = slog.stat().st_size if slog.exists() else 0
     server = start_server(cfg, agent_dir, prefix, total, senv, log)
+    rec = rollout.write_server_record(sd, slog, offset)   # sd/rollout_server.json: the batch's logprobs_mode stamp
+    if rec["logprobs_mode"] is None:
+        log(f"SAMPLER no CMD line from this server start in {slog}; the batch stamp falls back to the config")
     proxy = start_proxy(out0, senv)
     starved = {"outside_image": 0.0, "outside_ram": 0.0}
     idle_since = None

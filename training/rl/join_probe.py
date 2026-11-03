@@ -79,7 +79,9 @@ def score(segs_by_variant, cfg, adapter: Path, tok):
 
     model = load_policy(cfg, adapter)
     model.eval()
-    sc = Scorer(model, cfg.model.logit_softcap)
+    sc = Scorer.from_config(model, cfg)        # the run's model.score_support
+    # the temperature vLLM's logprobs are at: raw (score_support full) = 1; processed (topk_topp) = the rollout's
+    temp = cfg.temperature if cfg.model.score_support == "topk_topp" else 1.0
     lp = {}       # variant -> {(rollout, call, pos): (trainer logp, vLLM logp, token id)}
     with torch.no_grad(), gemma_lora.sdpa_ctx():
         for name, segs in segs_by_variant.items():
@@ -88,7 +90,7 @@ def score(segs_by_variant, cfg, adapter: Path, tok):
                 for s in ss:
                     if not s.n_targets:
                         continue
-                    v, _ = sc(s.ids, s.mask, 1.0)
+                    v, _ = sc(s.ids, s.mask, temp)
                     v = v.cpu().tolist()
                     for x in range(1, len(s.ids)):
                         if s.mask[x]:

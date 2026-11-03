@@ -20,6 +20,9 @@ from .reward import answer_start
 from .rollouts import Rollout
 
 
+LOGPROBS_MODES = ("raw_logprobs", "processed_logprobs")
+
+
 @dataclass
 class Batch:
     policy_sha: str
@@ -28,6 +31,9 @@ class Batch:
     segments: list[dict] = field(default_factory=list)   # {"rollout_id", "adv", "adv_spans", "ids", "mask", "old_logp"}
     tries: list[dict] = field(default_factory=list)      # per try: id, task, reward, adv, kind, exclude, segments
     stats: dict = field(default_factory=dict)
+    logprobs_mode: str = "raw_logprobs"   # what old_logp is: vLLM raw_logprobs (temperature 1, full softmax) or
+                                          # processed_logprobs (rollout temperature, over the top-k/top-p support);
+                                          # batches written before 2026-11-03 have no field and are raw
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -39,7 +45,9 @@ class Batch:
 
 def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
          newline_ids: frozenset, channel_id: int, newline_runs: bool = False,
-         rules: seg_mod.JoinRules | None = None) -> Batch:
+         rules: seg_mod.JoinRules | None = None, logprobs_mode: str = "raw_logprobs") -> Batch:
+    if logprobs_mode not in LOGPROBS_MODES:
+        raise ValueError(f"logprobs_mode {logprobs_mode!r} not in {LOGPROBS_MODES}")
     valid = [r for r in rollouts if not r.exclude]
     adv = advantage.compute([r.reward for r in valid], [r.task for r in valid], algo.adv_estimator,
                             algo.norm_adv_by_std, algo.min_group_size)
@@ -47,7 +55,7 @@ def make(rollouts: list[Rollout], algo, max_train_tokens: int, policy_sha: str,
 
     counted = [r for r in valid if algo.count_zero_adv_tries or adv_of[r.rollout_id] != 0 or turned(r)]
     n_tokens = sum(len(c["completion_ids"]) for r in counted for c in r.calls)
-    b = Batch(policy_sha=policy_sha, n_tries=len(counted), n_tokens=n_tokens)
+    b = Batch(policy_sha=policy_sha, n_tries=len(counted), n_tokens=n_tokens, logprobs_mode=logprobs_mode)
     stats = Counter()
     for r in rollouts:
         info = {"rollout_id": r.rollout_id, "task": r.task, "kind": r.outcome.kind, "exclude": r.exclude,
