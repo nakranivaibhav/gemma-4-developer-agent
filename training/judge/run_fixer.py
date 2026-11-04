@@ -218,5 +218,5 @@ if __name__ == "__main__":
     ap.add_argument("--thinking-tokens", type=int, default=4096)
     ap.add_argument("--prompt", default=str(ROOT / "training/judge/fixer_prompt.md"))
     ap.add_argument("--cap-5h", type=float, default=0.90)
-    ap.add_argument("--cap-7d", type=float, default=1.0)
+    ap.add_argument("--cap-7d", type=float, default=0.92)  # user 2026-11-04: weekly cap at most 92%
     asyncio.run(main(ap.parse_args()))

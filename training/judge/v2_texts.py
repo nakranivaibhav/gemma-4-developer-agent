@@ -55,8 +55,7 @@ def decide(i, form, orig):
     a = r7(f"v2_fix_{form}_rejudge", i)
     if a == "yes":
         return "note", o["final_addendum"].strip()
-    if a is None:
-        return "pending", ""
+    # like the chain: anything but yes (no, or no verdict, e.g. the re-judge hit its turn limit) goes to the fallback
     b = r7(f"v2_fix_{form}_rejudge_full", i)
     if b == "yes":
         return "full_note", (o.get("fix") or {}).get("addendum", "").strip()

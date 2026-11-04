@@ -157,12 +157,22 @@ The steps above, in the order and with the tools a 2,800-task source used. Rerun
 8. **Triage noted tasks on the text with the note** (`runs/judge/v2_note_triage.sh` → run `triage_v2_note`; user
    2026-11-04). The first triage read the PR text without the note: on 544 noted tasks `fix_spec` vague fell 411 → 20
    and difficulty 4–5 fell 230 → 26 once the note was included.
-9. **Freeze** (`training/judge/train_v2_freeze.py [--write]`): train_v1_1 (issue rows) + `<id>_pr` rows (same task,
+9. **Re-triage the V1 `_pr` rows on PR text [+ note]** (`training/judge/v1pr_triage_rows.py` → `runs/judge/v1pr_triage.sh`,
+   run `triage_v1_pr`; user 2026-11-04): `difficulty`, `fix_spec`, `location_given` and `names_stated` depend on the
+   text; category, host flags, `domain_knowledge`, `needs_new_api` and `confidence` stay from the issue-row triage.
+10. **Freeze** (`training/judge/train_v2_freeze.py [--write]`): train_v1_1 (issue rows) + `<id>_pr` rows (same task,
    PR text [+ note]) + V2 rows; fields `base_id`, `text_form`, `note`; refuses pending decisions. A task with two rows
-   is one task: a sampler draws one of its forms.
+   is one task: a sampler draws one of its forms. Decision rules beyond step 3: a trimmed re-judge with no verdict
+   falls through to the full-note verdict (as the chain does); R6 yes on the PR text drops that PR version
+   (`drop_env`); a judge that hits its 60-turn limit again on a rerun drops it (`drop_no_verdict`). A dropped PR
+   version leaves the task's issue row in place.
 
-First half, 1,403 → gold sound 1,250 → judged, no env 1,240 → filter 1,235 → usable 1,166 (593 as written, 29 after
-the second opinion, 523 with a note, 21 with the full note; dropped: 45 no note, 19 leak, 5 note fails).
+V2, both halves: 2,804 → gold sound 2,499 → judged, no env 2,482 → filter 2,463 → usable 2,344 (1,252 as written,
+48 after the second opinion, 1,003 with a note, 41 with the full note; dropped: 70 no note, 37 leak, 12 note fails).
+**train_v2** (frozen 2026-11-04T12:07Z, `data/outside/train_v2/`, `tasks/train_v2.csv`): 14,566 rows, 8,561 tasks =
+6,217 issue rows + 6,005 `_pr` rows + 2,344 V2 rows; hints empty on every row. Opus triage, SDK cost estimate: V2
+$274 (2,482), V2 noted re-triage $135 (1,045), `_pr` re-triage $622 (6,005). Cap: weekly ≤ 92% (live file
+`J/usage_cap.json`).
 
 ## Extra steps for a test task
 - Candidates: `training/judge/test_v3_candidates.py` (held-out and never-trained repos, post-cutoff, PR text from

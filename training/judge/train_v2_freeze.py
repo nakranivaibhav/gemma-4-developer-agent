@@ -6,8 +6,9 @@ usage: uv run python -I training/judge/train_v2_freeze.py [--name train_v2] [--v
 
 Text decision per text form, first match wins (the same rules as training/judge/v2_texts.py):
   as_is (judge R7 yes) | as_is_second_opinion (the trim emptied the note; Opus re-judged the original text solvable)
-  | drop_no_note | drop_leak | note (trimmed note passed the blind re-judge) | full_note (untrimmed note passed the
-  fallback re-judge) | drop_note_fails | pending.
+  | drop_env (judge R6: environment problem) | drop_no_note | drop_leak | note (trimmed note passed the blind
+  re-judge) | full_note (untrimmed note passed the fallback re-judge; also when the trimmed re-judge has no verdict)
+  | drop_note_fails | drop_no_verdict (the judge hit its 60-turn limit, which recurs on reruns) | pending.
   V1 PR texts: verdicts runs/judge/pr_judge_gem38 (half 1) / pr_judge_gem38_h2 (half 2), notes pr_fix_gem38[_h2],
   second opinion J/pr/pr_fix_gem38[_h2].trim_emptied_decision.json, texts J/pr/texts/<id>.json.
   V2: J/v2/final_texts.jsonl (training/judge/v2_texts.py), rows from data/outside/v2pick.jsonl.
@@ -22,10 +23,11 @@ A task with two rows is ONE task: a sampler should draw one of its forms, not bo
 Columns (tasks/<name>.csv), one per row: id, base_id, source, text_form, note, repo, category, size_bin, tok_code,
 tier, repaired, had_hints, nohint, difficulty, location_given, fix_spec, domain_knowledge, needs_new_api,
 names_stated, confidence (user 2026-11-04). Triage labels: V1 issue rows runs/judge/triage_train; V2 rows
-runs/judge/triage_v2, or runs/judge/triage_v2_note when the row has a note (labelled on text + note). The
-text-dependent fields (difficulty, location_given, fix_spec, names_stated) of a V1 _pr row are left empty: they were
-labelled on the issue text; the text-independent ones (category, host flags, domain_knowledge, needs_new_api, sizes)
-are copied.
+runs/judge/triage_v2, or runs/judge/triage_v2_note when the row has a note (labelled on text + note). V1 _pr rows: the
+text-dependent fields (difficulty, location_given, fix_spec, names_stated) from runs/judge/triage_v1_pr/<id>_pr.json
+(Opus on PR text [+ note], user 2026-11-04, runs/judge/v1pr_triage.sh); the text-independent ones (category, host
+flags, domain_knowledge, needs_new_api, confidence, sizes) from the task's issue-row triage, so a task has one category.
+A _pr row with no triage_v1_pr label counts as pending.
 
 Refuses to write if any base id fails training/rl/sampler.py's train-only guard, if a version of that name exists,
 or if any decision is still pending (unless --allow-pending).
@@ -69,6 +71,12 @@ def r7(run, i):
     return ((((load(run, i) or {}).get("verdict") or {}).get("R7")) or {}).get("answer")
 
 
+def turn_limited(run, i):
+    """The run ended without a verdict because the judge hit its turn limit (60): it happens again on a rerun, so it
+    is final (2026-11-04: such a PR version is dropped; the task keeps its issue row)."""
+    return "maximum number of turns" in ((load(run, i) or {}).get("error") or "")
+
+
 def labels(run):
     out = {}
     for f in glob.glob(str(RUNS / run / "*.json")):
@@ -83,9 +91,11 @@ def decide_pr(i, verdict_run, fix_run, orig):
     """The V1 PR-text decision (same rules as v2_texts.decide)."""
     a = r7(verdict_run, i)
     if a is None:
-        return "pending", ""
+        return ("drop_no_verdict", "") if turn_limited(verdict_run, i) else ("pending", "")
     if a == "yes":
         return "as_is", ""
+    if ((((load(verdict_run, i) or {}).get("verdict") or {}).get("R6")) or {}).get("answer") == "yes":
+        return "drop_env", ""      # environment problem on this text: the fixer skips it (the issue row stays)
     if i in orig:
         return "as_is_second_opinion", ""
     o = load(fix_run, i)
@@ -98,12 +108,13 @@ def decide_pr(i, verdict_run, fix_run, orig):
     b = r7(f"{fix_run}_rejudge", i)
     if b == "yes":
         return "note", o["final_addendum"].strip()
-    if b is None:
-        return "pending", ""
+    # like the chain: anything but yes (no, or no verdict, e.g. the turn limit) goes to the full-note fallback
     c = r7(f"{fix_run}_rejudge_full", i)
     if c == "yes":
         return "full_note", (o.get("fix") or {}).get("addendum", "").strip()
-    return ("drop_note_fails", "") if c else ("pending", "")
+    if c:
+        return "drop_note_fails", ""
+    return ("drop_no_verdict", "") if turn_limited(f"{fix_run}_rejudge_full", i) else ("pending", "")
 
 
 def main():
@@ -116,7 +127,7 @@ def main():
 
     base = [json.loads(l) for l in open(BASE)]
     bcsv = {r["id"]: r for r in csv.DictReader(open(BASE_CSV))}
-    tl_v1, tl_v2, tl_v2n = labels("triage_train"), labels("triage_v2"), labels("triage_v2_note")
+    tl_v1, tl_v2, tl_v2n, tl_v1pr = labels("triage_train"), labels("triage_v2"), labels("triage_v2_note"), labels("triage_v1_pr")
     skipped = {l.split("\t")[0] for l in open(J / "packets_pr/_skipped.tsv")} if (J / "packets_pr/_skipped.tsv").exists() else set()
     orig = {}
     for fr in ("pr_fix_gem38", "pr_fix_gem38_h2"):
@@ -164,7 +175,14 @@ def main():
         rows.append({**r, "instance_id": f"{i}_pr", "problem_statement": ps, "hints_text": "", "repaired": bool(note),
                      "base_id": i, "text_form": "pr", "note": nk})
         b = dict(bcsv[i]); b["base_id"] = i; b["repaired"] = "1" if note else "0"; b["nohint"] = ""
-        csv_rows.append(csv_row(rows[-1], "v1", "pr", nk, tl_v1.get(i), False, b))
+        lab, pl = dict(tl_v1.get(i) or {}), tl_v1pr.get(f"{i}_pr")
+        if pl:
+            for k in TEXT_DEPENDENT:
+                lab[k] = pl.get(k, "")
+            b["difficulty"] = pl.get("difficulty", "")
+        else:
+            c_v1pr["pending_triage"] += 1
+        csv_rows.append(csv_row(rows[-1], "v1", "pr", nk, lab, bool(pl), b))
     # 3. V2
     v2ids = set(open(a.v2_ids).read().split())
     ft = {o["id"]: o for o in map(json.loads, open(J / "v2/final_texts.jsonl"))}
@@ -189,7 +207,7 @@ def main():
              "difficulty": lab.get("difficulty", "")}
         csv_rows.append(csv_row(r, "v2", o["form"], nk, lab, True, b))
 
-    pend = c_v1pr["pending"] + c_v2["pending"]
+    pend = c_v1pr["pending"] + c_v1pr["pending_triage"] + c_v2["pending"]
     ids = [r["instance_id"] for r in rows]
     assert len(ids) == len(set(ids)), "duplicate row ids"
     check_outside_train_only(sorted({r["base_id"] for r in rows}))
