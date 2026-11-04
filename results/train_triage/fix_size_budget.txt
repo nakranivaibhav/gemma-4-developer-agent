@@ -1,0 +1,22 @@
+E2B base pass 1, 6082 usable train tasks with a verdict
+
+ref fix tokens  tasks  solved in clock  solved, no clock  cut by clock  med out tok  med calls   model patch / ref (solved, median)
+          <=50   1208     219 (18.1%)      219 (18.1%)         0.0%         3838          5                  1.00 (model 20 tok)
+        51-100   1141     131 (11.5%)      131 (11.5%)         0.1%         4291          6                  0.38 (model 30 tok)
+       101-200   1338     106 ( 7.9%)      106 ( 7.9%)         0.0%         4372          6                  0.28 (model 38 tok)
+       201-500   1499      91 ( 6.1%)       91 ( 6.1%)         0.1%         4817          6                  0.16 (model 47 tok)
+        501-1k    595      12 ( 2.0%)       12 ( 2.0%)         0.2%         5614          7                  0.06 (model 52 tok)
+         1k-2k    225       6 ( 2.7%)        6 ( 2.7%)         0.4%         6269          7                  0.01 (model 20 tok)
+         2k-4k     56       1 ( 1.8%)        1 ( 1.8%)         0.0%         6396          6                 0.24 (model 543 tok)
+        4k-11k     14       1 ( 7.1%)        1 ( 7.1%)         0.0%         5586          7                  0.01 (model 51 tok)
+          >11k      6       0 ( 0.0%)        0 ( 0.0%)         0.0%         4910          5                                    -
+
+solved in clock with a reference fix over 1k tokens (ref tokens, id, model patch tokens):
+    5382  jabesq__netatmo-api-python-67                    51
+    2283  deshima-dev__decode-14                          543
+    1887  joke2k__faker-2190                              116
+    1749  aesara-devs__aesara-513                         254
+    1647  deshima-dev__decode-16                           21
+    1244  elastic__apm-agent-python-1510                   14
+    1240  biopython__biopython-5005                        20
+    1071  google__mobly-194                                 6

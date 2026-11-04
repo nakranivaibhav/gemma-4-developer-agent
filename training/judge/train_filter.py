@@ -2,6 +2,12 @@
 the hidden test set leaves out; report what is left next to the Kaggle public mix.
 
 usage: python3 training/judge/train_filter.py [--core-max 2000] [--tail-max 11000] [--tail-per-repo 3] [--write]
+       python3 training/judge/train_filter.py --pool v2 [--write]
+--pool v2 (2026-11-04, the V2 intake): pool = J/v2/ready.ids (gold sound, judged, no env problem; the 50% half),
+labels runs/judge/triage_v2, code size J/v2/select.tsv (tok_code; no tok_all), diffs J/v2/triage_packets, strictness
+from runs/outside/gold_v2pick/*/gold.jsonl. Same rules; duplicate_change also against the kept V1 pool
+(results/train_triage/keep.ids), and the tail cap counts the V1 pool's kept tail per repo. Writes
+results/train_triage/v2_labels.tsv and v2_keep.ids.
 
 Inputs: runs/judge/triage_train/<id>.json (Opus triage, prompt training/judge/triage_prompt.md v2) and the reference
 fix's code size (results/train_triage/code_size.tsv from analysis/code_size.py: tokens added in source-code files
@@ -68,7 +74,7 @@ CODE_EXT = (".py", ".pyi", ".pyx", ".pxd", ".c", ".cc", ".cpp", ".h", ".hpp", ".
 
 def touches_code(i):
     """Does the reference fix add or remove anything in a source-code file (any path, docs examples included)?"""
-    diff = Path("/home/vaibhav/data/gemma4/judge/triage_packets_train") / i / "REFERENCE_FIX.diff"
+    diff = PK / i / "REFERENCE_FIX.diff"
     for line in diff.read_text(errors="replace").splitlines():
         if line.startswith("diff --git ") and line.split(" b/", 1)[-1].lower().endswith(CODE_EXT):
             return True
@@ -77,7 +83,7 @@ def touches_code(i):
 
 def strictness():
     by = collections.defaultdict(list)
-    for f in glob.glob(str(ROOT / "runs/outside/*/gold/gold.jsonl")):
+    for f in glob.glob(str(ROOT / "runs/outside/*/gold/gold.jsonl")) + glob.glob(str(ROOT / "runs/outside/gold_v2pick/*/gold.jsonl")):
         for l in open(f):
             r = json.loads(l)
             if r.get("kind") == "gold" and r.get("resolved") and r.get("exit") != -1:
@@ -91,18 +97,39 @@ def main():
     ap.add_argument("--tail-max", type=int, default=11000)
     ap.add_argument("--tail-per-repo", type=int, default=3)
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--pool", default="v1", choices=["v1", "v2"])
     a = ap.parse_args()
-    man = {r["id"]: r for r in csv.DictReader(open(ROOT / "tasks/outside_manifest.csv"))
-           if r["split"] == "train" and r["approved"] == "1" and r["gold"] == "valid"}
+    global PK
+    prior_keys, prior_tail = set(), collections.Counter()
+    if a.pool == "v1":
+        man = {r["id"]: r for r in csv.DictReader(open(ROOT / "tasks/outside_manifest.csv"))
+               if r["split"] == "train" and r["approved"] == "1" and r["gold"] == "valid"}
+        code = {r["id"]: r for r in csv.DictReader(open(ROOT / "results/train_triage/code_size.tsv"), delimiter="\t")
+                if r["set"] == "train"}
+        trun, prefix = "triage_train", ""
+    else:
+        V = Path("/home/vaibhav/data/gemma4/judge/v2")
+        sel = {r["id"]: r for r in csv.DictReader(open(V / "select.tsv"), delimiter="\t")}
+        man = {i: {"repo": sel[i]["repo"]} for i in open(V / "ready.ids").read().split()}
+        code = {i: {"tok_code": sel[i]["tok_code"], "tok_all": "-1"} for i in man}
+        trun, prefix = "triage_v2", "v2_"
+        PK = V / "triage_packets"
+        v1 = {r["id"]: r for r in csv.DictReader(open(ROOT / "results/train_triage/labels.tsv"), delimiter="\t")}
+        v1pk = Path("/home/vaibhav/data/gemma4/judge/triage_packets_train")
+        for i in open(ROOT / "results/train_triage/keep.ids").read().split():
+            d = v1pk / i / "REFERENCE_FIX.diff"
+            k = change_key(d.read_text(errors="replace")) if d.exists() else None
+            if k:
+                prior_keys.add(k)
+            if v1[i]["tier"] == "tail":
+                prior_tail[v1[i]["repo"]] += 1
     labels = {}
-    for f in (ROOT / "runs/judge/triage_train").glob("*.json"):
+    for f in (ROOT / "runs/judge" / trun).glob("*.json"):
         if f.name != "run.json":
             o = json.loads(f.read_text())
             if o.get("label"):
                 labels[o["id"]] = o["label"]
     strict = strictness()
-    code = {r["id"]: r for r in csv.DictReader(open(ROOT / "results/train_triage/code_size.tsv"), delimiter="\t")
-            if r["set"] == "train"}
     assert set(man) <= set(code), f"{len(set(man) - set(code))} pool tasks have no code size: rerun analysis/code_size.py"
     rows = []
     for i, m in sorted(man.items()):
@@ -133,12 +160,14 @@ def main():
     for r in rows:
         if r["keep"] == "yes":
             k = change_key((PK / r["id"] / "REFERENCE_FIX.diff").read_text(errors="replace"))
-            if k:
+            if k in prior_keys:
+                r["keep"], r["reason"] = "no", "duplicate_change"
+            elif k:
                 groups[k].append(r)
     for g in groups.values():
         for r in sorted(g, key=lambda r: int(re.sub(r"\D", "", r["id"].rsplit("-", 1)[-1]) or 0))[1:]:
             r["keep"], r["reason"] = "no", "duplicate_change"
-    per_repo = collections.Counter()
+    per_repo = collections.Counter(prior_tail)
     for r in sorted(rows, key=lambda r: r["tok_code"]):           # the tail's smallest fixes first
         if r["tier"] == "tail" and r["keep"] == "yes":
             per_repo[r["repo"]] += 1
@@ -167,12 +196,12 @@ def main():
     if a.write:
         out = ROOT / "results/train_triage"
         out.mkdir(parents=True, exist_ok=True)
-        with open(out / "labels.tsv", "w", newline="") as f:
+        with open(out / f"{prefix}labels.tsv", "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0]), delimiter="\t")
             w.writeheader()
             w.writerows(rows)
-        (out / "keep.ids").write_text("\n".join(r["id"] for r in keep) + "\n")
-        print(f"wrote {out}/labels.tsv ({n}) and keep.ids ({k})")
+        (out / f"{prefix}keep.ids").write_text("\n".join(r["id"] for r in keep) + "\n")
+        print(f"wrote {out}/{prefix}labels.tsv ({n}) and {prefix}keep.ids ({k})")
 
 
 if __name__ == "__main__":

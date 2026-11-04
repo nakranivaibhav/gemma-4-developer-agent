@@ -1,0 +1,49 @@
+kept pool 6265; pass-1 tried 6059; RL pool 641 (pass-1 565 + promoted 76), of which in the kept pool 637, dropped by the filter ['deshima-dev__decode-14', 'deshima-dev__decode-16', 'drvinceknight__nbchkr-14', 'vogt4nick__dequindre-53'], not in the usable pool 0
+
+type                     Kaggle  kept pool  E2B pass-1 solve  RL pool   (n 119 / 6265 / 637)
+  bug_fix                 74.8%      65.9%        10.1% (n=4038)    72.2%
+  feature                 13.4%      18.1%         5.2% (n=1072)    10.4%
+  enhancement              6.7%      12.7%         9.4% (n= 752)    12.7%
+  deprecation_removal      2.5%       1.1%        12.7% (n=  63)     1.3%
+  perf                     1.7%       0.6%         8.3% (n=  36)     0.5%
+  compat_deps              0.8%       1.6%        17.0% (n=  94)     2.8%
+  refactor                 0.0%       0.1%        25.0% (n=   4)     0.2%
+
+fix size (tokens)        Kaggle  kept pool  E2B pass-1 solve  RL pool   (n 119 / 6265 / 637)
+  <=50                    40.3%      19.5%        18.1% (n=1207)    38.0%
+  51-200                  26.1%      40.6%         9.5% (n=2476)    42.5%
+  201-1k                  25.2%      34.9%         4.9% (n=2085)    18.1%
+  1k-2k                    3.4%       3.8%         2.3% (n= 222)     0.9%
+  >2k                      5.0%       1.2%         1.4% (n=  69)     0.5%
+
+difficulty (triage)      Kaggle  kept pool  E2B pass-1 solve  RL pool   (n 119 / 6265 / 637)
+  1                       28.6%      36.1%        21.1% (n=2189)    80.7%
+  2                       33.6%      44.4%         3.5% (n=2687)    18.1%
+  3                       19.3%      16.3%         0.3% (n= 995)     0.6%
+  4                       13.4%       2.9%         2.3% (n= 177)     0.6%
+  5                        5.0%       0.2%         0.0% (n=  11)     0.0%
+
+issue text form          Kaggle  kept pool  E2B pass-1 solve  RL pool   (n 119 / 6265 / 637)
+  pr_description          61.3%       1.4%        11.8% (n=  85)     1.9%
+  bug_report               0.0%      97.8%         9.2% (n=5923)    97.2%
+  minimal                 38.7%       0.8%        11.8% (n=  51)     0.9%
+
+fix scope                Kaggle  kept pool  E2B pass-1 solve  RL pool   (n 119 / 6265 / 637)
+  large                    4.2%       0.4%         4.2% (n=  24)     0.2%
+  multi_place             21.8%      25.5%         1.5% (n=1517)     5.5%
+  one_line                31.9%      23.2%        20.4% (n=1433)    49.5%
+  small_local             42.0%      50.9%         8.0% (n=3085)    44.9%
+
+names stated             Kaggle  kept pool  E2B pass-1 solve  RL pool   (n 119 / 6265 / 637)
+  no                      11.8%       2.0%         1.6% (n= 122)     0.5%
+  yes                     88.2%      98.0%         9.4% (n=5937)    99.5%
+
+screen: 477 kept tasks with >= 4 tries; solved k of 4: {0: 401, 1: 42, 2: 20, 3: 12, 4: 2}
+  any-solve rate by difficulty: 1: 53/163, 2: 22/220, 3: 1/79, 4: 0/14, 5: 0/1
+  any-solve rate by fix size: <=50: 23/69, 51-200: 37/215, 201-1k: 13/171, 1k-2k: 1/17, >2k: 2/5
+  any-solve rate by type: bug_fix: 54/313, feature: 10/73, enhancement: 10/76
+
+deck 5912, not yet screened 5432, of which in the kept pool 4987; by difficulty {'1': 1552, '2': 2358, '3': 910, '4': 157, '5': 10}
+
+repos in kept pool 1815; top 10 hold 14.1%: [('tobymao/sqlglot', 323), ('PennyLaneAI/pennylane', 74), ('conan-io/conan', 72), ('dask/dask', 67), ('streamlink/streamlink', 67), ('tox-dev/tox', 64), ('pytorch/ignite', 63), ('iterative/dvc', 62), ('sqlfluff/sqlfluff', 52), ('reata/sqllineage', 42)]
+repos in RL pool 467; top 5: [('streamlink/streamlink', 10), ('pre-commit/pre-commit', 8), ('pytorch/ignite', 7), ('googleapis/python-storage', 6), ('iterative/dvc', 6)]

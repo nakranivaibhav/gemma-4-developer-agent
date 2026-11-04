@@ -1,0 +1,8 @@
+kept 6273; test ids 162; test_v3 outside repos 16; held-out repos 10
+kept ids that are test ids: []
+kept tasks in a test_v3 repo: Counter({'jlowin/fastmcp': 3})
+kept tasks in a held-out repo: Counter()
+kept tasks whose repo name matches the Kaggle-like pattern (the RL sampler skips these): 35 in 9 repos: [('encode/httpx', 24), ('colin-b/httpx_auth', 2), ('mushroommaula/fastapi_login', 2), ('pythongssapi/requests-gssapi', 2), ('colin-b/requests_auth', 1), ('ewels/rich-click', 1), ('genericclient/genericclient-requests', 1), ('mozilla-services/requests-hawk', 1), ('tedder/requests-aws4auth', 1)]
+
+same code change twice in the kept pool: 9 groups, 19 tasks; of them a task + its _interface twin: 0; other groups: [['adbar__simplemma-114', 'adbar__simplemma-150'], ['ansible__ansible-runner-1331', 'ansible__ansible-runner-1334'], ['biopragmatics__bioregistry-1035', 'biopragmatics__bioregistry-1037'], ['borgbackup__borg-6528', 'borgbackup__borg-6529'], ['borgbackup__borg-6682', 'borgbackup__borg-6683', 'borgbackup__borg-6684'], ['encode__starlette-291', 'encode__starlette-292'], ['hidrokit__hidrokit-121', 'hidrokit__hidrokit-122'], ['ipython__ipython-12130', 'ipython__ipython-12144'], ['tobymao__sqlglot-1670', 'tobymao__sqlglot-772']]
+test tasks with a packet: 162 of 162; kept tasks with the same code change as a test task: []

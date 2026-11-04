@@ -15,6 +15,8 @@ Columns
   empty_fails      yes when an empty patch fails them (otherwise the task measures nothing)
   excluded_reason  why the task is out, for split=excluded
   tags             labels read from the task text only (kits/swe-agent/run/tag_tasks.py), space-separated
+  difficulty       1 (trivial) to 5 (very hard) for a small coding agent with ~30 tool calls: the Opus triage label
+                   (training/judge/run_triage.py, prompt v2), filled by training/judge/add_difficulty.py
 
 usage: python kits/swe-agent/run/manifest.py ids <selector>    task ids, one per line
        python kits/swe-agent/run/manifest.py check             do the setup files of every usable task exist?
@@ -32,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]  # the repo root
 MANIFEST = ROOT / "tasks" / "manifest.csv"
 COLUMNS = ["id", "source", "repo", "base_commit", "split", "lists", "snapshot", "graph", "embedding", "sandbox",
-           "origin", "gold_passes", "empty_fails", "excluded_reason", "tags"]
+           "origin", "gold_passes", "empty_fails", "excluded_reason", "tags", "difficulty"]
 SPLITS = ("tune", "holdout", "excluded")
 
 

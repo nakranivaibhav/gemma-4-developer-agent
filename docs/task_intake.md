@@ -44,7 +44,8 @@ the test-only extra steps follow. Paths are repo-relative unless absolute; `J` =
 - Many tasks: `kits/swe-agent/outside/gold_batches.sh <name>` pulls, checks and removes images 40 at a time.
   **Run one image-pulling chain at a time on local Docker**: two at once saturated the link (Docker Hub TLS
   handshake timeouts, 2026-11-02). Remote (revideo): `runs/outside/gold_test_v3/run.sh`, which removes only the
-  images it pulled.
+  images it pulled. Many tasks on revideo: `kits/swe-agent/outside/gold_stream.py`, one continuous queue with no
+  batch barrier (2026-11-03, see the V2 section below).
 
 ### 3. Judge the issue text
 - Packets: `training/judge/build_packets.py` (repo at `base_commit`, `TASK.md` with the text the agent sees, the
@@ -125,6 +126,43 @@ Drop rules, first match wins (2026-11-02 pool: 6,290 → 6,229):
   `screen_rl.sh` runs 4 tries; tasks solved some of the time go to `data/outside/screen_rl_promoted.ids`. The
   triage difficulty predicts the yield (any solve in 4 tries: difficulty 1 33%, 2 10%, 3 1%).
 - The RL sampler's train-only guard (`training/rl/sampler.py`, main's side) reads every `data/outside/test_v*/*.ids`.
+
+## A large intake end to end: SWE-rebench V2 (2026-11-03/04)
+The steps above, in the order and with the tools a 2,800-task source used. Rerunnable: every step skips finished work.
+1. **Pick** (`training/judge/v2_select.py`): drops (in V1, test repo, Kaggle-like repo, duplicate change, no code
+   change, fix > 11k code tokens, no or > 50 FAIL_TO_PASS tests), then Kaggle's code-size mix × 1.5 for losses, a
+   **random** sample inside each size bin (user: no ranking), at most 12 per repo → `J/v2/pick.ids`, `select.tsv`.
+   User 2026-11-03: past gold, only a size-stratified random 50% at first (`data/outside/v2half.ids`), the other
+   half (`v2half2.ids`) later.
+2. **No-Docker prep** (`runs/judge/v2_prep.sh`): PR texts by GraphQL, 50 per query
+   (`fetch_pr_texts.py --graphql --repo-map`); image check (`image_exists.py`, `WORKERS=32`); issue packets,
+   PR packets. Rows: `export_tasks.py --parquet data/outside/candidates/norm/v2py.parquet` → `data/outside/v2pick.jsonl`.
+3. **Gold on revideo as one queue** (`kits/swe-agent/outside/gold_stream.py`, launcher `runs/outside/gold_v2pick.sh`):
+   no batches. N check slots stay full, images are pulled ahead (`--ahead`, disk guard 150 GB) and each image is
+   removed when its task ends; images on revideo before the run are never removed. Live tuning: write a number to
+   `<out>/par` or `<out>/pull_par`. `--skip-done` resumes. revideo was CPU/disk-bound at 16–22 slots (~220–370
+   tasks/h); more slots did not help. End with removing our `swerebenchv2/*` images only, not `remote_cleanup.sh`:
+   other runs' `swerebench/*` images live there too. Result: 2,804 checked, 2,499 sound, 305 not (10.9%).
+4. **Judge the PR text only** (Gemini, `run_judge.py`): the PR text is Kaggle's form and, with a note where the tests
+   need one, solvable by a capable developer (user 2026-11-04: no issue-text version for V2). The 26 tasks with no PR
+   on GitHub are judged on their issue text.
+5. **Follow-up chain** (`runs/judge/v2_follow.sh`, env `HALF`, `JUDGE_DONE`, `FIXC`, `RJC`): every 15 min
+   `training/judge/v2_ready.py --ids <set>` lists the tasks that are gold-sound and judged (R6 yes dropped) → Opus
+   triage (`triage_v2`) in parallel with the notes chain (fixer → leak check → re-judge → full-note fallback); ends
+   after gold and the judge are done, then `second_opinion.py`.
+6. **Filter** (`training/judge/train_filter.py --pool v2 --write`): the step-7 rules, also deduplicated against the
+   V1 pool and with the tail cap counting V1's tail → `results/train_triage/v2_{labels.tsv,keep.ids}`.
+7. **Text per task** (`training/judge/v2_texts.py`): as_is, as_is_second_opinion, note, full_note, or a drop reason →
+   `J/v2/{text_decisions.tsv,final_texts.jsonl}`.
+8. **Triage noted tasks on the text with the note** (`runs/judge/v2_note_triage.sh` → run `triage_v2_note`; user
+   2026-11-04). The first triage read the PR text without the note: on 544 noted tasks `fix_spec` vague fell 411 → 20
+   and difficulty 4–5 fell 230 → 26 once the note was included.
+9. **Freeze** (`training/judge/train_v2_freeze.py [--write]`): train_v1_1 (issue rows) + `<id>_pr` rows (same task,
+   PR text [+ note]) + V2 rows; fields `base_id`, `text_form`, `note`; refuses pending decisions. A task with two rows
+   is one task: a sampler draws one of its forms.
+
+First half, 1,403 → gold sound 1,250 → judged, no env 1,240 → filter 1,235 → usable 1,166 (593 as written, 29 after
+the second opinion, 523 with a note, 21 with the full note; dropped: 45 no note, 19 leak, 5 note fails).
 
 ## Extra steps for a test task
 - Candidates: `training/judge/test_v3_candidates.py` (held-out and never-trained repos, post-cutoff, PR text from

@@ -1,0 +1,12 @@
+Kaggle public: 129 tasks (129 sampled), 4 repos, biggest fastapi/fastapi 67
+   fix size <=50 39%  51-200 27%  201-1k 24%  1k-2k 5%  >2k 5%
+   text words median 67, p25 21, <=15 words 20% | created >= 2025-02: 76% | years {'2023': 10, '2024': 21, '2025': 48, '2026': 50}
+V1 train_v1: 6229 tasks (3000 sampled), 1809 repos, biggest tobymao/sqlglot 322
+   fix size <=50 27%  51-200 40%  201-1k 30%  1k-2k 3%  >2k 1%
+   text words median 153, p25 86, <=15 words 1% | created >= 2025-02: 9% | years {'2023': 398, '2024': 577, '2025': 252, '2026': 82}
+Scale-SWE: 20181 tasks (3000 sampled), 1185 repos, biggest app-sre/qontract-reconcile 596
+   fix size <=50 6%  51-200 22%  201-1k 43%  1k-2k 14%  >2k 15%
+   text words median 198, p25 160, <=15 words 0% | created >= 2025-02: 0% | years {'': 3000}
+SWE-rebench V2 py: 7243 tasks (3000 sampled), 691 repos, biggest getmoto/moto 249
+   fix size <=50 16%  51-200 28%  201-1k 41%  1k-2k 10%  >2k 5%
+   text words median 137, p25 73, <=15 words 1% | created >= 2025-02: 11% | years {'2022': 335, '2023': 538, '2024': 722, '2025': 377}

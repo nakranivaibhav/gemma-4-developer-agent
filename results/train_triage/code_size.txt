@@ -1,0 +1,16 @@
+wrote /home/vaibhav/projects/personal/kaggle/gemma-4-developer-agent/results/train_triage/code_size.tsv (6509 rows); train tasks 6290
+train tasks whose all-file size is more than 2x their code size (and > 200 tokens): 290; with blob lines: 3; with no code at all: 52
+code size: median 116, p90 560, p99 1691, max 8483; over 1k 224, 2k 33, 4k 3, 8k 1, 11k 0
+bins, all files -> code only: {'<=50': 1221, '51-200': 2548, '201-1k': 2195, '1k-2k': 240, '2k-4k': 63, '4k-11k': 15, '>11k': 8} -> {'<=50': 1683, '51-200': 2499, '201-1k': 1884, '1k-2k': 191, '2k-4k': 30, '4k-11k': 3}
+the 8 dropped as > 11k (all files -> code): [('NREL__rdtools-152', 293862, 249), ('Ouranosinc__xclim-413', 263624, 1099), ('frictionlessdata__frictionless-py-945', 117331, 300), ('koxudaxi__datamodel-code-generator-767', 11509, 105), ('lark-parser__lark-916', 26481, 777), ('openshift__openshift-client-python-113', 50641, 21), ('pints-team__pints-1088', 41000, 270), ('xarray-contrib__xskillscore-199', 19342, 121)]
+
+E2B base pass-1 solve rate (one try, Kaggle clock) by code size:
+     <=50:  293/1653 = 17.7%
+   51-200:  204/2426 =  8.4%
+   201-1k:   68/1794 =  3.8%
+    1k-2k:    2/ 179 =  1.1%
+    2k-4k:    0/  27 =  0.0%
+   4k-11k:    0/   3 =  0.0%
+
+Kaggle target (119 tasks) code size: median 85, max 157345; bins all -> code: {'<=50': 48, '51-200': 31, '201-1k': 30, '1k-2k': 4, '2k-4k': 2, '4k-11k': 3, '>11k': 1} -> {'<=50': 48, '51-200': 31, '201-1k': 30, '1k-2k': 4, '2k-4k': 2, '4k-11k': 3, '>11k': 1}
+Kaggle tasks over 2k code tokens: [(157345, 'rich_3930'), (10579, 'fastapi_15745'), (5918, 'fastapi_15800'), (4490, 'fastapi_15030'), (3250, 'fastapi_14099'), (2611, 'fastapi_14609')]
