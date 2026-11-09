@@ -1,0 +1,55 @@
+# @package _global_
+# REINFORCE + token TIS + score centering, one optimizer step per batch, no KL (docs/async_rl.md 2.3-2.5).
+algorithm:
+  adv_estimator: grpo                  # with no std and the 7/8 below, exactly RLOO
+  norm_adv_by_std_in_grpo: false
+  use_kl_in_reward: false
+  filter_groups: {enable: true, metric: solved, max_num_gen_batches: 0}   # check its v1 meaning in phase 5
+  rollout_correction:
+    bypass_mode: true                  # old log-prob = vLLM's: no extra forward pass
+    loss_type: reinforce               # verl allows score centering only with reinforce
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    rollout_is_batch_normalize: false
+    score_centering: true
+data:
+  train_batch_size: 32                 # mixed groups per step
+  max_prompt_length: 28672
+  max_response_length: 28672
+actor_rollout_ref:
+  actor:
+    ppo_epochs: 1
+    ppo_mini_batch_size: 32            # in groups: verl steps every 32 x n = 256 rows; T8 makes one step over all rows
+    ppo_micro_batch_size_per_gpu: 1    # one row per forward, as today: the T2 and T4 patches assume it (no packing)
+    loss_agg_mode: seq-mean-token-sum-norm
+    loss_scale_factor: 3584            # 4096 x 7/8: GRPO-no-std x 8/7 = RLOO
+    use_kl_loss: false
+    use_dynamic_bsz: false             # true packs rows up to a token budget into one forward
+    policy_loss:
+      loss_mode: bypass_mode           # verl's loss for bypass; reads the mirror below
+      rollout_correction:              # verl's actor-side mirror (docs/algo/rollout_corr.md); validate_config checks
+        bypass_mode: ${algorithm.rollout_correction.bypass_mode}          # it equals algorithm.rollout_correction,
+        loss_type: ${algorithm.rollout_correction.loss_type}              # so it only points there
+        rollout_is: ${algorithm.rollout_correction.rollout_is}
+        rollout_is_threshold: ${algorithm.rollout_correction.rollout_is_threshold}
+        score_centering: ${algorithm.rollout_correction.score_centering}
+    optim: {lr: 2.0e-5, betas: [0.9, 0.999], weight_decay: 0.0, clip_grad: 1.0, lr_scheduler_type: constant}   # the engine
+                                       # clips with optim.clip_grad; actor.grad_clip is read only by verl's older actor
+  rollout:
+    n: 8
+    temperature: 0.7
+    top_k: 64
+    top_p: 0.95
+    logprobs_mode: processed_logprobs
+    calculate_log_probs: true
+    topk_log_probs: 65                 # top_k + 1 proves the kept set is complete
+    log_prob_micro_batch_size_per_gpu: 1   # the old-log-prob pass, one row per forward (runs only with bypass off)
+trainer:
+  v1:
+    sampler:
+      max_off_policy_threshold: 5      # staleness <= 4: verl drops when steps - start + 1 > threshold
+      max_off_policy_strategy: drop
+ext:
+  support: {source: sampler}           # sampler | trainer (rebuild S with topk_topp)
+  divisor: tries                       # T8
+  max_train_tokens: 28672

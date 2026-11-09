@@ -1,0 +1,12 @@
+# @package _global_
+# 2 GPUs, take turns: both generate, then both train while vLLM sleeps.
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 2
+  v1: {trainer_mode: sync}
+actor_rollout_ref:
+  rollout:
+    nnodes: 0                      # 0 = on the trainer's GPUs
+    tensor_model_parallel_size: 1  # one replica per GPU, as today (ports 8000 and 8002)
+    gpu_memory_utilization: 0.85   # while awake; check against the trainer's peak
+    free_cache_engine: true        # sleep during training

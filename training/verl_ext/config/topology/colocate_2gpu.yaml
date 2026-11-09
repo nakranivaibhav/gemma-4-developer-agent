@@ -1,0 +1,14 @@
+# @package _global_
+# 2 GPUs, shared: vLLM and the trainer on the same GPUs, generation of the next batch overlaps training.
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 2
+  v1:
+    trainer_mode: colocate_async
+    colocate_async: {num_warmup_batches: 1}
+actor_rollout_ref:
+  rollout:
+    nnodes: 0                      # 0 = on the trainer's GPUs
+    tensor_model_parallel_size: 1
+    gpu_memory_utilization: 0.85   # while awake; check against the trainer's peak
+    free_cache_engine: true

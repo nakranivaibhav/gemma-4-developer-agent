@@ -78,15 +78,20 @@ def sdpa_ctx():
     return sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION])
 
 
-def offload_frozen_parts(model):
-    """E4B: move frozen weights the text forward does not need on the GPU to CPU (~6.5 GB).
-    embed_tokens_per_layer (262k x 42 layers x 256, 5.6 GB bf16) is a plain lookup with no gradient:
-    it runs on CPU and only its output (seq x 10752) goes to the GPU. The audio and vision towers
-    are never called on text-only input."""
-    lm = model.model.language_model
-    ple = lm.embed_tokens_per_layer.to("cpu").requires_grad_(False)
+def ple_on_cpu(model, out_device="cuda"):
+    """embed_tokens_per_layer (E4B: 262k x 42 layers x 256, 5.6 GB bf16) on the CPU. It is a plain lookup times a
+    power-of-two scale, with no gradient: it runs on the CPU and only its output (seq x 10752) moves to `out_device`.
+    Exact on any device. Returns the module."""
+    ple = base_of(model).model.language_model.embed_tokens_per_layer.to("cpu").requires_grad_(False)
     ple.register_forward_pre_hook(lambda m, args: (args[0].to("cpu"),))
-    ple.register_forward_hook(lambda m, args, out: out.to("cuda"))
+    ple.register_forward_hook(lambda m, args, out: out.to(out_device))
+    return ple
+
+
+def offload_frozen_parts(model):
+    """E4B: move frozen weights the text forward does not need on the GPU to CPU (~6.5 GB): the per-layer embeddings
+    (ple_on_cpu) and the audio and vision towers, which are never called on text-only input."""
+    ple_on_cpu(model)
     for name in ("audio_tower", "vision_tower"):
         if getattr(model.model, name, None) is not None:
             getattr(model.model, name).to("cpu")

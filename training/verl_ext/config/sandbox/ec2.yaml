@@ -1,0 +1,15 @@
+# @package _global_
+# Task containers on our own EC2 Docker host, started with `bash kits/swe-agent/outside/ec2_host.sh up` (ap-south-1,
+# ssh alias gm-aws; docs/external_infra.md A) and terminated after the run. The sandbox forwards a local socket to the
+# host's docker.sock over ssh, as kits/swe-agent/outside/pass_pipeline.sh does: only tool calls and their output
+# cross, and the GPU box keeps its RAM for the trainer, vLLM and the harness.
+ext:
+  sandbox:
+    host: gm-aws                   # ssh alias of the Docker host
+    slots: 200                     # containers at once (c6a.16xlarge: 64 vCPU, 128 GB; measure in phase 6)
+    prefetch: 40                   # images pulled ahead of the deck
+    pull_par: 6                    # parallel image pulls
+    ram_free_gb: 8                 # launch no try below this much free RAM on the host
+    disk_free_gb: 100              # ... or below this much free disk
+    thread_cap: true
+    cleanup: run_label             # after a run: remove only containers labelled with this run's id (swegemma_run)

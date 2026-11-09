@@ -1,0 +1,40 @@
+# A run: one file from each group, plus the run's name, length, harness and reward knobs (docs/async_rl.md section 5).
+# Switch any group on the command line, e.g. topology=sync_2gpu sandbox=local. Our own keys live under ext:.
+defaults:
+  - ppo_trainer                # verl's base config, found through hydra.searchpath
+  - recipe: sc_tis
+  - model: e4b_qat_lora64
+  - topology: separate_2p2
+  - sandbox: ec2
+  - tasks: outside_v3_l12
+  - _self_
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+trainer:
+  use_v1: true
+  project_name: gemma4_rl
+  experiment_name: e4b_async_v1
+  total_training_steps: 60
+  save_freq: 1                 # steps are long: checkpoint every step
+  max_actor_ckpt_to_keep: 3    # with save_lora_only below, a checkpoint is the adapter + its optimizer state
+  val_before_train: false      # no validation runs: every Kaggle task is test, and the val set is the train pool
+  test_freq: -1
+  resume_mode: auto
+  logger: [console, file]
+  default_local_dir: runs/rl/e4b_async_v1
+actor_rollout_ref:
+  actor:
+    checkpoint: {save_lora_only: true}   # verl's default saves the unpacked base too (~17 GB per step for E4B)
+ext:
+  harness:
+    kaggle_clock_cut_s: 330
+    search_similar_code: false
+    wall_guard_minutes: 30
+  reward:                      # training/rl/reward.py knobs; 0 turns a penalty off
+    nudge_penalty: 0.5
+    nudge_mode: turn
+    think_cap_penalty: 0.2
+    think_cap_ramp_start: 3280
+    think_cap_budget: 4096
+    think_cap_try_max: 0.5
+    mask_forced_think_close: true

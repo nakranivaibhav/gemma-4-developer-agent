@@ -1,0 +1,37 @@
+# @package _global_
+# Gemma 4 E2B, int4 QAT base + LoRA r64, served like Kaggle. Same serving values as e4b_qat_lora64.yaml.
+actor_rollout_ref:
+  model:
+    path: data/external/models/gemma-4-e2b-it-qat-w4a16-ct      # int4 QAT, compressed-tensors
+    lora_rank: 64
+    lora_alpha: 128
+    target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
+    lora_adapter_path: runs/rl/e2b_v7/step_0008/adapter_out     # init adapter (run 7 step 8, sub06)
+    enable_gradient_checkpointing: true
+    override_config: {attn_implementation: flex_swa_f32full}   # the actor's attention (T2); verl's default is FA2
+  actor:
+    strategy: fsdp2
+    fsdp_config: {model_dtype: bf16, use_torch_compile: false}   # verl compiles only its entropy, which T4 refuses
+    use_torch_compile: false       # the same switch for verl's older actor
+  rollout:
+    name: vllm
+    load_format: auto              # vLLM loads the int4 base from disk; only the LoRA is pushed
+    max_model_len: 32768           # as served; verl's default would be prompt + response = 57,344
+    max_num_seqs: 200              # run 9's --max-num-seqs; verl's default is 256
+    max_num_batched_tokens: 2048   # vLLM 0.19.1's API-server default on GPUs under 70 GB (Kaggle L4, local 5090); verl's is 8192
+ext:
+  harness:
+    base_agent: agents/rl_start_e2b_zero   # the agent folder names the model, so it lives with the model
+  # Not switches, always on (patches/actor.py): the actor loads with our trainer's loader (int4 unpacked to bf16,
+  # fp32 rotary tables: T1, T14), LoRA dropout 0 (T11), FSDP2 in the trainer's dtypes with the per-layer
+  # embeddings on the CPU (T12, T13, T5), scored over the sampler's kept set without full logits (T4).
+  model:
+    joins: {newline_runs: true, newline_version: template, eos_swap: true, args_splice: false, channel_shift: true}
+    serve:                                 # the production server's frontend flags; wired and checked in phase 2
+      tool_call_parser: gemma4
+      reasoning_parser: gemma4
+      reasoning_config: {reasoning_start_str: "<|channel>", reasoning_end_str: "<channel|>"}
+      default_chat_template_kwargs: {enable_thinking: true}
+      enable_auto_tool_choice: true
+      scheduler_reserve_full_isl: false
+      max_loras: 1

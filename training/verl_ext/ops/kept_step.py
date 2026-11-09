@@ -1,0 +1,156 @@
+"""One training micro-batch on verl's FSDP actor, scored over vLLM's kept set S (patch T4, docs/async_rl.md 6).
+
+verl's micro-batch for one row (ppo_micro_batch_size_per_gpu 1 and use_dynamic_bsz false: no packing), all nested
+tensors with one row:
+- input_ids (L,) = prompt (P) + response (R); position_ids (L,) = 0..L-1; response_mask (R,), 1 = a sampled token
+  we train on;
+- rollout_topk_ids / rollout_topk_log_probs (L, K): the sampler's top-K head, row j predicting token j + 1
+  (verl's pad_rollout_topk: response token r at row P - 1 + r, dummy heads elsewhere); -inf = outside S;
+- rollout_support_complete (L,): the head holds all of S (K = top_k + 1 and the last entry is -inf);
+- back (L,), optional (T6): token i is predicted from position i - 1 - back[i].
+Trained positions are j = P - 1 + r with response_mask[r] = 1; their target ids[j + 1] must be in S exactly once.
+verl reads model outputs over the full row, position j scoring token j + 1 (losses.py no_padding_2_padding), so
+log_probs and the sc_* terms are (L,), zero off the trained positions.
+
+What reaches verl's loss is what its own path gives it on complete rows, with or without score centering scored over
+S as our trainer does: log_probs = log pi_S(y). verl's path returns the full-vocabulary log p(y) plus
+sc_log_support_mass = log p(S) and subtracts it inside score_centering_ppo_loss (score_centering.py:396-399); the
+difference shows only to a caller that sets return_model_output. Not emitted, all metrics: sc_train_head_mass (it
+needs the full-vocabulary normaliser), sc_support_aligned, sc_sampler_tail_mass, sc_support_unknown (every trained
+position is checked complete).
+
+A row with nothing to train: verl's loss raises on it (rollout_corr_helper.py:838), and verl's v1 trainer adds such
+rows when a batch does not divide into mini-batches (padding_utils.py), so at one row per micro-batch verl's own step
+stops there. Ours gives it loss 0 and no metrics (verl tags padding rows to keep them out of metrics). The zero is
+tied to the forward, so the backward still runs through every FSDP unit in step with the other ranks. Skipping verl's
+loss on one rank is safe only while that loss runs no collective: rollout_is_batch_normalize (the one that does) is
+refused.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import partial
+
+import torch
+
+from training.verl_ext.ops.kept_scorer import kept_head_logp
+
+SENTINEL = -9999.0      # vLLM's server writes a -inf log-prob as -9999 (serving.py:1672,1726); the proxy converts it (H3)
+FULL_LOGITS_ONLY = ("calculate_entropy", "calculate_sum_pi_squared", "distillation_use_topk", "distillation_only",
+                    "use_fused_kernels")
+
+
+@dataclass
+class Row:
+    ids: torch.Tensor           # (L,) token ids
+    t: torch.Tensor             # (n,) trained positions j: the target is ids[j + 1]
+    src: torch.Tensor           # (n,) the hidden state each target is scored from: j - back[j + 1]
+    head_ids: torch.Tensor      # (n, K) the sampler's top-K ids at j
+    head_lp: torch.Tensor       # (n, K) the sampler's log-probs, -inf outside S
+    in_s: torch.Tensor          # (n, K) the entry is in S
+    hit: torch.Tensor           # (n, K) the entry is the sampled token, once per row
+
+
+def read_row(mb) -> Row:
+    """The trained positions of verl's one-row micro-batch, with their kept sets. Raises on what the scorer cannot
+    honour: several rows, padded tensors, positions other than 0..L-1, a negative `back`, an incomplete kept set or
+    vLLM's -9999 at a trained position, a sampled token not in S exactly once."""
+    if mb.batch_size[0] != 1 or not mb["input_ids"].is_nested:
+        raise ValueError("verl_ext T4: one unpadded row per micro-batch (ppo_micro_batch_size_per_gpu 1, "
+                         "use_dynamic_bsz false)")
+    ids = mb["input_ids"].values()
+    L, dev = ids.numel(), ids.device
+    if not torch.equal(mb["position_ids"].values(), torch.arange(L, device=dev)):
+        raise ValueError("verl_ext T4: position_ids must be 0..L-1 (the model runs without them)")
+    rmask = mb["response_mask"].values()
+    P = L - rmask.numel()
+    back = mb["back"].values() if "back" in mb.keys() else torch.zeros(L, dtype=torch.long, device=dev)
+    topk_ids, topk_lp = mb["rollout_topk_ids"].values(), mb["rollout_topk_log_probs"].values()
+    complete = mb["rollout_support_complete"].values()
+    if P < 1 or back.shape != (L,) or complete.shape != (L,) or topk_ids.shape[0] != L or topk_lp.shape != topk_ids.shape:
+        raise ValueError(f"verl_ext T4: row of {L} tokens, {rmask.numel()} response, back {tuple(back.shape)}, "
+                         f"heads {tuple(topk_ids.shape)}, complete {tuple(complete.shape)}")
+    t = P - 1 + rmask.nonzero().squeeze(1)
+    src = t - back[t + 1]
+    if (back < 0).any() or (src < 0).any():
+        raise ValueError("verl_ext T4: back must be >= 0 and reach no earlier than position 0")
+    if not complete[t].all():
+        raise ValueError("verl_ext T4: a trained token's kept set is incomplete (the proxy asks for top_k + 1 "
+                         "log-probs, H3)")
+    head_lp = topk_lp[t].float()
+    if (head_lp.isfinite() & (head_lp <= SENTINEL)).any():
+        raise ValueError("verl_ext T4: a log-prob <= -9999 is vLLM's -inf; the proxy must convert it (H3)")
+    in_s, head_ids = head_lp.isfinite(), topk_ids[t]
+    hit = in_s & (head_ids == ids[t + 1][:, None])
+    if (hit.sum(1) != 1).any():
+        raise ValueError("verl_ext T4: each trained token must be in its kept set exactly once")
+    return Row(ids=ids, t=t, src=src, head_ids=head_ids, head_lp=head_lp, in_s=in_s, hit=hit)
+
+
+def temperature_of(mb) -> float:
+    t = mb["temperature"]
+    if isinstance(t, torch.Tensor):
+        if t.numel() == 0 or (t != t.reshape(-1)[0]).any():
+            raise ValueError("verl_ext T4: one temperature per micro-batch")
+        return float(t.reshape(-1)[0])
+    return float(t)
+
+
+def rollout_correction_of(loss_function) -> dict:
+    """The actor's rollout_correction settings: verl binds the actor config into every loss it builds
+    (engine_workers.py:679-685)."""
+    config = loss_function.keywords.get("config") if isinstance(loss_function, partial) else None
+    if config is None:
+        raise ValueError("verl_ext T4: needs the actor config bound into verl's loss function")
+    return config.policy_loss.get("rollout_correction", None) or {}
+
+
+def weight_fn_of(rc: dict):
+    """The importance-weight rule verl's own logits processor uses (score_centering.py:342)."""
+    from verl.trainer.ppo.score_centering import score_centering_weight_fn
+
+    return score_centering_weight_fn(rc.get("rollout_is", None), rc.get("rollout_is_threshold", 2.0))
+
+
+def forward_step(engine, mb, loss_function, forward_only: bool):
+    """FSDPEngineWithLMHead.forward_step for training passes: -> (loss, {"model_output", "loss", "metrics"})."""
+    from training import gemma_lora
+    from verl.trainer.ppo.score_centering import score_centering_support_correction
+    from verl.utils import tensordict_utils as tu
+    from verl.utils.device import get_device_id
+    from verl.workers.engine.utils import detach_tree
+
+    if forward_only or loss_function is None:
+        raise NotImplementedError("verl_ext T4: training passes only. The old-log-prob pass (bypass off, recipe "
+                                  "ppo_decoupled) asks for the entropy, which needs the full vocabulary")
+    for flag in FULL_LOGITS_ONLY:
+        if tu.get_non_tensor_data(data=mb, key=flag, default=False):
+            raise NotImplementedError(f"verl_ext T4: {flag} needs the full logits, which the kept-set scorer never "
+                                      "builds")
+    rc = rollout_correction_of(loss_function)
+    if rc.get("rollout_is_batch_normalize", False):
+        raise NotImplementedError("verl_ext T4: rollout_is_batch_normalize runs a collective inside verl's loss, "
+                                  "which a row with nothing to train does not call")
+    mb = mb.to(get_device_id())
+    row = read_row(mb)
+    model, L = engine.module, row.ids.numel()
+    masks = gemma_lora.attention_masks(model, L)            # None under SDPA; per-layer masks under flex_swa
+    with gemma_lora.final_hidden(model) as grab:
+        model(input_ids=row.ids[None], logits_to_keep=1, use_cache=False,
+              **({"attention_mask": masks} if masks else {}))
+    h = grab["h"][0]
+    W = gemma_lora.lm_head_weight(model)                    # the tied embedding, never sharded here (T16)
+    cap = engine.model_config.hf_config.get_text_config().final_logit_softcapping
+    head = kept_head_logp(h[row.src], W, row.head_ids, row.in_s, cap, temperature_of(mb))     # (n, K) log pi_S
+    out = {"log_probs": head[row.hit]}                      # the sampled token's log pi_S, one per trained position
+    if tu.get_non_tensor_data(data=mb, key="score_centering", default=False):
+        corr, _, q_mass = score_centering_support_correction(head, row.head_lp, weight_fn_of(rc))
+        out["sc_correction"], out["sc_sampler_head_mass"] = corr, q_mass
+    offsets = mb["input_ids"].offsets()
+    model_output = {k: torch.nested.nested_tensor_from_jagged(v.new_zeros(L).index_put((row.t,), v), offsets)
+                    for k, v in out.items()}
+    if row.t.numel():
+        loss, metrics = loss_function(model_output=model_output, data=mb, dp_group=engine.get_data_parallel_group())
+    else:   # nothing to train (module docstring)
+        loss, metrics = h.float().sum() * 0.0, {}
+    return loss, {"model_output": detach_tree(model_output), "loss": loss.detach().item(), "metrics": metrics}

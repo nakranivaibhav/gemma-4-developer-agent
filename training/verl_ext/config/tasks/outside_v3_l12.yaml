@@ -1,0 +1,15 @@
+# @package _global_
+data:
+  train_files: training/rl/pools/outside_train_v3_v1_l12.txt   # read by our deck dataset (D1)
+  val_files: ${data.train_files}   # verl builds a val set at start even with validation off (v1 trainer_base.py:719)
+  custom_cls: {path: training/verl_ext/deck.py, name: TaskDeck}   # built in phase 3
+  shuffle: false                   # the deck owns the order
+ext:
+  tasks:
+    outside_jsonl: data/outside/train_v3/train_v3.jsonl
+    kaggle_frac: 0.0
+    retire_window: 3
+    retire_lanes: [kaggle]
+    order: shuffle
+    sort_seed: 0
+    max_groups_per_step: 80

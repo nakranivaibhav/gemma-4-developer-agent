@@ -1,0 +1,14 @@
+# @package _global_
+# Task containers on the Docker of the machine verl runs on: a GPU VM with Docker inside, or this machine for small
+# tests (its Docker disk had ~15 GB free on 2026-11-09: a few images only). Docker uses no GPU; the RAM gate keeps
+# room for the trainer (offloaded PLE, checkpoints), vLLM and the harness.
+ext:
+  sandbox:
+    host: null                     # null = this machine's docker.sock
+    slots: 200                     # containers at once
+    prefetch: 40                   # images pulled ahead of the deck
+    pull_par: 6                    # parallel image pulls
+    ram_free_gb: 40                # launch no try below this much free RAM: 8 for Docker + 32 for the trainer (measure in phase 6)
+    disk_free_gb: 50               # ... or below this much free disk
+    thread_cap: true
+    cleanup: run_label             # after a run: remove only containers labelled with this run's id (swegemma_run)

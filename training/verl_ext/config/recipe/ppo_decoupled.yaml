@@ -1,0 +1,20 @@
+# @package _global_
+# Proposed, untested: several optimizer steps per batch. An extra old-log-prob forward pass (bypass off), PPO clip on
+# p_now / p_old, token TIS on p_old / q, score centering off (verl does not combine it with the PPO loss).
+# About +7-8 min per E4B step for the extra pass (docs/async_rl.md 2.5). Everything else as sc_tis.
+# Does not run with patch T4 yet: the old-log-prob pass asks for the entropy, which needs the full logits the
+# kept-set scorer never builds (ops/kept_step.py refuses it). A phase 4 decision.
+defaults:
+  - sc_tis
+  - _self_
+algorithm:
+  rollout_correction:
+    bypass_mode: false
+    loss_type: ppo_clip
+    score_centering: false
+actor_rollout_ref:
+  actor:
+    ppo_mini_batch_size: 16            # 2 optimizer steps per batch of 32 groups
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.28
+    policy_loss: {loss_mode: vanilla}  # PPO clip on p_now / p_old
