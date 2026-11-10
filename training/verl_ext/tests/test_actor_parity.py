@@ -5,11 +5,13 @@ did.
 
 ~12 min on an RTX 5090, ~20 GB of RAM while loading. VERL_PARITY_SEGMENTS=N scores only the first N segments.
 The actor is built the way verl's worker builds it, FSDPEngineWithLMHead(...).initialize() under a one-rank group,
-with our patches, on E4B and run 9's step-13 adapter (the slice's adapter_in). It scores the 61 trained segments of
+with our patches, on E4B and run 9's final adapter (the slice's adapter_out_full_step; until 2026-11-09 its
+adapter_in, run 9's step-13 adapter, deleted from disk since). It scores the 61 trained segments of
 runs/rl/ref/e4b_v9_s0014_g4 (732,249 tokens, the longest 21,114) one at a time:
 - Pass 1: run 9's own scorer (training/rl/logprob.py Scorer, built from run 9's config as its trainer builds it, with
-  `back`) on the actor's module must reproduce replays/verl_a/logprobs.pt bitwise. That file is the same scorer on the
-  same weights in the same env (train_step.py, no FSDP), so a gap is a finding to explain, not a tolerance. Then a
+  `back`) on the actor's module must reproduce replays/verl_a_out/logprobs.pt bitwise. That file is the same scorer on
+  the same weights in the same env (train_step.py, no FSDP; ref/replay.py --adapter adapter_out_full_step --labels
+  verl_a), so a gap is a finding to explain, not a tolerance. Then a
   backward, as run 9's trainer runs one. It is needed: on Gemma 4 a forward with gradients and no backward never frees
   its graph (1.35 GB per 6,800 tokens here). Every decoder layer gets the same shared_kv_states dict, the K/V-storing
   layers put their K and V in it, and non-reentrant checkpointing keeps each layer's non-tensor arguments on an autograd
@@ -28,16 +30,16 @@ from __future__ import annotations
 import json
 import os
 import time
-from functools import partial
 from pathlib import Path
 
 import pytest
 import torch
 
-from training.verl_ext.tests.actor_rows import K, T, TOP_K, TOP_P, batch
+from training.verl_ext.tests.actor_rows import K, T, TOP_K, TOP_P, batch, fsdp_actor
 from training.verl_ext.tests.conftest import ROOT
 
 REF = ROOT / "runs/rl/ref/e4b_v9_s0014_g4"
+ADAPTER = "adapter_out_full_step"       # the pinned adapter still on disk (the slice's adapter_in was deleted)
 CHUNK = 512                 # run 9's scorer works in chunks of 512 positions (logprob.Scorer default)
 pytestmark = pytest.mark.gpu
 
@@ -49,34 +51,27 @@ def run9():
     from training.rl import train_step
     from training.verl_ext.ref.freeze import check
 
-    assert not check(REF), "the reference changed since it was frozen"
+    assert not check(REF, ("inputs", ADAPTER)), "the reference changed since it was frozen"
     cfg = C.load(REF / "config.yaml")
     assert (cfg.temperature, cfg.top_k, cfg.top_p) == (T, TOP_K, TOP_P)
     segments = train_step.read_batch(REF / "step/batch.json.gz").segments
-    ref = torch.load(REF / "replays/verl_a/logprobs.pt")
+    ref = torch.load(REF / "replays/verl_a_out/logprobs.pt")
     idx = [i for i, s in enumerate(segments) if train_step.trained(s)]
     assert ref["segments"] == idx
     return cfg, [segments[i] for i in idx], ref["logprobs"]
 
 
+def start_adapter() -> Path:
+    """The slice's ADAPTER folder (the manifest names its safetensors file)."""
+    return Path(next(iter(json.loads((REF / "manifest.json").read_text())[ADAPTER]))).parent
+
+
 @pytest.fixture(scope="module")
 def actor(one_gpu_group):
-    """verl's FSDP actor as its worker builds it, with run 9's step-13 adapter, and the loss its worker binds
-    (engine_workers.py:683)."""
-    import training.verl_ext  # noqa: F401  (our patches, as VERL_USE_EXTERNAL_MODULES applies them in a worker)
-    from training.verl_ext.tests.test_compose import compose
-    from verl.trainer.ppo.score_centering import score_centering_ppo_loss
-    from verl.utils.config import omega_conf_to_dataclass
-    from verl.workers.engine.fsdp.transformer_impl import FSDPEngineWithLMHead
-
-    os.chdir(ROOT)
-    adapter = Path(next(iter(json.loads((REF / "manifest.json").read_text())["adapter_in"]))).parent
-    cfg = compose([f"actor_rollout_ref.model.lora_adapter_path={adapter}"])
-    mc = omega_conf_to_dataclass(cfg.actor_rollout_ref.model)
-    ac = omega_conf_to_dataclass(cfg.actor_rollout_ref.actor)
-    eng = FSDPEngineWithLMHead(mc, ac.engine, ac.optim, ac.checkpoint)
-    eng.initialize()
-    return eng, partial(score_centering_ppo_loss, config=ac)
+    """verl's FSDP actor as its worker builds it (actor_rows.fsdp_actor), with the slice's ADAPTER, and the loss its
+    worker binds for the recipe (score centering: engine_workers.py:683)."""
+    eng, loss_fn, _, _ = fsdp_actor([f"actor_rollout_ref.model.lora_adapter_path={start_adapter()}"])
+    return eng, loss_fn
 
 
 def run9_heads(h, W, seg, cfg):
@@ -135,7 +130,7 @@ def verl_row(seg, t, head_ids, head_lp) -> dict:
     return dict(prompts=ids[:P], responses=ids[P:], input_ids=ids, attention_mask=torch.ones(L, dtype=torch.long),
                 position_ids=torch.arange(L), response_mask=mask[P:], loss_mask=mask[P:].clone(), old_log_probs=old,
                 advantages=adv[P - 1:], rollout_topk_ids=topk_ids, rollout_topk_log_probs=topk_lp,
-                rollout_support_complete=complete, **({"back": torch.tensor(seg["back"])} if "back" in seg else {}))
+                rollout_support_complete=complete, back=torch.tensor(seg.get("back") or [0] * L))
 
 
 def float64_logp(hs, W, head_ids, in_s, cap: float, temperature: float):
@@ -246,12 +241,12 @@ def test_memory_at_max_train_tokens(actor, run9):
     own copies of our trainer's peak on the same rows (replays/trainer_memory.json). It steps the optimizer, so it
     stays the last test in this file.
 
-    It needs 31,000 MB free, a GPU without a desktop on it. Our trainer's process holds ~30,100 MiB at this row
-    (30.56 GB reserved by PyTorch, ~994 MiB outside it: the CUDA context and loaded kernels). verl's adds FSDP2's
-    copies and a one-rank NCCL communicator, which our one-GPU trainer never creates: 544 MiB of GPU memory outside
-    PyTorch, the driver's for NCCL 2.27's kernels (NCCL's own buffers are 1.2 MiB; measured 2026-11-09). On the local
-    RTX 5090 the desktop holds ~1.8 GB, 30,247 MB is free, and the step ran out of memory with 27.80 GiB allocated
-    and 1.49 GiB outside PyTorch."""
+    It needs 31,000 MB free, a GPU without a desktop on it. Our trainer's process holds ~30,140 MiB at this row
+    (30.56 GB reserved by PyTorch, 994 MiB outside it: the CUDA context and loaded kernels). verl's adds FSDP2's
+    copies and a one-rank NCCL communicator, which our one-GPU trainer never creates: 544 MiB outside PyTorch, 194
+    small allocations of one 2 MiB granule each and a fixed 156 MiB (docs/async_rl.md risk 16). On the local RTX 5090
+    the desktop holds ~1.8 GB, 30,242 MiB is free, and the step ran out of memory with 27.80 GiB allocated and
+    1.50 GiB outside PyTorch."""
     from training import gemma_lora
     from training.verl_ext.ref.trainer_memory import max_row, warmup_row
 
@@ -294,6 +289,7 @@ def test_memory_at_max_train_tokens(actor, run9):
     assert got["tokens"] == ours["tokens"] == cfg.model.max_train_tokens == 28672
     assert got["targets"] == ours["targets"] and ours["gpu"] == torch.cuda.get_device_name(0)
     # FSDP2's own copies on one rank, which our unwrapped trainer does not hold: one decoder layer gathered for its
-    # backward (0.234 GB) and the root unit (0.057 GB, T15); 0.28 GB measured on 2026-11-09. Before T16 the
-    # embedding, gathered from the forward to the end of the backward, added 1.34 GB more.
+    # backward (0.234 GB) and the root unit (0.057 GB, T15). Measured 2026-11-09 at 12,288 to 26,624 tokens: 0.27 to
+    # 0.29 GB, the same with AdamW's states present (runs/logs/mem_*_adamw.log). Before T16 the embedding, gathered
+    # from the forward to the end of the backward, added 1.34 GB more.
     assert got["peak_allocated_gb"] - ours["peak_allocated_gb"] < 0.35

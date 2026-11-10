@@ -1,0 +1,298 @@
+"""Patches on verl's PPO trainer: the batches it builds carry our fields in the shapes T4 reads (docs/async_rl.md 6).
+Each patch wraps a trainer function and marks it (registry.mark)."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+from pathlib import Path
+from types import ModuleType
+
+from training.verl_ext.patches.registry import mark, patch, when_imported
+
+log = logging.getLogger(__name__)
+
+
+@patch("T19")
+def padding_rows_carry_back() -> None:
+    """verl fills a batch with padding rows built from a real row (padding_utils.construct_minimal_padding_template):
+    it rebuilds the fields it knows for a 128-token row and copies the rest. T6's `back` would keep the real row's
+    length, and T4 raises on that row (block B review, 2026-11-09). The wrapper rebuilds `back` as zeros, one per
+    token: every token of a padding row is predicted from the position before it, as without T6; T20's
+    `turn_floor` as nan, one per response token (T7 gives padding rows advantage 0 anyway); and H4's
+    `token_versions` as -1, one per response token (nothing trained). Test: test_actor_wiring.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.construct_minimal_padding_template
+
+        def construct_minimal_padding_template(source_td, source_tag, eos_token_id):
+            import torch
+
+            sample, tag = orig(source_td, source_tag, eos_token_id)
+            if "back" in sample:
+                sample["back"] = torch.zeros(sample["input_ids"].size(0), dtype=sample["back"].dtype)
+            if "turn_floor" in sample:                                  # T20: no floor
+                sample["turn_floor"] = torch.full((sample["responses"].size(0),), float("nan"))
+            if "token_versions" in sample:                              # H4: nothing trained
+                sample["token_versions"] = torch.full((sample["responses"].size(0),), -1, dtype=torch.long)
+            return sample, tag
+
+        mod.construct_minimal_padding_template = mark(construct_minimal_padding_template, orig, "T19")
+
+    when_imported("verl.trainer.ppo.padding_utils", apply)
+
+
+EMPTY_GROUP = -1.0           # T21: the filter value of a finished group with no rows (no solved value can be -1)
+
+
+@patch("T21")
+def empty_groups_filtered() -> None:
+    """A finished group with no rows (every try left out, e.g. all 8 harnesses crashed: agent_loop returns [] for
+    each) has nothing to train. verl's group filter reads `solved` from a group's rows and raises on a finished group
+    with none ("Finished groups are missing DAPO metric", replay_buffer._dapo_filtered_keys): blockf_async3d stopped
+    on it at step 1, 2026-11-10. The wrapper classifies such a group as filtered with the value EMPTY_GROUP before
+    verl looks, so it is evicted and refilled as an all-pass or all-fail group is (verl's matrix: 1 prompt in async,
+    2 in sync), counted in filter_groups/evicted_samples and logged as a warning (verl's per-value counter goes to
+    wandb only). Only with the filter on, as the recipe has it (T10). Test: test_filter_groups.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.ReplayBuffer._dapo_filtered_keys
+
+        def _dapo_filtered_keys(self, partition_id):
+            if partition_id != "val" and self.filter_groups_metric is not None:
+                cache = self._dapo_classification_cache[partition_id]
+                with_rows = {key.split("_")[0] for key in self.partitions[partition_id]}
+                for uid in self.finished_keys[partition_id] - cache.keys() - with_rows:
+                    log.warning("verl_ext: group %s finished with no rows: dropped and refilled (T21)", uid)
+                    cache[uid] = EMPTY_GROUP
+            return orig(self, partition_id)
+
+        mod.ReplayBuffer._dapo_filtered_keys = mark(_dapo_filtered_keys, orig, "T21")
+
+    when_imported("verl.trainer.ppo.v1.replay_buffer", apply)
+
+
+BAD_GROUPS_IN_A_ROW = 64     # T22: failed or rowless groups with no group with rows between them. Above what one
+                             # tunnel drop can leave rowless: every try in a slot, 200 slots / 8 = 25 groups on EC2
+
+
+@patch("T22")
+def stop_on_bad_groups() -> None:
+    """Stop the run when BAD_GROUPS_IN_A_ROW groups end failed (a try raised: a dead engine behind the replica, the
+    Docker host unreachable) or with no rows (T21: every try left out, e.g. no image could be pulled), with no group
+    that finished with rows between them. verl's async buffer refills a failed group for ever (replay_buffer.py
+    _terminal_eviction_reasons, wait_for_sampleable), so a dead dependency turns into a storm of tries failing at once:
+    blockf_async3c ran 1,168 of them in 13 minutes, each with a container, before the machine hard-reset
+    (2026-11-10). main.watch_actors catches a dead actor, not a dead engine process or Docker host (block F review).
+    The raise comes back through run_ppo's ray.get; main's finally clears the run. Counted where verl evicts groups
+    (_evict_terminal_groups); with the group filter on (T10), which classifies every finished group. Sync mode
+    counts rowless groups only (verl fills failed_uids there only with sync_refill_failed_groups, which no topology
+    sets, and sync does not refill them). Groups with rows and bad groups seen in the same poll leave the bad ones
+    counted. Test: test_filter_groups.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.ReplayBuffer._evict_terminal_groups
+
+        def _evict_terminal_groups(self, global_steps, partition_id, eviction_reasons):
+            if partition_id != "val" and self.filter_groups_metric is not None:
+                seen, run = self.__dict__.setdefault("_verl_ext_groups", (set(), [0]))
+                seen &= self.finished_keys[partition_id] | self.failure_keys[partition_id]   # evicted uids go
+                cache = self._dapo_classification_cache[partition_id]
+                with_rows = {u for u, v in cache.items() if v != EMPTY_GROUP} - seen
+                bad = (eviction_reasons[2] | {u for u in eviction_reasons[1] if cache.get(u) == EMPTY_GROUP}) - seen
+                seen |= with_rows | bad
+                run[0] = len(bad) if with_rows else run[0] + len(bad)
+                if run[0] >= BAD_GROUPS_IN_A_ROW:
+                    raise RuntimeError(f"verl_ext: {run[0]} groups in a row failed or had no rows (T22): the "
+                                       f"replica's engine, the Docker host or the images are down; see the tries' "
+                                       f"rows.json")
+            return orig(self, global_steps, partition_id, eviction_reasons)
+
+        mod.ReplayBuffer._evict_terminal_groups = mark(_evict_terminal_groups, orig, "T22")
+
+    when_imported("verl.trainer.ppo.v1.replay_buffer", apply)
+
+
+TRY_RLOO = "try_rloo"        # algorithm.adv_estimator: run 9's advantage per try (T7)
+MIN_GROUP_SIZE = 2           # run 9's algo.min_group_size
+
+
+def check_try_rloo(config) -> None:
+    """The settings under which T7 and T8 give run 9's step; anything else raises (main.py at launch, T7 every step).
+    verl would accept each of these and train something else: a KL term (in the reward or the loss), the old-log-prob
+    pass and PPO's clip outside bypass mode, PPO-clip on vLLM's log-probs when loss_mode is not bypass_mode, more than
+    one pass over the batch or update per push, another loss aggregation (its divisor is not the tries), a rejection-sampling veto on
+    tokens."""
+    algo, actor = config.algorithm, config.actor_rollout_ref.actor
+    rc = algo.get("rollout_correction", None) or {}
+    mode = config.trainer.v1.trainer_mode
+    wrong = {
+        "algorithm.use_kl_in_reward": (algo.use_kl_in_reward, False),
+        "actor.use_kl_loss": (actor.use_kl_loss, False),
+        "algorithm.rollout_correction.bypass_mode": (rc.get("bypass_mode", False), True),
+        "algorithm.rollout_correction.loss_type": (rc.get("loss_type"), "reinforce"),
+        "algorithm.rollout_correction.rollout_rs": (rc.get("rollout_rs"), None),
+        "actor.policy_loss.loss_mode": (actor.policy_loss.loss_mode, "bypass_mode"),
+        "actor.ppo_epochs": (actor.ppo_epochs, 1),
+        # one T7/T8 update per push: M1's staleness and trained.jsonl count pushes (verl's _step_once runs
+        # parameter_sync_step updates per step)
+        f"trainer.v1.{mode}.parameter_sync_step": (config.trainer.v1.get(mode, {}).get("parameter_sync_step", 1), 1),
+        "actor.loss_agg_mode": (actor.loss_agg_mode, "seq-mean-token-sum-norm"),
+    }
+    wrong = {k: got for k, (got, want) in wrong.items() if got != want}
+    if wrong:
+        raise ValueError(f"verl_ext T7/T8: try_rloo gives run 9's step only with run 9's loss; these differ: {wrong}")
+
+
+def tries_in(batch) -> int:
+    """The tries a batch holds: the loss's divisor (T8), run 9's n_tries with count_zero_adv_tries."""
+    from training.verl_ext.ops.advantage import try_of
+
+    return len({try_of(k)[1] for k, tag in zip(batch.keys, batch.tags) if not tag.get("is_padding", False)})
+
+
+@patch("T7")
+def advantage_per_try() -> None:
+    """adv_estimator `try_rloo`: run 9's advantage, once per try, in place of verl's _compute_advantage
+    (ops/advantage.py: RLOO with min_group_size, the outcome-mixed rule when the thinking cap is on, T20's turn floor
+    from each row's `turn_floor`). verl's GRPO is exact only for groups of 8 and gives a lone try its reward (block D
+    review). Refuses any setting under which T7 and T8 would not give run 9's step (check_try_rloo). Counts the tokens
+    with a nonzero advantage (verl_ext/signal_tokens), which T8 reads. Appends the step's groups (verl's uids) to
+    <default_local_dir>/trained.jsonl, so a run's files show what each step took for training (test_resume.py; a
+    step with no signal or killed before its update has a line too). The file is on the trainer's node: the
+    driver's on one box. The name is registered with verl's estimators so
+    its config checks accept it; verl never calls it. Test: test_advantage.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        from verl.trainer.ppo import core_algos
+
+        if TRY_RLOO not in core_algos.ADV_ESTIMATOR_REGISTRY:
+            def never(*args, **kwargs):
+                raise RuntimeError("verl_ext T7: try_rloo is computed per try in PPOTrainer._compute_advantage")
+
+            core_algos.register_adv_est(TRY_RLOO)(never)
+        cls = mod.PPOTrainer
+        orig = cls._compute_advantage
+
+        def _compute_advantage(self, batch, metrics):
+            if self.config.algorithm.adv_estimator != TRY_RLOO:
+                return orig(self, batch, metrics)
+            return try_rloo(self, mod, batch, metrics)
+
+        cls._compute_advantage = mark(_compute_advantage, orig, "T7")
+
+    when_imported("verl.trainer.ppo.v1.trainer_base", apply)
+
+
+def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
+    """T7's _compute_advantage: advantages and returns (= advantages, as verl's GRPO path) written back per row."""
+    import torch
+    from tensordict import TensorDict
+
+    from training.verl_ext.ops.advantage import try_advantages, try_of
+
+    reward = trainer.config.ext.reward
+    check_try_rloo(trainer.config)
+    real = [i for i, tag in enumerate(batch.tags) if not tag.get("is_padding", False)]
+    data = mod.tq.kv_batch_get(keys=batch.keys, partition_id=batch.partition_id,
+                               select_fields=["response_mask", "rm_scores", "turn_floor"])
+    nested_mask = data["response_mask"]
+    td = data.to_padded_tensor()
+    extra = mod.tq.kv_batch_get(keys=[batch.keys[i] for i in real], partition_id=batch.partition_id,
+                                select_fields=["extra_fields"])["extra_fields"]
+    info = [getattr(e, "data", e)["reward_extra_info"] for e in extra]
+    rewards = [float(x["reward"]) for x in info]            # the float64 reward; rm_scores holds it as float32
+    if not torch.equal(torch.tensor(rewards, dtype=torch.float32), td["rm_scores"][real].sum(-1)):
+        raise ValueError("verl_ext T7: rm_scores and reward_extra_info disagree on a reward")
+    adv = torch.zeros(td["response_mask"].shape, dtype=torch.float32)
+    adv[real], counts = try_advantages(
+        [batch.keys[i] for i in real], rewards, [bool(x["solved"]) for x in info], td["turn_floor"][real],
+        td["response_mask"][real], min_group_size=MIN_GROUP_SIZE,
+        outcome_mixed_only=reward.think_cap_penalty > 0 or reward.mask_forced_think_close)
+    out = mod.response_to_nested(adv, nested_mask)
+    metrics.update({f"verl_ext/{k}": v for k, v in counts.items()})
+    groups = sorted({try_of(batch.keys[i])[0] for i in real})
+    with open(Path(trainer.config.trainer.default_local_dir) / "trained.jsonl", "a") as f:
+        f.write(json.dumps({"step": int(trainer.global_steps), "groups": groups, "tries": counts["tries"]}) + "\n")
+    return mod.tq.kv_batch_put(keys=batch.keys, partition_id=batch.partition_id,
+                               fields=TensorDict({"advantages": out, "returns": out.clone()}, batch_size=len(batch)))
+
+
+@patch("T8")
+def one_step_per_batch() -> None:
+    """With try_rloo: one optimizer step over every row of the step, the loss divided by the tries in it, as run 9's
+    train_step (losses.make_config: global_batch_size = n_tries). verl pads the batch to a multiple of
+    ppo_mini_batch_size x n (256 rows: 486 rows became 512 and 2 optimizer steps) and divides by those 256 rows
+    (core_algos.agg_loss). Here the batch pads only to a multiple of the data-parallel size, and _update_actor sends
+    verl's worker the same call with mini_batch_size = all rows and global_batch_size = tries.
+    A step where no token has a nonzero advantage (T7's signal_tokens 0: no mixed group, no nudged call) makes no
+    update, as run 9's loop.py:292 carries the policy and the optimizer over: verl would still step, and Adam's moments
+    would move every weight (a toy at lr 2e-5: 67% of the last step's size, block E review). The LR schedule does not
+    step either (constant in our recipe).
+    A non-finite gradient norm stops the run, as run 9's train_step.py:171: verl's engine has already skipped the
+    optimizer step (transformer_impl.py:827, weights unchanged) and would go on with a warning. Test:
+    test_advantage.py.
+    M1: the batch carries the step (`verl_ext_step`), from which T4 counts each trained token's staleness, and the
+    per-bucket sums it reports become verl_ext/staleness/s<b>/* here (ops/staleness.py). A step that trains tokens
+    and gets no sums raises: the rows' token_versions (H4) did not reach T4, which then reports nothing (block F
+    review). Our agent loop gives every row token_versions. Test: test_staleness.py (the numbers), test_advantage.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        cls = mod.PPOTrainer
+        orig_multiple, orig_update = cls._get_required_batch_multiple, cls._update_actor
+
+        def _get_required_batch_multiple(self, dp_size):
+            if self.config.algorithm.adv_estimator != TRY_RLOO:
+                return orig_multiple(self, dp_size)
+            if self.use_critic:
+                raise ValueError("verl_ext T8: try_rloo trains no critic")
+            return dp_size
+
+        def _update_actor(self, batch, metrics):
+            from training.verl_ext.ops import staleness
+
+            if self.config.algorithm.adv_estimator != TRY_RLOO:
+                return orig_update(self, batch, metrics)
+            ar = self.config.actor_rollout_ref
+            if mod.is_distillation_enabled(self.config.get("distillation")):
+                raise ValueError("verl_ext T8: no distillation with try_rloo")
+            signal = metrics.get("verl_ext/signal_tokens")
+            if signal is None:
+                raise RuntimeError("verl_ext T8: no verl_ext/signal_tokens from T7 in this step's metrics")
+            metrics["verl_ext/skipped_no_signal"] = int(signal == 0)
+            if signal == 0:
+                log.warning("verl_ext T8: step %s has no token with a nonzero advantage: no update",
+                            getattr(self, "global_steps", "?"))
+                return batch
+            batch.extra_info.update({
+                "calculate_entropy": bool(ar.actor.calculate_entropy or ar.actor.entropy_coeff != 0.0),
+                "distillation_use_topk": False,
+                "distillation_only": False,
+                "score_centering": bool(ar.actor.policy_loss.get("rollout_correction", {}).get("score_centering",
+                                                                                               False)),
+                "global_batch_size": tries_in(batch),
+                "mini_batch_size": len(batch.keys),
+                "epochs": ar.actor.ppo_epochs,
+                "seed": ar.actor.data_loader_seed,
+                "dataloader_kwargs": {"shuffle": False},
+                "temperature": ar.rollout.temperature,
+                "verl_ext_step": int(self.global_steps),
+            })
+            output = self.actor_rollout_wg.update_actor(batch)
+            output = mod.rename_dict(output["metrics"], "actor/")
+            norms = [float(x) for x in output.get("actor/grad_norm") or []]
+            if not norms or not all(math.isfinite(x) for x in norms):
+                raise FloatingPointError(f"verl_ext T8: grad norm {norms or 'missing'}; verl skipped the step")
+            m1 = staleness.finish(output)
+            if not m1:
+                raise RuntimeError("verl_ext T8/M1: the step trained tokens and the actor sent no per-staleness sums: "
+                                   "the rows' token_versions (H4) did not reach T4")
+            metrics.update(m1)
+            output["perf/mfu/actor"] = output.pop("actor/mfu")
+            metrics.update(mod.reduce_metrics(output))
+            return batch
+
+        cls._get_required_batch_multiple = mark(_get_required_batch_multiple, orig_multiple, "T8")
+        cls._update_actor = mark(_update_actor, orig_update, "T8")
+
+    when_imported("verl.trainer.ppo.v1.trainer_base", apply)

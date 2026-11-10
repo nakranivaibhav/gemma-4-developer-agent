@@ -11,5 +11,9 @@ ext:
     pull_par: 6                    # parallel image pulls
     ram_free_gb: 8                 # launch no try below this much free RAM on the host
     disk_free_gb: 100              # ... or below this much free disk
+    try_ram_gb: 1.0                # one try's container on the host, off its RAM reading until the next (measure in phase 6)
+    local_ram_free_gb: 32          # ... nor below this much free RAM on the GPU box, where the harness runs (read with the
+                                   # trainer and vLLM loaded: headroom for harnesses and the trainer's checkpoint saves)
+    wait_max_s: 1800               # a try that waits this long for room raises (the run stops instead of hanging)
+    harness_ram_gb: 0.5            # one try's harness on the GPU box: 342 MB after imports with its one-row task file (measure a run in phase 6)
     thread_cap: true
-    cleanup: run_label             # after a run: remove only containers labelled with this run's id (swegemma_run)

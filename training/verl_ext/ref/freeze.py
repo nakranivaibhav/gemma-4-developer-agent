@@ -128,12 +128,14 @@ def freeze(run: Path, step: int, groups: int, seed: int, out: Path) -> dict:
     return manifest
 
 
-def check(out: Path) -> list[str]:
-    """Every hash in the manifest still matches. Returns the paths that changed."""
+def check(out: Path, groups=("inputs", "adapter_in", "adapter_out_full_step")) -> list[str]:
+    """Every hash in the manifest still matches: the slice's own files and the pinned groups a caller uses. Returns the
+    paths that changed or are gone. Run 9's step-13 adapter (e4b_v9_s0014_g4's adapter_in) was deleted from disk in a
+    cleanup on 2026-11-09; callers name the groups they read."""
     m = json.loads((out / "manifest.json").read_text())
     bad = [p for p, h in m["files"].items() if sha256(out / p) != h]
-    for group in ("inputs", "adapter_in", "adapter_out_full_step"):
-        bad += [p for p, h in m[group].items() if sha256(ROOT / p) != h]
+    for group in groups:
+        bad += [p for p, h in m[group].items() if not (ROOT / p).exists() or sha256(ROOT / p) != h]
     return bad
 
 

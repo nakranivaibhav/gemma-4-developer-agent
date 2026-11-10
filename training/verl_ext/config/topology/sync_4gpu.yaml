@@ -8,5 +8,7 @@ actor_rollout_ref:
   rollout:
     nnodes: 0                      # 0 = on the trainer's GPUs
     tensor_model_parallel_size: 1  # one replica per GPU, as today (4 replicas)
-    gpu_memory_utilization: 0.85   # while awake; check against the trainer's peak
+    # next to the actor on a 32 GB RTX 5090: at 0.55 vLLM ran out of memory at start; 0.50 leaves 4.27 GiB of KV
+    # cache, 46,576 tokens (phase 2, 2026-11-09). Measure again on a bigger GPU.
+    gpu_memory_utilization: 0.50
     free_cache_engine: true        # sleep during training

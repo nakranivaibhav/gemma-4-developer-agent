@@ -54,7 +54,9 @@ def measure(ref: Path) -> dict:
     cfg = C.load(ref / "config.yaml")
     batch = train_step.read_batch(ref / "step/batch.json.gz")
     segments = [s for s in batch.segments if train_step.trained(s)]
-    adapter = ROOT / Path(next(iter(json.loads((ref / "manifest.json").read_text())["adapter_in"]))).parent
+    # the step's output adapter: same shapes as adapter_in (run 9's step-13 adapter, deleted on 2026-11-09), so the
+    # same memory; the trainer_memory.json written before that day used adapter_in
+    adapter = ROOT / Path(next(iter(json.loads((ref / "manifest.json").read_text())["adapter_out_full_step"]))).parent
     model = train_step.load_policy(cfg, adapter)
     params = [p for p in model.parameters() if p.requires_grad]
     o = cfg.optim

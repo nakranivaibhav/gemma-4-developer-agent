@@ -11,6 +11,37 @@ log = logging.getLogger(__name__)
 ENGINE = "verl.workers.engine.fsdp.transformer_impl"
 
 
+def refuse_unmatched(engine) -> None:
+    """T1: settings verl accepts that would make the actor compute or sync unlike our trainer (block B review,
+    2026-11-09). Each is refused before anything loads."""
+    ec, mc, oc = engine.engine_config, engine.model_config, engine.optimizer_config
+    qat = getattr(ec, "qat", None)
+    checks = (
+        ("fsdp_config.qat.enable: fake-quant layers over the unpacked int4 weights", bool(qat and qat.enable)),
+        ("fsdp_config.full_determinism: other kernels and NCCL settings", bool(ec.full_determinism)),
+        ("ulysses_sequence_parallel_size above 1: T4 scores whole rows", ec.ulysses_sequence_parallel_size != 1),
+        ("fsdp_config.use_no_sync_for_gradient_accumulation false: a gradient sync after every row, ours syncs once "
+         "per step (training/rl/dist.py)", not ec.use_no_sync_for_gradient_accumulation),
+        ("model.use_liger", bool(mc.use_liger)),
+        ("model.override_config keys other than attn_implementation: T1 reads the model config from disk, T4 would "
+         "read the override", bool(set(mc.override_config or {}) - {"attn_implementation"})),
+        ("optim other than AdamW from torch.optim with no override_optimizer_config", oc is not None and (
+            oc.optimizer != "AdamW" or oc.optimizer_impl != "torch.optim" or bool(oc.override_optimizer_config))),
+    )
+    bad = [name for name, hit in checks if hit]
+    if bad:
+        raise NotImplementedError("verl_ext T1: settings our trainer does not run with: " + "; ".join(bad))
+
+
+def pin_to_cpu(module):
+    """T5: `module` ignores module-wide moves (.to, .cuda, .float). verl moves the whole actor to the GPU before every
+    weight push (get_per_tensor_param, transformer_impl.py:993, model.to(device) in fsdp_utils.py:226): the 5.6 GB
+    per-layer table would land on the GPU, and the next forward would fail, its lookup running on the CPU (block B
+    review, 2026-11-09)."""
+    module._apply = lambda fn, recurse=True: module
+    return module
+
+
 @patch("T1")
 def actor_loads_like_trainer() -> None:
     """The actor's model is built by our trainer's loader, gemma_lora.load_base, so the two cannot drift:
@@ -23,8 +54,9 @@ def actor_loads_like_trainer() -> None:
       (transformer_impl.py:333), which rounds every fp32 buffer: 0.0316228 becomes 0.0317383 on a sliding layer,
       a phase error of 1.15 rad at position 10,000 (vLLM and our trainer keep fp32).
     Also as load_base does: compressed-tensors' CPU dispatch undone (FSDP2 needs stable parameter objects), use_cache
-    off. Gradient checkpointing as verl sets it (use_reentrant False, as train_step.load_policy). Test:
-    test_actor_load.py (parameters, buffers and attention equal to load_policy's).
+    off. Gradient checkpointing as verl sets it (use_reentrant False, as train_step.load_policy). Before anything
+    loads, refuse_unmatched refuses the settings our trainer does not run with. Test: test_actor_load.py (parameters,
+    buffers and attention equal to load_policy's), test_actor_wiring.py (the refusals).
     """
     def apply(mod: ModuleType) -> None:
         cls = mod.FSDPEngine
@@ -36,6 +68,7 @@ def actor_loads_like_trainer() -> None:
             from training import gemma_lora
             from verl.utils.torch_dtypes import PrecisionType
 
+            refuse_unmatched(self)
             mc = self.model_config
             if mc.model_type != "language_model" or PrecisionType.to_dtype(self.engine_config.model_dtype) != torch.bfloat16:
                 raise NotImplementedError(f"verl_ext T1: bf16 language models only, not {mc.model_type} in "
@@ -56,12 +89,17 @@ def actor_loads_like_trainer() -> None:
 
 
 @patch("T11")
-def actor_lora_dropout_zero() -> None:
-    """Every Dropout in the actor at p 0 after the init adapter loads, as train_step.py load_policy does.
+def actor_lora_like_trainer() -> None:
+    """The LoRA as train_step.py load_policy builds it: every Dropout at p 0, every trainable tensor fp32.
 
-    The init adapter's config carries lora_dropout 0.05 and verl loads it as is (_build_lora_module,
-    PeftModel.from_pretrained); in train mode that drops 5% of the LoRA input at random, while vLLM, which sampled
-    the tokens, has no dropout. Test: test_actor_load.py.
+    - The init adapter's config carries lora_dropout 0.05 and verl loads it as is (_build_lora_module,
+      PeftModel.from_pretrained); in train mode that drops 5% of the LoRA input at random, while vLLM, which sampled
+      the tokens, has no dropout.
+    - A new LoRA (lora_adapter_path null) is cast to fp32: verl casts it to the base dtype, bf16
+      (transformer_impl.py:376-386): bf16 holds 8 significant bits, so an AdamW step under about 0.2% of a weight
+      rounds away. A loaded adapter is fp32 already (PeftModel.from_pretrained up-casts it). T12 refuses any
+      trainable tensor left in another dtype.
+    Test: test_actor_load.py, test_actor_wiring.py.
     """
     def apply(mod: ModuleType) -> None:
         cls = mod.FSDPEngine
@@ -75,7 +113,10 @@ def actor_lora_dropout_zero() -> None:
             for m in module.modules():
                 if isinstance(m, torch.nn.Dropout):
                     m.p, n = 0.0, n + 1
-            log.info("verl_ext T11: %d Dropout modules set to p 0", n)
+            cast = [p for p in module.parameters() if p.requires_grad and p.dtype != torch.float32]
+            for p in cast:
+                p.data = p.data.float()
+            log.info("verl_ext T11: %d Dropout modules set to p 0, %d trainable tensors cast to fp32", n, len(cast))
             return module
 
         cls._build_lora_module = mark(_build_lora_module, orig, "T11")
@@ -95,7 +136,7 @@ def actor_fsdp2_like_trainer() -> None:
       that the int4 unpacking leaves made buffers (fully_shard raises on them). Before verl takes the full state dict
       it broadcasts, so neither is in it.
     - T5: the per-layer embedding table stays out of FSDP and on the CPU, looked up there (gemma_lora.ple_on_cpu):
-      5.6 GB less on each GPU, the same values.
+      5.6 GB less on each GPU, the same values. pin_to_cpu keeps it there through verl's whole-model moves.
     - T15: the root unit (final norm, per-layer projection and its norm, 57 MB on E4B) stays gathered from the
       forward to the backward, FSDP2's own default for a root. verl's explicit reshard_after_forward=True frees it
       after the forward, and FSDP gathers it again only when the gradient reaches the model's output; T4's step
@@ -132,6 +173,8 @@ def actor_fsdp2_like_trainer() -> None:
             if any(p.requires_grad for p in ignored):
                 raise NotImplementedError("verl_ext T16: a trainable embedding (a LoRA on it, or modules_to_save) "
                                           "would sit outside FSDP2 and miss its gradient sync across ranks")
+            if any(p.requires_grad and p.dtype != torch.float32 for p in module.parameters()):
+                raise NotImplementedError("verl_ext T12: a trainable tensor not in fp32 (T11 casts the LoRA)")
             full_state = module.state_dict()
             kwargs = {"mesh": self.device_mesh, "offload_policy": None, "reshard_after_forward": ec.reshard_after_forward,
                       "mp_policy": MixedPrecisionPolicy(param_dtype=None, reduce_dtype=torch.float32),
@@ -139,7 +182,7 @@ def actor_fsdp2_like_trainer() -> None:
             apply_fsdp2(module, kwargs, ec)
             module.set_reshard_after_forward(False, recurse=False)                  # T15
             fsdp2_load_full_state_dict(module, full_state, self.device_mesh, None)
-            gemma_lora.ple_on_cpu(module, out_device=self.device_mesh.device_type)
+            pin_to_cpu(gemma_lora.ple_on_cpu(module, out_device=self.device_mesh.device_type))          # T5
             self._autocast_dtype, self.scaler = torch.float32, None
             log.info("verl_ext T12: FSDP2 in the trainer's dtypes, per-layer embeddings on the CPU, token embedding "
                      "unsharded")
@@ -210,3 +253,92 @@ def actor_scores_kept_set() -> None:
         base.forward_backward_batch = mark(forward_backward_batch, orig_batch, "T4")
 
     when_imported(ENGINE, apply)
+
+
+@patch("T18")
+def metrics_over_uneven_ranks() -> None:
+    """Each metric merged over ranks as verl's formula gives for equal counts, when ranks report unequal counts.
+
+    T4 reports no metrics for a row with nothing to train (verl pads batches with such rows), so ranks can hold
+    unequal numbers of values for one metric, and a rank holding only padding reports none. verl's merge,
+    Metric.aggregate_dp, raises on unequal counts (verl/utils/metric/utils.py:143), after the optimizer step; and
+    it divides by the ranks that reported, so a SUM metric (each row's share of the global token mean, losses.py:91)
+    would grow when a rank reports none (block B review, 2026-11-09). The wrapper on the worker's gather
+    (engine_workers.py:241) merges such a metric itself, over all n ranks of the group, and hands verl one value:
+    SUM = the sum of all values / n, MEAN = the mean of all values, MIN and MAX over all values. Equal counts on
+    every rank: verl's own merge, untouched. Test: test_actor_wiring.py, fsdp_worker.py on 2 ranks.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.allgather_dict_into_dict
+
+        def allgather_dict_into_dict(data, group=None):
+            import numpy as np
+            import torch.distributed as dist
+            from verl.utils.metric.utils import AggregationType, Metric
+
+            got = orig(data=data, group=group)
+            n = dist.get_world_size(group=group)
+            for key, ms in got.items():
+                if not ms or not all(isinstance(m, Metric) for m in ms):
+                    continue
+                if len(ms) == n and len({len(m.values) for m in ms}) == 1:
+                    continue
+                values, agg = [v for m in ms for v in m.values], ms[0].aggregation
+                merged = sum(values) / n if agg == AggregationType.SUM else Metric._aggregate(values, agg)
+                got[key] = [Metric(agg, float(np.asarray(merged)))]
+            return got
+
+        mod.allgather_dict_into_dict = mark(allgather_dict_into_dict, orig, "T18")
+
+    when_imported("verl.workers.engine_workers", apply)
+
+
+@patch("W1")
+def push_lora_only() -> None:
+    """With a LoRA, the actor never sends vLLM its base weights.
+
+    vLLM serves the int4 base it loads from disk (load_format auto). The actor's base is that checkpoint unpacked to
+    bf16 (T1), which vLLM's int4 layers cannot take. verl's naive push asks the engine for the LoRA only
+    (base_sync_done=True, engine_workers.py:840). Its other backends ask for every weight (engine_workers.py:816), as
+    does a first push after a dummy load (engine_workers.py:851), and model.lora.merge sends the merged weights. Those
+    raise here, until phase 5 makes the other backends send the LoRA only. Test: test_actor_wiring.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.FSDPEngine.get_per_tensor_param
+
+        def get_per_tensor_param(self, layered_summon=False, base_sync_done=False, **kwargs):
+            if self._is_lora and (not base_sync_done or self.model_config.lora.get("merge", False)):
+                raise RuntimeError("verl_ext W1: the actor would push its bf16 base to vLLM; only the naive backend "
+                                   "without model.lora.merge pushes the LoRA alone (rollout.checkpoint_engine.backend, "
+                                   "docs/async_rl.md phase 5)")
+            return orig(self, layered_summon=layered_summon, base_sync_done=base_sync_done, **kwargs)
+
+        mod.FSDPEngine.get_per_tensor_param = mark(get_per_tensor_param, orig, "W1")
+
+    when_imported(ENGINE, apply)
+
+
+@patch("W2")
+def no_rollout_weight_quantizer() -> None:
+    """The actor gets no quantizer for the weights it pushes.
+
+    For a base with a compressed-tensors quantization_config, verl's worker builds one when it starts, to quantize a
+    pushed base the way vLLM serves it (engine_workers.py:733-740), and verl's FSDP engine refuses to take it ("does
+    not support trainer-side rollout quantization", engine/base.py:169). Only the LoRA is pushed (W1), so it would
+    never run. A rollout.quantization override is refused: vLLM would re-quantize the served model, which Kaggle
+    serves as the checkpoint is. Test: test_actor_wiring.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.dispatch_rollout_weight_quantizer
+
+        def dispatch_rollout_weight_quantizer(*, model_config, rollout_config, qat_config=None):
+            q = getattr(rollout_config, "quantization", None)
+            if q is not None and (getattr(q, "linear", None) or getattr(q, "moe", None)
+                                  or getattr(q, "config_file", None)):
+                raise NotImplementedError("verl_ext W2: rollout.quantization would re-quantize the served model; "
+                                          "Kaggle serves the checkpoint as it is")
+            return None
+
+        mod.dispatch_rollout_weight_quantizer = mark(dispatch_rollout_weight_quantizer, orig, "W2")
+
+    when_imported("verl.workers.engine_workers", apply)

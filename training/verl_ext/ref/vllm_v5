@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run 9's server Python with patch V5 installed first (ref/vllm_v5.py), for ref/serve_cost.py: serve_model.py runs
+# $VLLM_PY in place of envs/harness/bin/python, with the same arguments (-m vllm.entrypoints.openai.api_server ...).
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/../../../envs/harness/bin/python" "$here/vllm_v5.py" "$@"

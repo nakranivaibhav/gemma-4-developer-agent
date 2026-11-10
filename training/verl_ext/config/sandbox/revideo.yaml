@@ -1,0 +1,21 @@
+# @package _global_
+# Task containers on revideo, the user's shared Docker VM (16 vCPU, 31 GB; ssh alias revideo), chosen for block G on
+# 2026-11-10. As sandbox/ec2.yaml: a local socket forwarded to the host's docker.sock over ssh. Shared with other
+# work: the run removes only containers labelled with its own try ids (sandbox.clear_run) and images it pulled itself
+# (images.py: never one the host had before), never networks.
+ext:
+  sandbox:
+    host: revideo                  # ssh alias of the Docker host
+    slots: 20                      # containers at once: 31 GB shared, ~1 GB a try (measure in block G)
+    prefetch: 40                   # images pulled ahead of the deck
+    pull_par: 6                    # parallel image pulls
+    ram_free_gb: 6                 # launch no try below this much free RAM on the host (other work runs there too)
+    disk_free_gb: 150              # ... or below this much free disk (the screen's guard on that VM)
+    try_ram_gb: 1.0                # one try's container on the host, off its RAM reading until the next
+    local_ram_free_gb: 12          # ... nor below this much free RAM on the GPU box, where the harness runs: ~0.4 GB a
+                                   # harness, 20 = 8 GB. 32 held blockf_async3e at 11 tries on this machine (29 GB free
+                                   # with trainer and vLLM loaded; block F review, 2026-11-10)
+    wait_max_s: 1800               # a try that waits this long for room raises (the run stops instead of hanging)
+    harness_ram_gb: 0.5            # one try's harness on the GPU box
+    thread_cap: true
+    remove_pulled_images: true     # at the end of a run, the images it pulled (images.remove_pulled): the VM is shared

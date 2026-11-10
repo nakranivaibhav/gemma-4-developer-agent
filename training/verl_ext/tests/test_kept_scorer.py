@@ -7,7 +7,9 @@ S entry from the S rows of the LM head only, in fp32, never the (n, V) logits. T
 Sampling Mask done literally in float64: all V logits, softcap + temperature, everything outside S at -inf,
 log_softmax. Bars: fp32 rounding on logits up to cap/T ~ 43 is ~5e-6, so 2e-5 on the value and 1e-5 relative on the
 gradient into h. Prototyped in the notebook 2026-11-09 (cells 1b-1..9): value 5.4e-6, gradient 1.1e-6; run 9's full
-bf16 GEMM 0.099.
+bf16 GEMM 0.099. With bf16 h the gradient into h is the float64 one rounded to bf16 once (run 9's backward too): it
+equals that rounding on 99.9% of the entries; gathering bf16 rows before the fp32 cast (the first version) rounded
+each S entry's term and gave ~55% (2026-11-10).
 """
 import pytest
 import torch
@@ -66,6 +68,9 @@ def test_matches_float64_truth(dtype):
     assert (got.double() - ref.detach())[in_s].abs().max() < 2e-5
     if dtype == torch.float32:
         assert (hh.grad.double() - h64.grad).abs().max() / h64.grad.abs().max() < 1e-5
+    else:                                 # summed over S in fp32, then rounded to bf16 once
+        rows = h64.grad.abs().sum(-1) > 0
+        assert (hh.grad[rows] == h64.grad[rows].to(dtype)).float().mean() >= 0.99
 
 
 def test_one_token_sets_and_frozen_head():

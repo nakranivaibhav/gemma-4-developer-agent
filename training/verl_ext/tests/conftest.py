@@ -16,9 +16,15 @@ CONFIG = ROOT / "training/verl_ext/config"
 
 
 def gpu_free_mb() -> int:
+    """Free memory of the GPU the tests run on, cuda:0: the first of CUDA_VISIBLE_DEVICES (GPU 0 when unset)."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    first = "0" if visible is None else visible.split(",")[0].strip()
+    if not first:
+        return 0
     try:
-        out = subprocess.check_output(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"])
-        return max(int(x) for x in out.split())
+        out = subprocess.check_output(["nvidia-smi", f"--id={first}", "--query-gpu=memory.free",
+                                       "--format=csv,noheader,nounits"])
+        return int(out.split()[0])
     except Exception:
         return 0
 
@@ -31,10 +37,10 @@ def pytest_configure(config):
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     """Runs after -k and -m have deselected, so only the tests that will run count. Markers are read with
-    get_closest_marker: a parametrize id named "gpu" or "big" must not count. With VERL_GPU_TESTS=1 a GPU test never
-    skips quietly: too little free memory (or no nvidia-smi) stops the session.
-    A test that needs more than VERL_GPU_TESTS_MB says so with @pytest.mark.gpu(mb=N). gpu_free_mb() is the freest
-    GPU; on a multi-GPU box pin the test GPU with CUDA_VISIBLE_DEVICES."""
+    get_closest_marker and iter_markers: a parametrize id named "gpu" or "big" must not count. With VERL_GPU_TESTS=1 a
+    GPU test never skips quietly: too little free memory (or no nvidia-smi) stops the session.
+    A test that needs more than VERL_GPU_TESTS_MB says so with @pytest.mark.gpu(mb=N); with several gpu marks (a
+    module's and the test's own) the largest counts. gpu_free_mb() reads cuda:0, the GPU the tests use."""
     if os.environ.get("VERL_BIG_TESTS") != "1":
         skip_big = pytest.mark.skip(reason="big CPU test: set VERL_BIG_TESTS=1 (~35 GB free RAM)")
         for item in items:
@@ -46,7 +52,7 @@ def pytest_collection_modifyitems(config, items):
     floor = int(os.environ.get("VERL_GPU_TESTS_MB", "20000"))
 
     def need(item) -> int:
-        return max(floor, item.get_closest_marker("gpu").kwargs.get("mb", 0))
+        return max([floor, *(m.kwargs.get("mb", 0) for m in item.iter_markers("gpu"))])
 
     if os.environ.get("VERL_GPU_TESTS") != "1":
         for item in gpu:
@@ -56,7 +62,7 @@ def pytest_collection_modifyitems(config, items):
     free = gpu_free_mb()
     short = [item for item in gpu if need(item) > free]
     if short:
-        raise pytest.UsageError(f"VERL_GPU_TESTS=1 but the freest GPU has {free} MB free; {len(short)} test(s) need "
+        raise pytest.UsageError(f"VERL_GPU_TESTS=1 but cuda:0 has {free} MB free; {len(short)} test(s) need "
                                 f"up to {max(map(need, short))} (VERL_GPU_TESTS_MB, or the test's gpu(mb=...)), "
                                 f"e.g. {short[0].nodeid}: deselect them with -k on this GPU")
 

@@ -9,6 +9,7 @@ arrives unchanged; every path we name exists; and the few rules that tie keys to
 """
 import itertools
 import json
+import re
 from functools import cache
 
 import pytest
@@ -78,14 +79,18 @@ def test_run_file_composes(run):
     OmegaConf.to_container(cfg, resolve=True)
 
 
-# Keys verl reads but its base config does not declare.
+# Keys verl reads, or hands to our code, that its base config does not declare.
 NOT_IN_BASE = {
+    "data.deck": "the task deck's settings (${ext.tasks}): verl builds a custom dataset with config.data only "
+    "(verl/trainer/ppo/utils.py:129); read in training/verl_ext/deck.py",
     "actor_rollout_ref.actor.policy_loss.rollout_correction.": "the actor-side mirror of algorithm.rollout_correction "
     "that score centering needs (verl docs/algo/rollout_corr.md; read in verl/trainer/ppo/score_centering.py:342)",
     "actor_rollout_ref.actor.checkpoint.save_lora_only": "a field of verl's CheckpointConfig dataclass that its YAML "
     "leaves out (verl/trainer/config/config.py:49; read in fsdp_checkpoint_manager.py:410)",
     "actor_rollout_ref.model.override_config.": "an open dict in verl's base config, written onto the HF config "
     "(verl/workers/config/model.py:185-220)",
+    "actor_rollout_ref.rollout.engine_kwargs.vllm.": "an open dict in verl's base config (rollout.yaml: vllm: {}), "
+    "passed to vLLM's server as its flags (vllm_async_server.py:302-307); test_serve_setup.py checks the flags",
 }
 
 
@@ -113,12 +118,15 @@ def test_combination(choice):
             assert k not in owners, f"{k} set by both {owners[k][0]} and {path}"
             owners[k] = (path, v)
     for k, (path, v) in owners.items():
-        if isinstance(v, str) and v.startswith("${"):                # a pointer to another key: compare the target
+        if isinstance(v, str) and re.fullmatch(r"\$\{[^}]+\}", v):     # a pointer to another key: compare the target
             v = get(cfg, v[2:-1])
+        elif isinstance(v, str) and "${" in v:                      # a string built from other keys
+            v = re.sub(r"\$\{([^}]+)\}", lambda m: str(get(cfg, m.group(1))), v)
         assert get(cfg, k) == v, f"{k}: {path} sets {v!r}, composed {get(cfg, k)!r}"
 
-    # paths we name exist (the deck dataset is built in phase 3)
+    # paths we name exist
     for key in ["actor_rollout_ref.model.path", "actor_rollout_ref.model.lora_adapter_path", "data.train_files",
+                "data.custom_cls.path", "actor_rollout_ref.rollout.agent.agent_loop_config_path",
                 "ext.tasks.outside_jsonl", "ext.harness.base_agent"]:
         value = get(cfg, key)
         if value is not None:
@@ -130,8 +138,8 @@ def test_combination(choice):
     assert rollout.checkpoint_engine.backend != "delta_sharded"
     # the kept set: top_k + 1 log-probs prove it is complete
     assert rollout.topk_log_probs == rollout.top_k + 1
-    # GRPO without std, scaled by n/(n-1), is RLOO (4096 = the loss divisor)
-    assert actor.loss_scale_factor == 4096 * (rollout.n - 1) / rollout.n
+    # run 9's advantage, once per try (T7), and its loss divisor C (training/rl/config.py loss_scale_factor)
+    assert cfg.algorithm.adv_estimator == "try_rloo" and actor.loss_scale_factor == 4096
     # the init adapter has the rank and alpha the trainer builds
     adapter = json.loads((ROOT / model.lora_adapter_path / "adapter_config.json").read_text())
     assert (adapter["r"], adapter["lora_alpha"]) == (model.lora_rank, model.lora_alpha)
@@ -156,10 +164,9 @@ def test_combination(choice):
     assert not (cfg.get("distillation") or {}).get("enabled", False)
     assert rc.bypass_mode == (choice["recipe"] == "sc_tis")
 
-    # Docker hosts are this machine or our own EC2 box; cleanup removes only this run's containers (by label)
+    # Docker hosts are this machine, our own EC2 box or revideo (the user's choice for block G, 2026-11-10)
     sandbox = cfg.ext.sandbox
-    assert sandbox.host in (None, "gm-aws"), sandbox.host
-    assert sandbox.cleanup == "run_label"
+    assert sandbox.host in (None, "gm-aws", "revideo"), sandbox.host
     assert sandbox.slots >= rollout.n
 
 

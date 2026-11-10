@@ -1,8 +1,8 @@
 # @package _global_
 # REINFORCE + token TIS + score centering, one optimizer step per batch, no KL (docs/async_rl.md 2.3-2.5).
 algorithm:
-  adv_estimator: grpo                  # with no std and the 7/8 below, exactly RLOO
-  norm_adv_by_std_in_grpo: false
+  adv_estimator: try_rloo              # run 9's RLOO, once per try (T7, ops/advantage.py): exact for short groups too
+  norm_adv_by_std_in_grpo: false       # not read by try_rloo; false keeps a switch back to grpo free of the std
   use_kl_in_reward: false
   filter_groups: {enable: true, metric: solved, max_num_gen_batches: 0}   # check its v1 meaning in phase 5
   rollout_correction:
@@ -11,6 +11,8 @@ algorithm:
     rollout_is: token
     rollout_is_threshold: 2.0
     rollout_is_batch_normalize: false
+    rollout_rs: null                   # no rejection sampling: no token is vetoed
+    rollout_rs_threshold: null
     score_centering: true
 data:
   train_batch_size: 32                 # mixed groups per step
@@ -19,10 +21,10 @@ data:
 actor_rollout_ref:
   actor:
     ppo_epochs: 1
-    ppo_mini_batch_size: 32            # in groups: verl steps every 32 x n = 256 rows; T8 makes one step over all rows
+    ppo_mini_batch_size: 32            # in groups: verl steps every 32 x n = 256 rows; with try_rloo T8 makes one step over all rows
     ppo_micro_batch_size_per_gpu: 1    # one row per forward, as today: the T2 and T4 patches assume it (no packing)
     loss_agg_mode: seq-mean-token-sum-norm
-    loss_scale_factor: 3584            # 4096 x 7/8: GRPO-no-std x 8/7 = RLOO
+    loss_scale_factor: 4096            # run 9's C (training/rl/config.py): a try's summed token loss / 4096, averaged over the tries (T8)
     use_kl_loss: false
     use_dynamic_bsz: false             # true packs rows up to a token budget into one forward
     policy_loss:
@@ -32,6 +34,9 @@ actor_rollout_ref:
         loss_type: ${algorithm.rollout_correction.loss_type}              # so it only points there
         rollout_is: ${algorithm.rollout_correction.rollout_is}
         rollout_is_threshold: ${algorithm.rollout_correction.rollout_is_threshold}
+        rollout_is_batch_normalize: ${algorithm.rollout_correction.rollout_is_batch_normalize}
+        rollout_rs: ${algorithm.rollout_correction.rollout_rs}
+        rollout_rs_threshold: ${algorithm.rollout_correction.rollout_rs_threshold}
         score_centering: ${algorithm.rollout_correction.score_centering}
     optim: {lr: 2.0e-5, betas: [0.9, 0.999], weight_decay: 0.0, clip_grad: 1.0, lr_scheduler_type: constant}   # the engine
                                        # clips with optim.clip_grad; actor.grad_clip is read only by verl's older actor
@@ -42,7 +47,8 @@ actor_rollout_ref:
     top_p: 0.95
     logprobs_mode: processed_logprobs
     calculate_log_probs: true
-    topk_log_probs: 65                 # top_k + 1 proves the kept set is complete
+    topk_log_probs: 65                 # top_k + 1 proves the kept set is complete; on run 9's server it cost
+                                       # 45.5-52.8% of the output tokens/s, at most 2.7% with V5's cut (2.2)
     log_prob_micro_batch_size_per_gpu: 1   # the old-log-prob pass, one row per forward (runs only with bypass off)
 trainer:
   v1:
@@ -51,5 +57,4 @@ trainer:
       max_off_policy_strategy: drop
 ext:
   support: {source: sampler}           # sampler | trainer (rebuild S with topk_topp)
-  divisor: tries                       # T8
   max_train_tokens: 28672

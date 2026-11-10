@@ -10,6 +10,9 @@ defaults:
   - _self_
 hydra:
   searchpath: [pkg://verl.trainer.config]
+  run:
+    dir: ${trainer.default_local_dir}/hydra   # hydra's own files (its .hydra/ and main.log) in the run folder, not ./outputs;
+                                             # main.py keeps each launch's composed config as config_<UTC start>.yaml
 trainer:
   use_v1: true
   project_name: gemma4_rl
@@ -22,9 +25,16 @@ trainer:
   resume_mode: auto
   logger: [console, file]
   default_local_dir: runs/rl/e4b_async_v1
+reward:
+  num_workers: 1               # verl's reward workers score nothing here (the agent loop sets each try's reward); its
+                               # default 8 held 9.4 GB of RAM in the smoke run
 actor_rollout_ref:
   actor:
     checkpoint: {save_lora_only: true}   # verl's default saves the unpacked base too (~17 GB per step for E4B)
+  rollout:
+    agent:
+      default_agent_loop: swe_agent    # agent_loop.py: one try through our harness
+      agent_loop_config_path: training/verl_ext/agent_loops.yaml
 ext:
   harness:
     kaggle_clock_cut_s: 330

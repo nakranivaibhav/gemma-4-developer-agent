@@ -48,6 +48,19 @@ def test_harness_pins_unchanged():
     assert not moved, moved
 
 
+def test_gemma4_parser_patched():
+    """vLLM 0.19.1's Gemma 4 tool parser carries the harness env's fix for its endless loop on a stray "]"
+    (kits/swe-agent/serve/patch_gemma4_parser.py, applied by build_env.sh), so verl's server parses tool calls as run
+    9's did. The file is the env's own copy: patched through a hardlink, uv's cache would change too."""
+    import importlib.util
+
+    path = Path(importlib.util.find_spec("vllm.tool_parsers.gemma4_tool_parser").origin)
+    r = subprocess.run([PY, "-I", str(ROOT / "kits/swe-agent/serve/patch_gemma4_parser.py"), "--check"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert path.stat().st_nlink == 1, f"{path} is a hardlink (into uv's cache): build_env.sh copies it first"
+
+
 # verl modules whose vLLM imports name things 0.19.1 does not have, and why our runs never execute them.
 UNUSED_ON_OUR_PATH = {
     "utils/vllm/rocm_vllm_moe_expert_map.py": "ROCm MoE expert maps",
@@ -169,6 +182,7 @@ def test_quant_backend_flags_and_v2():
 # function it replaces in __wrapped__ (registry.mark), so patches stacked on one method all show. A new patch adds
 # its rows here, or test_patches_live_in_ray_worker fails.
 ENGINE = "verl.workers.engine.fsdp.transformer_impl"
+TRAINER = "verl.trainer.ppo.v1.trainer_base"
 TARGETS = {
     "V1": [("verl.workers.rollout.vllm_rollout.utils", "apply_vllm_quant_patches")],
     "V2": [("verl.utils.vllm.vllm_quant_utils", "set_default_vllm_quantization_backends")],
@@ -177,6 +191,25 @@ TARGETS = {
     "T12": [(ENGINE, "FSDPEngine._build_fsdp_module")],
     "T17": [(ENGINE, "FSDPEngine.initialize")],
     "T4": [(ENGINE, "FSDPEngineWithLMHead.forward_step"), (ENGINE, "FSDPEngine.forward_backward_batch")],
+    "T18": [("verl.workers.engine_workers", "allgather_dict_into_dict")],
+    "T19": [("verl.trainer.ppo.padding_utils", "construct_minimal_padding_template")],
+    "T9": [("verl.experimental.agent_loop.agent_loop", "AgentLoopOutput.as_dict")],
+    "T7": [(TRAINER, "PPOTrainer._compute_advantage")],
+    "T8": [(TRAINER, "PPOTrainer._get_required_batch_multiple"), (TRAINER, "PPOTrainer._update_actor")],
+    "T21": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._dapo_filtered_keys")],
+    "T22": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._evict_terminal_groups")],
+    "V3": [("verl.workers.rollout.vllm_rollout.vllm_async_server", "get_vision_placeholder_token_ids")],
+    "V6": [("verl.workers.rollout.vllm_rollout.vllm_async_server", "vLLMHttpServer.launch_server")],
+    "V5": [("vllm.v1.engine.logprobs", "LogprobsProcessor.from_new_request"),
+           ("vllm.v1.engine.logprobs", "LogprobsProcessor._update_sample_logprobs")],
+    "H1": [("verl.workers.rollout.vllm_rollout.vllm_async_server", "init_app_state"),
+           ("vllm.entrypoints.openai.engine.serving", "OpenAIServing._check_model")],
+    "H2": [("verl.workers.rollout.vllm_rollout.vllm_async_server", "vLLMHttpServer.__init__"),
+           ("verl.workers.rollout.vllm_rollout.vllm_async_server", "init_app_state"),
+           ("vllm.v1.engine.async_llm", "AsyncLLM.add_request")],
+    "H4": [("vllm.entrypoints.openai.chat_completion.serving", "OpenAIServingChat.chat_completion_full_generator")],
+    "W1": [(ENGINE, "FSDPEngine.get_per_tensor_param")],
+    "W2": [("verl.workers.engine_workers", "dispatch_rollout_weight_quantizer")],
 }
 
 
@@ -193,7 +226,7 @@ def test_patches_live_in_ray_worker():
 
     assert set(TARGETS) == set(REGISTRY)
     keys = ("PYTHONPATH", "VERL_USE_EXTERNAL_MODULES")
-    saved = {k: os.environ.get(k) for k in keys}
+    saved = dict(os.environ)            # set_worker_env sets more than `keys`; later tests must not see any of it
     cfg = compose()
     set_worker_env(cfg)
     runtime_env = dict(cfg.ray_kwargs.ray_init.runtime_env)
@@ -224,14 +257,37 @@ def test_patches_live_in_ray_worker():
         patches, found, pid = ray.get(probe.remote([k.split(":") for k in expected]), timeout=600)
     finally:
         ray.shutdown()
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        os.environ.clear()
+        os.environ.update(saved)
     assert pid != os.getpid()
     assert patches == list(REGISTRY)
     assert {k: sorted(v) for k, v in found.items()} == {k: sorted(v) for k, v in expected.items()}
+
+
+def test_runtime_env_ours_over_verls():
+    """The environment Ray starts every worker with (main.py ray_runtime_env, as verl's run_ppo builds it): verl's
+    defaults, then ours, then the run's own. vLLM's runtime LoRA routes stay off ("0" over verl's "true"), and a
+    variable the run sets wins over verl's (test_serve_parity.py sets VLLM_LOGGING_LEVEL over verl's WARN)."""
+    from omegaconf import open_dict
+    from verl.trainer.constants_ppo import PPO_RAY_RUNTIME_ENV
+
+    from training.verl_ext.main import ray_runtime_env, set_worker_env
+    from training.verl_ext.tests.test_compose import compose
+
+    cfg = compose()
+    with open_dict(cfg):
+        cfg.ray_kwargs.ray_init.runtime_env = {"env_vars": {"VLLM_LOGGING_LEVEL": "INFO"}}
+    saved = dict(os.environ)
+    try:
+        set_worker_env(cfg)
+        env = ray_runtime_env(cfg)["env_vars"]
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    default = PPO_RAY_RUNTIME_ENV["env_vars"]     # get_ppo_ray_runtime_env drops what this process already sets
+    assert (default["VLLM_ALLOW_RUNTIME_LORA_UPDATING"], default["VLLM_LOGGING_LEVEL"]) == ("true", "WARN")
+    assert (env["VLLM_ALLOW_RUNTIME_LORA_UPDATING"], env["VLLM_LOGGING_LEVEL"]) == ("0", "INFO")
+    assert env["VERL_USE_EXTERNAL_MODULES"].split(",")[-1] == "training.verl_ext"
 
 
 @pytest.mark.gpu

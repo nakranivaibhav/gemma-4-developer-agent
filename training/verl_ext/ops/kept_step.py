@@ -7,7 +7,10 @@ tensors with one row:
 - rollout_topk_ids / rollout_topk_log_probs (L, K): the sampler's top-K head, row j predicting token j + 1
   (verl's pad_rollout_topk: response token r at row P - 1 + r, dummy heads elsewhere); -inf = outside S;
 - rollout_support_complete (L,): the head holds all of S (K = top_k + 1 and the last entry is -inf);
-- back (L,), optional (T6): token i is predicted from position i - 1 - back[i].
+- back (L,) (T6): token i is predicted from position i - 1 - back[i]. Required: T9 lifts it onto every row and T19
+  onto padding rows; a missing one would score channel-shift rows from the wrong position (block D review);
+- token_versions (R,) (H4, optional): the policy version that sampled each trained token; with T8's step it gives
+  M1's per-staleness sums (ops/staleness.py), from the same log-probs verl's loss compares.
 Trained positions are j = P - 1 + r with response_mask[r] = 1; their target ids[j + 1] must be in S exactly once.
 verl reads model outputs over the full row, position j scoring token j + 1 (losses.py no_padding_2_padding), so
 log_probs and the sc_* terms are (L,), zero off the trained positions.
@@ -21,7 +24,8 @@ position is checked complete).
 
 A row with nothing to train: verl's loss raises on it (rollout_corr_helper.py:838), and verl's v1 trainer adds such
 rows when a batch does not divide into mini-batches (padding_utils.py), so at one row per micro-batch verl's own step
-stops there. Ours gives it loss 0 and no metrics (verl tags padding rows to keep them out of metrics). The zero is
+stops there. Ours gives it loss 0 and no metrics (verl tags padding rows to keep them out of metrics; T18 merges
+the metrics of ranks that then report unequal counts). The zero is
 tied to the forward, so the backward still runs through every FSDP unit in step with the other ranks. Skipping verl's
 loss on one rank is safe only while that loss runs no collective: rollout_is_batch_normalize (the one that does) is
 refused.
@@ -53,8 +57,10 @@ class Row:
 
 def read_row(mb) -> Row:
     """The trained positions of verl's one-row micro-batch, with their kept sets. Raises on what the scorer cannot
-    honour: several rows, padded tensors, positions other than 0..L-1, a negative `back`, an incomplete kept set or
-    vLLM's -9999 at a trained position, a sampled token not in S exactly once."""
+    honour: several rows, padded tensors, positions other than 0..L-1, a prompt or response length other than the
+    one verl's loss slices by (losses.py no_padding_2_padding), a negative `back`, and at a trained position: an
+    incomplete kept set, a head with no entry outside S (K too small to hold all of S), a NaN or +inf log-prob,
+    vLLM's -9999, a sampled token not in S exactly once."""
     if mb.batch_size[0] != 1 or not mb["input_ids"].is_nested:
         raise ValueError("verl_ext T4: one unpadded row per micro-batch (ppo_micro_batch_size_per_gpu 1, "
                          "use_dynamic_bsz false)")
@@ -64,7 +70,12 @@ def read_row(mb) -> Row:
         raise ValueError("verl_ext T4: position_ids must be 0..L-1 (the model runs without them)")
     rmask = mb["response_mask"].values()
     P = L - rmask.numel()
-    back = mb["back"].values() if "back" in mb.keys() else torch.zeros(L, dtype=torch.long, device=dev)
+    if mb["prompts"].values().numel() != P or mb["responses"].values().numel() != rmask.numel():
+        raise ValueError(f"verl_ext T4: prompts {mb['prompts'].values().numel()} + responses "
+                         f"{mb['responses'].values().numel()} tokens, but the row splits {P} + {rmask.numel()}")
+    if "back" not in mb.keys():
+        raise ValueError("verl_ext T4: no `back` field (T9 puts one on every row, T19 on padding rows)")
+    back = mb["back"].values()
     topk_ids, topk_lp = mb["rollout_topk_ids"].values(), mb["rollout_topk_log_probs"].values()
     complete = mb["rollout_support_complete"].values()
     if P < 1 or back.shape != (L,) or complete.shape != (L,) or topk_ids.shape[0] != L or topk_lp.shape != topk_ids.shape:
@@ -78,9 +89,14 @@ def read_row(mb) -> Row:
         raise ValueError("verl_ext T4: a trained token's kept set is incomplete (the proxy asks for top_k + 1 "
                          "log-probs, H3)")
     head_lp = topk_lp[t].float()
+    if head_lp.isnan().any() or (head_lp == float("inf")).any():
+        raise ValueError("verl_ext T4: a NaN or +inf log-prob at a trained position")
     if (head_lp.isfinite() & (head_lp <= SENTINEL)).any():
         raise ValueError("verl_ext T4: a log-prob <= -9999 is vLLM's -inf; the proxy must convert it (H3)")
     in_s, head_ids = head_lp.isfinite(), topk_ids[t]
+    if not (~in_s).any(1).all():
+        raise ValueError("verl_ext T4: a trained token's head has no entry outside S, so S may not fit in it "
+                         "(K = top_k + 1, H3)")
     hit = in_s & (head_ids == ids[t + 1][:, None])
     if (hit.sum(1) != 1).any():
         raise ValueError("verl_ext T4: each trained token must be in its kept set exactly once")
@@ -110,6 +126,25 @@ def weight_fn_of(rc: dict):
     from verl.trainer.ppo.score_centering import score_centering_weight_fn
 
     return score_centering_weight_fn(rc.get("rollout_is", None), rc.get("rollout_is_threshold", 2.0))
+
+
+def m1_metrics(mb, log_probs: torch.Tensor, cap: float) -> dict:
+    """M1: per-staleness sums over the row's trained tokens (ops/staleness.py), when the row carries H4's
+    token_versions and T8 put the step in the batch; log_probs: the trained tokens' log pi_S, in position order."""
+    from verl.utils import tensordict_utils as tu
+    from verl.utils.metric.utils import AggregationType, Metric
+
+    from training.verl_ext.ops import staleness
+
+    step = tu.get_non_tensor_data(data=mb, key="verl_ext_step", default=None)
+    if step is None or "token_versions" not in mb.keys():
+        return {}
+    trained = mb["response_mask"].values().bool()
+    versions, old = mb["token_versions"].values()[trained], mb["old_log_probs"].values()[trained]
+    if versions.numel() != log_probs.numel() or (versions < 0).any():
+        raise ValueError("verl_ext M1: each trained token needs its policy version (H4)")
+    sums = staleness.sums(log_probs.detach().float() - old.float(), (int(step) - 1) - versions, cap)
+    return {k: Metric(AggregationType.SUM, v) for k, v in sums.items()}
 
 
 def forward_step(engine, mb, loss_function, forward_only: bool):
@@ -151,6 +186,7 @@ def forward_step(engine, mb, loss_function, forward_only: bool):
                     for k, v in out.items()}
     if row.t.numel():
         loss, metrics = loss_function(model_output=model_output, data=mb, dp_group=engine.get_data_parallel_group())
+        metrics.update(m1_metrics(mb, out["log_probs"], rc.get("rollout_is_threshold", 2.0)))
     else:   # nothing to train (module docstring)
         loss, metrics = h.float().sum() * 0.0, {}
     return loss, {"model_output": detach_tree(model_output), "loss": loss.detach().item(), "metrics": metrics}

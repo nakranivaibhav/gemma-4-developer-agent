@@ -7,9 +7,9 @@
 # verl PR #7973); tensordict 0.10.0 also goes in --no-deps: TransferQueue needs >= 0.10.0, verl caps it at <= 0.10.0,
 # and its helper pyvers 0.1.0 asks packaging < 26 while the harness pins packaging 26.3 (a metadata bound only); so
 # does datasets 5.1.0: every datasets release caps fsspec (5.1.0 at <= 2026.7.0) below the harness's 2026.9.0, and a
-# resolved datasets falls back to 1.1.1, which breaks on pyarrow 25; 4. a freeze of the result next to this script
-# (requirements.lock.txt, also a constraint in step 2 of the next build), and a check that the harness pins did not
-# move.
+# resolved datasets falls back to 1.1.1, which breaks on pyarrow 25; 4. vLLM's Gemma 4 tool parser patched as in the
+# harness env; 5. a freeze of the result next to this script (requirements.lock.txt, also a constraint in step 2 of the
+# next build), and a check that the harness pins did not move.
 set -euo pipefail
 ENV=envs/verl
 PY=$ENV/bin/python
@@ -45,6 +45,13 @@ uv pip install -q --python "$PY" --index-strategy unsafe-best-match \
 uv pip install -q --python "$PY" --no-deps "verl @ git+https://github.com/volcengine/verl@$VERL_REV" \
   "TransferQueue==$TQ_VERSION" tensordict==0.10.0 pyvers==0.1.0 \
   datasets==5.1.0
+# vLLM 0.19.1's Gemma 4 tool-argument parser can loop forever on a stray "]"; patch it as the harness env is
+# (kits/swe-agent/remote/box_setup.sh), so verl's server parses tool calls as run 9's did. The installed file is a
+# hardlink into uv's cache: give it its own copy first, or the patch would also edit the cache every env is built from.
+PARSER=$("$PY" -I -c "import importlib.util as u; print(u.find_spec('vllm.tool_parsers.gemma4_tool_parser').origin)")
+cp -p "$PARSER" "$PARSER.own" && mv -f "$PARSER.own" "$PARSER"
+"$PY" -I kits/swe-agent/serve/patch_gemma4_parser.py
+"$PY" -I kits/swe-agent/serve/patch_gemma4_parser.py --check
 uv pip list --python "$PY" --format freeze > "$HERE/requirements.lock.txt"   # name==version, every package
 "$PY" -I - "$TMP/harness_pins.txt" "$HERE/requirements.lock.txt" <<'PYEOF'
 import sys

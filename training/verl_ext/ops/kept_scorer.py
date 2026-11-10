@@ -8,12 +8,17 @@ Layout: verl's sampler head, K ids per position with S marked, and the result in
 what score_centering_support_correction takes. It is over S only, so its log p(S) is ~0 and verl's subtraction at
 score_centering.py:399 is a no-op.
 Precision: x is summed in fp32. Run 9's scorer rounded x to bf16 in a full GEMM (up to 0.099 off the float64 truth
-on the toy, mean ~4e-3 on 2,048 real-shape positions); this path is ~5e-6 off (tests/test_kept_scorer.py).
+on the toy, mean ~4e-3 on 2,048 real-shape positions); this path is ~5e-6 off (tests/test_kept_scorer.py). The
+gradient into h is summed over S in fp32 and rounded to h's dtype once, as run 9's analytic backward does: h is cast
+before the gather. Gathering bf16 rows first (until 2026-11-10) rounded each S entry's term to bf16 in the backward
+and summed them in bf16: 42% of the gradient's entries into h differed from run 9's on a real segment (0.37% after),
+and the lower layers' gradient norm in test_equivalence moved by ~1%.
 Repeatable: the same inputs give the same bits on the GPU, as run 9's scorer does. The normaliser is a logsumexp
 along each row of the (n, K) table. The first version summed flat entries with index_add, whose CUDA atomic adds
 changed the last bits between identical calls (70,026 of 649,961 log-probs, up to 1.9e-6; 2026-11-09).
 W gets no gradient (the frozen tied embedding); the gradient flows into h and on to the LoRA.
-Memory: h[r] and W[ids] are gathered once per kept entry, ~0.56 GB each in fp32 for 28,672 positions x 1.9 kept.
+Memory: h[r] and W[ids] are gathered once per kept entry, ~0.56 GB each in fp32 for 28,672 positions x 1.9 kept,
+plus h in fp32 (0.29 GB there) and the same again for its gradient in the backward.
 """
 from __future__ import annotations
 
@@ -41,7 +46,8 @@ def kept_head_logp(h: torch.Tensor, W: torch.Tensor, head_ids: torch.Tensor, in_
     r, c = in_s.nonzero(as_tuple=True)
     ids = head_ids[r, c].long()
     _check_ids(r, ids, W.shape[0])
-    x = (h[r].float() * W[ids].detach().float()).sum(-1)            # one fp32 dot product per kept entry
+    x = (h.float()[r] * W[ids].detach().float()).sum(-1)            # one fp32 dot product per kept entry; cast first,
+                                                                    # so the backward sums over S in fp32
     z = cap * torch.tanh(x / cap) / temperature                     # softcap, then temperature (as vLLM)
     table = torch.full((n, K), float("-inf"), device=h.device)
     table[~in_s.any(-1), 0] = 0.0                                   # a row with no S: a finite dummy, so no nan

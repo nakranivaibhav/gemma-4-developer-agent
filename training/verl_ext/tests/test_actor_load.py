@@ -44,19 +44,24 @@ def compare(ours, theirs) -> dict:
 
 
 @pytest.mark.big
-def test_actor_loads_like_load_policy(one_rank_group):
+def test_actor_loads_like_load_policy(one_rank_group, monkeypatch):
     import verl
+    import verl.workers.engine.fsdp.utils as engine_utils
 
     import training.verl_ext  # noqa: F401  (applies our patches, as VERL_USE_EXTERNAL_MODULES does in a worker)
     from training.rl import config as C
     from training.rl import train_step
+    from training.verl_ext.tests.t1_worker import trained_adapter
     from training.verl_ext.tests.test_compose import compose
     from verl.utils.config import omega_conf_to_dataclass
     from verl.workers.engine.fsdp.transformer_impl import FSDPEngineWithLMHead
 
     assert {"T1", "T11"} <= set(verl.verl_ext_patches)
+    # verl finds the GPU through nvidia-smi even with CUDA hidden, and its mesh would call cuda.set_device; the mesh
+    # plays no part in the load (as in t1_worker.py), so the test runs the same with or without a visible GPU
+    monkeypatch.setattr(engine_utils, "get_device_name", lambda: "cpu")
     os.chdir(ROOT)
-    cfg = compose()
+    cfg = compose([trained_adapter()])
     mc = omega_conf_to_dataclass(cfg.actor_rollout_ref.model)
     ac = omega_conf_to_dataclass(cfg.actor_rollout_ref.actor)
     assert ac.engine.model_dtype == "bf16"           # verl trains in fp32 when unset
@@ -87,7 +92,7 @@ def test_t1_two_ranks(tmp_path):
     import subprocess
     import sys
 
-    from training.verl_ext.tests.t1_worker import PROBE
+    from training.verl_ext.tests.t1_worker import PROBES
 
     out = tmp_path / "t1"
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONPATH": str(ROOT)}
@@ -102,9 +107,16 @@ def test_t1_two_ranks(tmp_path):
         mine = {n: v[:3] for n, v in got["tensors"].items()}
         bad = sorted(n for n in want.keys() | mine.keys() if want.get(n) != mine.get(n))
         assert got["world"] == 2 and not bad, (got["world"], len(bad), bad[:10])
-        assert got["cache_classes"] == [] and not any(v[3] for v in got["tensors"].values()), got["cache_classes"]
-    p0, p1 = ranks[0]["probe"], ranks[1]["probe"]
-    assert p1["after_rank1_wrote"] != p1["before"]              # the write happened (rank 1's own copy changed)
-    assert p0["after_rank1_wrote"] == p0["before"]              # and did not reach rank 0's
-    print(f"\nT1_TWO_RANKS {len(want)} tensors equal on both ranks and to the reference; no offload cache, nothing in "
-          f"shared memory; rank 0's {PROBE} unchanged after rank 1 added 1 to its own")
+        assert got["cache_classes"] == [] and got["control_classes"] == ["DistributedCPUCache"], got["cache_classes"]
+        assert not any(v[3] for v in got["tensors"].values())                   # nothing in shared memory
+        mapped = {v[4] for v in got["tensors"].values()} - {""}
+        assert all(perm.endswith("p") for perm in mapped), mapped               # file-backed ones: private mappings
+    for k in PROBES:
+        p0, p1 = ranks[0]["probes"][k], ranks[1]["probes"][k]
+        assert p1["after_rank1_wrote"] != p1["before"]          # the write happened (rank 1's own copy changed)
+        assert p0["after_rank1_wrote"] == p0["before"]          # and did not reach rank 0's
+    n_mapped = [sum(v[4] != "" for v in got["tensors"].values()) for got in ranks]
+    print(f"\nT1_TWO_RANKS {len(want)} tensors equal on both ranks and to the reference; no offload cache (the spy "
+          f"sees DistributedCPUCache when asked); nothing in shared memory; {n_mapped} tensors per rank in a private "
+          f"mapping of the checkpoint; rank 0's copies of {sorted(PROBES.values())} unchanged after rank 1 added 1 to "
+          f"its own")

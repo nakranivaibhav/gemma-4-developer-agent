@@ -7,12 +7,16 @@ actor_rollout_ref:
     lora_rank: 64
     lora_alpha: 128
     target_modules: '.*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)'
-    lora_adapter_path: runs/rl/e4b_v8/step_0014/adapter_out     # init adapter
+    lora_adapter_path: ${ext.harness.base_agent}/adapters/main_lora   # init adapter: the base agent's, the policy
+                                                                  # its first rollouts sample
     enable_gradient_checkpointing: true
     override_config: {attn_implementation: flex_swa_f32full}   # the actor's attention (T2); verl's default is FA2
   actor:
     strategy: fsdp2
-    fsdp_config: {model_dtype: bf16, use_torch_compile: false}   # verl compiles only its entropy, which T4 refuses
+    fsdp_config:
+      model_dtype: bf16
+      use_torch_compile: false     # verl compiles only its entropy, which T4 refuses
+      use_no_sync_for_gradient_accumulation: true   # one gradient sync per mini-batch, as ours; verl's yaml says false (T1 refuses it)
     use_torch_compile: false       # the same switch for verl's older actor
   rollout:
     name: vllm
@@ -20,19 +24,22 @@ actor_rollout_ref:
     max_model_len: 32768           # as served; verl's default would be prompt + response = 57,344
     max_num_seqs: 200              # run 9's --max-num-seqs; verl's default is 256
     max_num_batched_tokens: 2048   # vLLM 0.19.1's API-server default on GPUs under 70 GB (Kaggle L4, local 5090); verl's is 8192
+    engine_kwargs:
+      vllm:                        # run 9's server flags (rollout_server.json); verl passes them to vLLM's server last
+        tool_call_parser: gemma4
+        reasoning_parser: gemma4
+        reasoning_config: {reasoning_start_str: "<|channel>", reasoning_end_str: "<channel|>"}
+        default_chat_template_kwargs: {enable_thinking: true}
+        enable_auto_tool_choice: true
+        scheduler_reserve_full_isl: false
+        override_generation_config: {}   # requests fall back to the model's defaults, as on Kaggle; verl sets its own
 ext:
   harness:
-    base_agent: agents/rl_start_e4b_zero   # the agent folder names the model, so it lives with the model
+    base_agent: agents/rl_start_e4b_pe05   # the agent folder names the model, so it lives with the model
   # Not switches, always on (patches/actor.py): the actor loads with our trainer's loader (int4 unpacked to bf16,
   # fp32 rotary tables: T1, T14), LoRA dropout 0 (T11), FSDP2 in the trainer's dtypes with the per-layer
-  # embeddings on the CPU (T12, T13, T5), scored over the sampler's kept set without full logits (T4).
+  # embeddings on the CPU (T12, T13, T5), scored over the sampler's kept set without full logits (T4). And
+  # (patches/rollout.py): vLLM samples the whole vocabulary (V3) and serves the pushed LoRA as model main_lora,
+  # 503 before the first push (H1); a push sends the LoRA alone (W1).
   model:
     joins: {newline_runs: true, newline_version: template, eos_swap: true, args_splice: false, channel_shift: true}
-    serve:                                 # the production server's frontend flags; wired and checked in phase 2
-      tool_call_parser: gemma4
-      reasoning_parser: gemma4
-      reasoning_config: {reasoning_start_str: "<|channel>", reasoning_end_str: "<channel|>"}
-      default_chat_template_kwargs: {enable_thinking: true}
-      enable_auto_tool_choice: true
-      scheduler_reserve_full_isl: false
-      max_loras: 1

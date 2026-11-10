@@ -1,4 +1,4 @@
-"""Patches T12, T13, T5, T15 and T16 with T4's step on 2 ranks (CPU, gloo). Run by
+"""Patches T12, T13, T5, T15, T16 and T18 with T4's step on 2 ranks (CPU, gloo). Run by
 test_actor_wiring.py::test_fsdp2_two_ranks:
 
     python -m torch.distributed.run --standalone --nproc_per_node=2 -m training.verl_ext.tests.fsdp_worker TINY OUT
@@ -7,7 +7,8 @@ Each rank loads the tiny Gemma 4 as T1 leaves a model (bf16 base, fp32 LoRA) plu
 (the int4 unpacking leaves 276 of them). Rank 1 then overwrites its copy: in verl only rank 0's weights may survive.
 The patched _build_fsdp_module wraps it. Then one mini-batch trains with our step: rank 0 holds a real row and verl's
 padding row, rank 1 two real rows, so the padding row's backward must keep step with a real one. The reference is
-the same step on an unsharded copy over the three real rows. The last 2 layers reuse earlier layers' K/V (T3).
+the same step on an unsharded copy over the three real rows, with the metrics merged over ranks as verl's worker
+merges them (T18). The last 2 layers reuse earlier layers' K/V (T3).
 Writes OUT/rank<N>.json.
 """
 from __future__ import annotations
@@ -119,6 +120,24 @@ def main(tiny: Path, out: Path) -> None:
     got["grad_names_equal"] = sorted(grads) == sorted(want)
     got["grad_max"] = max(float(g.abs().max()) for g in want.values())
     got["grad_diff"] = max(float((grads[n] - want[n]).abs().max()) for n in want)
+
+    # T18: the metrics as verl's worker gathers and merges them (engine_workers.py:241, :362); rank 0's padding row
+    # reports none, so the ranks hold 1 and 2 values
+    from training.verl_ext.tests.actor_rows import unpatched
+    from verl.utils.metric.utils import Metric
+    from verl.workers import engine_workers
+
+    def merged(gather):
+        out = gather(data=res["metrics"], group=dist.group.WORLD)
+        return {k: float(Metric.aggregate_dp(v)) for k, v in out.items() if isinstance(v[0], Metric)}
+
+    got["metrics"] = merged(engine_workers.allgather_dict_into_dict)
+    got["metrics_ref"] = {k: float(v.aggregate()) for k, v in res_ref["metrics"].items() if isinstance(v, Metric)}
+    try:
+        merged(unpatched(engine_workers.allgather_dict_into_dict))
+        got["unpatched_merge_error"] = ""
+    except ValueError as e:
+        got["unpatched_merge_error"] = str(e)
 
     fresh = load(tiny)              # verl's own wrap, without T13's fsdp_ready
     try:

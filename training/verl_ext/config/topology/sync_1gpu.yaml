@@ -1,0 +1,18 @@
+# @package _global_
+# 1 GPU, take turns: generate, then train while vLLM sleeps. For tests on this machine (phase 4's live steps); the
+# settings per GPU are sync_2gpu's.
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 1
+  v1: {trainer_mode: sync}
+actor_rollout_ref:
+  rollout:
+    nnodes: 0                      # 0 = on the trainer's GPU
+    tensor_model_parallel_size: 1
+    # next to the actor on a 32 GB RTX 5090: at 0.55 vLLM ran out of memory at start; 0.50 leaves 4.27 GiB of KV
+    # cache, 46,576 tokens (phase 2, 2026-11-09)
+    gpu_memory_utilization: 0.50
+    free_cache_engine: true        # sleep during training
+    agent:
+      num_workers: 2               # verl's 8 held 12.5 GB of RAM in the smoke run; a worker's tries run as harness
+                                   # processes, so two carry a step of 64

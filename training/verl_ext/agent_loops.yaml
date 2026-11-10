@@ -1,0 +1,4 @@
+# Our agent loops, read by verl's agent-loop workers (rollout.agent.agent_loop_config_path; main.absolute_paths makes
+# the path absolute). Not a hydra group: a plain list.
+- name: swe_agent
+  _target_: training.verl_ext.agent_loop.SweAgentLoop
