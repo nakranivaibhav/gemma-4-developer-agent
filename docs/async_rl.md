@@ -1494,6 +1494,21 @@ Blocks A to F run on this machine; G is the rented box.
 - **Evals:** test_v4 on saved adapters, loaded at startup as on Kaggle, outside the training run.
 - **Done when:** resume passes; an eval of a saved adapter matches the startup-LoRA path; the long run starts on the
   user's go.
+- **Long run `e4b_long1` (user's go 2026-11-11, in progress):** started 2026-11-11 05:03Z on a rented 4x RTX 5090 Vast
+  box (instance 60158454, $2.30/h), Docker on revideo (20 slots). `separate_2p2`, config `e4b_async_v1` + recipe
+  `sc_tis` (try_rloo, n=8, temperature 0.7, lr 2e-5, no KL, token TIS 2.0, filter_groups on solved), 8 groups x 8
+  tries a step, 60 steps asked, pool `outside_train_v3_v1_l12` (train_v3 difficulty 1-2), start adapter
+  `agents/rl_start_e4b_pe05`. Reward 1 if resolved inside the 330 s Kaggle clock; nudge_mode turn (-0.5 on the
+  answer text of each nudge-drawing reply before the first submit_patch). Copies land in `runs/rl/e4b_long1_box/`
+  every 20 min (`runs/rl/longrun/minder.sh`), which stops the run at $3 of credit and destroys the box after.
+  - First 4 steps (metrics_20261111T050352Z.jsonl): step time 3,560 / 3,158 / 2,521 / 2,177 s (generation 3,032 /
+    2,399 / 1,870 / 1,641 s); score mean on the trained groups 0.39 / 0.26 / 0.45 / 0.27; response length mean
+    5,284 / 5,741 / 4,947 / 4,563 tokens; evicted 14 / 9 / 9 / 6; tokens from the previous policy 0 / 23 / 18 / 46%.
+    Step 1 needed 240 tries to fill 8 mixed groups. Generation is GPU-bound (rollout GPUs at 90-100%, revideo ~10
+    containers, load ~3).
+  - Step time is 3-5x phase 6's ~12-14 min estimate: that estimate came from 3-step runs that did not have to search
+    the pool for mixed groups (most d1-d2 tasks are all-pass or all-fail for this policy). At $2.30/h the credit on
+    hand covers ~15-20 steps, not 60.
 
 ## 10. Open questions (recommended default first)
 
