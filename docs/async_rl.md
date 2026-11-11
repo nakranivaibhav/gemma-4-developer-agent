@@ -1551,6 +1551,11 @@ Blocks A to F run on this machine; G is the rented box.
     1.5-3x the chunk, pull its images, run its tries with the eval's own rollout, remove the images it pulled (never
     one that was there before). First chunk: 15 images in 2 min, 26 GB on disk (x1.5). Each probe and after.sh now run
     the Kaggle part (eval.sh, OIDS=) then the outside part (`<name>_out`); sub09's halves: 55/236 Kaggle, 25/164 outside.
+  - Step 10 outside half (2026-11-11T18:33Z, 2 h, 0 pulls failed, 0 excluded, every pulled image removed): 23/162
+    (14.2%) vs sub09 25/164 (15.4% per task); paired delta -1.2 pts, 90% CI [-6.8, +4.3], 10 tasks better, 11 worse.
+    Both halves, 200 tasks: step 10 66/400 (16.5%) vs sub09 80/400 (20.0%); paired delta -3.5 pts, 90% CI [-6.8, -0.3],
+    P(step 10 > sub09) = 0.03. The drop is on the Kaggle repos (-5.0); the outside tasks, the kind the run trains on,
+    are level.
 
 ## 10. Open questions (recommended default first)
 
