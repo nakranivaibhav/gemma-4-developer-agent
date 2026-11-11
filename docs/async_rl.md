@@ -1539,6 +1539,15 @@ Blocks A to F run on this machine; G is the rented box.
     x 2 tries, Kaggle clock, `agents/rl_start_e4b_pe05`, model on this machine's 5090, sandboxes on revideo, 32 at
     once); step 60 is `after.sh`. Monitor only, no checkpoint is picked by them. Comparator: sub09 = step 0, 80/400.
     Speed: 34 tries in the first 40 min, so ~8 h a probe at 32 at once.
+  - Step 10 probe (2026-11-11T16:05Z, 3 h): the 162 outside tries all ended "image ... is not local": revideo holds
+    none of the 81 outside test images and the eval does not pull (the run's image manager does, for train tasks
+    only). Kaggle half, 119 tasks x 2: step 10 43/238 (18.1%) vs sub09 55/236 (23.3%, runs/rl/pe_05_gate); paired
+    per task, delta -5.0 pts, 90% CI [-8.8, -1.3], P(step 10 > sub09) = 0.01, 8 tasks better, 18 worse. Same gap
+    without the clock (resolved at any time 18.1% vs 23.1%); tries run longer (mean 148 vs 120 Kaggle-s, 17.8 vs 15.3
+    tool calls). The run trains on outside tasks only (kaggle_frac 0). Monitor only; the run continues as agreed.
+  - From step 20, the probes and after.sh score the Kaggle tasks only (OIDS=, as the 12B and 31B pe05 evals); the
+    outside half needs the 81 images pulled on revideo first, room for which is short while the run's images are there
+    (235 GB free, 150 GB floor).
 
 ## 10. Open questions (recommended default first)
 
