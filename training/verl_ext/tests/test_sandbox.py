@@ -197,7 +197,23 @@ def fake_ssh(monkeypatch):
     FakeSsh.started, FakeSsh.exit_code = [], None
     monkeypatch.setattr(sandbox.subprocess, "Popen", FakeSsh)
     monkeypatch.setattr(sandbox, "socket_path", fake_socket_path)
-    return FakeSsh
+    monkeypatch.setattr(sandbox.Tunnel, "keep", lambda self, every_s=10: None)   # its own test below: a keeper
+    return FakeSsh                                       # outliving the test would run the real ssh
+
+
+def test_the_keeper_reopens_a_dead_ssh_until_close(monkeypatch):
+    """Tunnel.keep: an ssh that exited is reopened (ensure) while the tunnel is wanted; close ends the loop."""
+    t = sandbox.Tunnel.__new__(sandbox.Tunnel)
+    t.wanted, t.proc, t.host = True, None, "h"
+    calls = []
+
+    def ensure():
+        calls.append(1)
+        if len(calls) == 2:
+            t.wanted = False                             # close() at exit
+    t.ensure = ensure
+    sandbox.Tunnel.keep(t, every_s=0.01)                # returns once wanted is False
+    assert len(calls) == 2
 
 
 def test_tunnel_opens_keeps_and_reopens(monkeypatch, fake_ssh):

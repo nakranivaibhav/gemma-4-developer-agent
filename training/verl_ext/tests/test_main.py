@@ -62,3 +62,29 @@ def test_hydra_writes_in_the_run_folder():
         cfg = hydra_compose(config_name="e4b_async_v1", overrides=["trainer.default_local_dir=runs/rl/x"],
                             return_hydra_config=True)
     assert OmegaConf.select(cfg, "hydra.run.dir") == "runs/rl/x/hydra"
+
+
+
+def test_a_stopped_watchdog_lets_the_job_clean_up(tmp_path):
+    """The watchdog stops a run with SIGINT first, so main's finally (ray.shutdown, the container clear) runs; a
+    SIGTERM is taken by Ray's crash handler in the driver and the finally never runs (blockg_sigterm, 2026-11-10)."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    from training.verl_ext.tests.conftest import ROOT
+
+    log, marker = tmp_path / "job.log", tmp_path / "job.done"
+    job = "import time\nprint('ready', flush=True)\ntry:\n    time.sleep(60)\nfinally:\n    print('cleared', flush=True)\n"
+    w = subprocess.Popen([sys.executable, str(ROOT / "tools/run_with_watchdog.py"), "--log", str(log), "--marker",
+                          str(marker), "--poll-seconds", "0.2", "--", sys.executable, "-c", job],
+                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))   # as `nohup ... &` does
+    deadline = time.time() + 30
+    while "ready" not in (log.read_text() if log.exists() else "") and time.time() < deadline:
+        time.sleep(0.1)
+    w.send_signal(signal.SIGTERM)
+    assert w.wait(timeout=30) == 128 + signal.SIGTERM
+    text = log.read_text()
+    assert "cleared" in text and "WATCHDOG_STOPPED" in text and marker.exists()

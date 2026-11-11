@@ -14,8 +14,10 @@ FSDP2 on 2 GPUs, and the max-row memory test on a GPU without a desktop). Phase 
 block C, review fixes applied and rerun). Phase 3 passes (2026-11-10, block D: replay on the CPU, one task x 8 tries
 live on this GPU and local Docker, and on Docker on an EC2 host; review fixes applied and rerun). Phase 4 in
 progress (block E: advantage per try and one step per batch built and tested; both GPU equivalence tests pass
-2026-11-10; the 3-step live sync run passed 2026-11-10, and serve parity on its step-3 adapter). Phase 5 in progress
-(block F: H2, H4 and M1 built and reviewed, their CPU tests and H2's GPU test pass 2026-11-10; the async runs next). Phases 6-7 are design only. Reason (user): "2.5 days is too long for real signal to
+2026-11-10; the 3-step live sync run passed 2026-11-10, and serve parity on its step-3 adapter). Phase 5 done on one GPU
+(block F, 2026-11-10: H2, H4, M1 reviewed; 3-step colocate_async run and live resume pass). Phase 6 run on a rented
+4x RTX 5090 box (block G, 2026-11-10: `sync_4gpu` and `separate_2p2` 3 steps each, clean; W3 pushes the LoRA over
+nccl; measured times in 4.1). Phase 7: resume passes; the long run waits for the user's go. Reason (user): "2.5 days is too long for real signal to
 come in" for a long no-penalty run on the sync loop.
 
 Changes:
@@ -468,6 +470,21 @@ up). Phase 6 replaces them with measurements.
 Read: on 2 GPUs, taking turns beats splitting, because both halves get both GPUs. Splitting pays on 4+ GPUs, and only
 if rollouts do not scale with GPUs.
 
+Measured (block G, 2026-11-10, 8 tasks x 8 tries a step, task containers on revideo with 20 slots; seconds per step,
+steps 1 / 2 / 3; full numbers in phase 6):
+
+| run | layout | step | generate | actor update | weight push |
+|---|---|---|---|---|---|
+| `blockf_async3e` | colocate_async, 1 GPU (this machine) | 1,686 / 2,176 / 3,033 | 949 / 1,394 / 2,244 | 734 / 781 / 786 | - |
+| `blockg_s4` | `sync_4gpu` | 1,311 / 1,185 / 1,177 | 970 / 869 / 919 | 328 / 312 / 255 | 1.5-1.8 |
+| `blockg_2p2` | `separate_2p2` | 1,517 / 678 / 807 | 1,034 / 291 / 331 | 477 / 383 / 471 | 2.5-2.7 |
+
+Read: rollouts did not scale with GPUs (generation 870-970 s on 4 GPUs against 949 s on 1, as the slow tries and the
+20 revideo slots set it), so splitting wins: after its first step `separate_2p2` runs a step in 680-810 s, 1.5-1.7x
+faster than `sync_4gpu`, because training (2 GPUs, 380-480 s) overlaps the next batch's generation. In `separate_2p2`
+"generate" is the wait for the batch after training, not the whole rollout. The block F run was held at 11 tries by
+the RAM floor of that time, so its generation time is high.
+
 A new combination is one small file: the mode, the trainer GPU count, the rollout GPU count. Combinations that need
 code edits: tensor parallel > 1 (the 31B), more than one node, mixed GPU types.
 
@@ -785,6 +802,7 @@ All in `training/verl_ext/patches/`, one file per verl part (`rollout.py`: V, H;
 | H3 | proxy asks for 65 processed top log-probs with V5's cut and `return_tokens_as_token_ids: true`, and reads each entry's id from its `token_id:N`; a value at or below -9999 is outside S (-inf, or at a forced close in a batch of 8 or more rows a finite log-prob near -1.4e9, 2.2) | kept set and score centering; chat's top log-prob entries carry text only, which does not map back to one id; vLLM's server writes -inf as -9999 (`serving.py:1672,1726`). Built 2026-11-10: `training/verl_ext/proxy.py`, one proxy per try in front of its pinned replica, writing log_proxy's LOG_PROXY_FULL format (it does not import `log_proxy.py`, which reads its arguments at import); it holds H1's 503 until the push and stops the try on a refused connection or an EngineDeadError; `test_proxy.py` | S (cost measured in phase 2) | 3 |
 | W1 | the weight push sends the LoRA only, with its peft_config. Phase 2: a push that would send the base (`base_sync_done=False`, or `model.lora.merge`) raises before anything moves; phase 5: the nccl path sends the LoRA | the nccl path calls `get_per_tensor_param()` with `base_sync_done=False` (`engine_workers.py:809-817`, `transformer_impl.py:981`): it sends the bf16 base without the LoRA, and no peft_config, into the int4 server. Only the naive path pushes the LoRA (`engine_workers.py:840`). Built 2026-11-09 for the naive path, `test_actor_wiring.py test_push_sends_lora_only`; the pushed LoRA serves bitwise what run 9's server serves with the adapter loaded from disk, with vLLM's LoRA kernel summing in one order on both (`test_serve_parity.py`, 2.2) | S | 2 (naive), 5 (nccl) |
 | W2 | the actor gets no quantizer for the weights it pushes; a `rollout.quantization` override is refused | for a base with a compressed-tensors `quantization_config`, verl's worker builds one at init to quantize a pushed base (`engine_workers.py:733-740`), and its FSDP engine refuses it: `NotImplementedError ... does not support trainer-side rollout quantization`, the first live start (2026-11-09). Only the LoRA is pushed (W1), so it would never run; an override would re-quantize the served model. Test: `test_actor_wiring.py test_no_rollout_quantizer` | S | 2 |
+| W3 | separate_async pushes the LoRA alone over the checkpoint engine | verl's disaggregated push asks the actor for every weight (`engine_workers.py:816`), which W1 refuses, and its receiver (`CheckpointEngineWorker.update_weights`) loads what arrives as base weights: `blockg_2p2` stopped at its first push (2026-11-10). The actor sends the LoRA tensors (base_sync_done=True, as the naive push), the receiver passes base_sync_done=True and the LoraConfig read from `model.lora_adapter_path`, so vLLM swaps the adapter and keeps its int4 base; naive, delta, full-model and merge pushes stay verl's. Test: `test_lora_push.py` (CPU); live: block G `separate_2p2` | S | 6 |
 | T6 | `channel_shift` targets: T4 reads the hidden state `back` positions before the target (`src = i - back[i+1]`, as `training/rl/logprob.py`), from a per-row field the agent loop fills (built 2026-11-10: `back` in each row's extra_fields, made a tensor by T9, which checks it has one entry per token) | verl scores target i+1 from position i only | S | 1 (scorer), 3 (the field) |
 | T9 | kept-set heads in multi-turn rows | verl raises ValueError when a row with heads has `num_turns > 2` (`agent_loop.py:168`, "supports the single-turn agent loop only"); our tries have many turns. Built 2026-11-10 (`patches/agent_loop.py`, a wrap of `AgentLoopOutput.as_dict`): the check sees a turn count of at most 2 while the row has heads, the result keeps the real count; `test_agent_loop_replay.py test_agent_loop_outputs` | S | 3 |
 | D1 | task deck: a verl dataset + a Ray actor for retire, lanes and prefetch hints. Phase 3 part built 2026-11-10 (`training/verl_ext/deck.py`, `data.custom_cls`): the pool in run 9's sampler's shuffled order, dealt by verl's sequential sampler, the train-only checks again at load; a config asking for retire, Kaggle tasks or another order is refused until phase 5; `test_tasks.py`. Image prefetch built 2026-11-10 (`training/verl_ext/images.py`, `test_images.py`): a try's image is pulled before it takes its slot (one pull per image, run 9's 3 attempts), the next `ext.sandbox.prefetch` deck tasks' images in the background, the run's own images removed oldest-used first below the disk floor + 15 GB (never one a container uses, one used in the last 2 h, or one the host had before), and at the end where the sandbox asks (`remove_pulled_images`, revideo) | verl's prompt sampler is random or sequential only (`verl/trainer/ppo/utils.py:140`) | M | 3 (order), 5 (retire, lanes, prefetch) |
@@ -811,6 +829,13 @@ Run 9 (`rl_e4b_v9`, 2x RTX 5090, E4B, 32 mixed groups x 8 tries), from `runs/rl/
 The trainer is the slower half: 1.65 M tokens per step on average in 2,614 s, about 630 tokens/s. The PLE offload and
 the full-logit kept-set scoring are part of that. Training on 2 GPUs (FSDP2) and the chunked scorer (T4) are the two
 levers; both help sync and async alike. Topology estimates are in 4.1.
+
+Re-prefill after a push, measured in phase 5 (`blockf_async3c` and `3e`, colocate_async, 2026-11-10): a call cut by
+an actor update is sent again on the new version and its whole prompt is prefilled again (H2). Per step: 26 calls
+and 281,910 tokens with 64 slots (3c, step 1), 6 calls and 41,097 tokens with 11 tries running (3e step 1), 1 call
+and 12,687 tokens (3e step 2). At an assumed ~10k prefill tokens/s (not measured here) that is 1-30 s per step
+against a 16-51 min step: small next to generation, so the KV cache is not kept across pushes (risk 4 stays closed unless a
+larger batch shows otherwise).
 
 ## 8. Risks and checks
 
@@ -1325,7 +1350,7 @@ Blocks A to F run on this machine; G is the rented box.
 - **Then:** 3 steps in each async mode.
 - **Done when:** the tests pass; the staleness histogram holds only 0-4; per-bucket metrics are logged; the re-prefill
   time after a push is measured and written into section 7.
-- **Status 2026-11-10 (block F, in progress):**
+- **Status 2026-11-10 (block F, done on one GPU):**
   - Built: H2, H4, M1 (section 6 rows). Versions: verl's server starts at version 0 with the push at the trainer's
     init (`on_init_end`, all three modes), and step g pushes version g at its end, so a token sampled for step g's
     batch under the newest policy has staleness (g - 1) - version = 0; sync rows are all 0.
@@ -1396,6 +1421,17 @@ Blocks A to F run on this machine; G is the rented box.
     as a group with rows stay counted; `try_label` takes 5-digit steps; `watch_actors` also ignores RAY_KILL
     (verl's transfer_queue.close() kills its actors at every run end); main's cleanup survives a late
     KeyboardInterrupt; the tunnel keeper stops for good at exit only, ssh gets ConnectTimeout=20.
+  - Results (2026-11-10, colocate_async on one RTX 5090, containers on revideo, 8 tasks x 8 tries a step):
+    `blockf_async3e` ran 3 steps clean: 0 harness errors, 0 containers left on revideo. Step 1: 136 tries started,
+    55 solved, 10 tries spanning two versions with 6 calls resent (41,097 re-prefill tokens); step 2: 64 trained, 23
+    solved, 2 spanning, 1 resent (12,687 tokens). Staleness held 0-1: tokens from the previous version were 20.7% of
+    step 2's batch and 12.8% of step 3's, with k3 0.000604 / 0.000598 and ESS 0.99879 / 0.99881 against 0.000599 /
+    0.000620 and 0.99882 / 0.99878 for current-version tokens (one LoRA update moves the policy less than the
+    trainer-vLLM numeric gap). Step times 1,686 / 2,176 / 3,033 s (generation 949 / 1,394 / 2,244, actor update
+    734 / 781 / 786): generation was held at 11 tries by the old local RAM floor (32 GB). Live resume
+    (`test_resume.py -k live`, 27 min): killed 20 s after checkpoint 1 with 10 containers running; the relaunch
+    trained step 2 on the next deck task with 1 in-flight group restored, and left no container. `separate_async`
+    1+1 needs two GPUs and moves to block G. Phase 5 is done on one GPU.
   - Caveat for phase 6: when a hybrid replica of `separate_async` switches to training, verl aborts its calls with
     `reject_request=True` (`_rejecting`), so verl's own calls are turned away and go to another replica; ours wait at
     the gate, so a try pinned to a hybrid replica waits until that replica serves again.
@@ -1409,6 +1445,41 @@ Blocks A to F run on this machine; G is the rented box.
 - **Done when:** a 3-step `separate_2p2` run with Docker on the EC2 host; cleanup by run label leaves no containers; measured
   times replace the estimates in 4.1.
 - **Needs:** a rented 4-GPU box and the EC2 Docker host (both pre-approved 2026-11-09; price stated when renting).
+- **Status 2026-11-10 (block G):** one rented Vast box (4x RTX 5090, 384 vCPU, 1 TB RAM, Taiwan, $2.92/h; the
+  first rent, a $2.24/h box, failed with a host Docker error and was destroyed), task containers on revideo (the
+  user's choice for block G, reversing EC2), reached over an ssh key added to revideo for this run only.
+  - Setup is one script: `training/verl_ext/env/vast_setup.sh <user@host> <port>` (code, harness env, envs/verl, the
+    sandbox hook, the E4B weights and the start adapter from this machine, the outside rows, a static docker client,
+    the revideo socket check). The first `blockg_s4` launch had no sandbox hook (`kits/swe-agent/sandbox/setup.py`
+    is gitignored and built by `build_hook.py`): every try exited at once with `harness_exit` 0 and no container.
+    The script now builds it, and `agent_loop.check_harness` refuses to start without it.
+  - `blockg_s4` (`sync_4gpu`, 3 steps): 0 harness errors, 0 containers left. Tries 80 / 64 / 80, solved 37 / 32 /
+    29; k3 0.0006 and ESS 0.9988-0.9989 every step (all tokens current, as sync must be).
+  - `blockg_2p2` (`separate_2p2`, 3 steps) first stopped at the first push: verl's disaggregated push sends every
+    weight (W1 refused it). Patch W3 (section 6) sends the LoRA alone; two live fixes followed: the config goes to
+    vLLM as a dict (`PEFTHelper.from_dict`; the naive push sends `peft_config.to_dict()`), and the merge flag is read
+    from the engine's model config (a trainer-only `DetachActorWorker` has no `peft_merge`). Then 3 steps clean: 0
+    harness errors, 0 containers left (8 in-flight tries of the last step removed at the end). Tries 128 / 80 / 64,
+    solved 54 / 38 / 24; step 2 had 15 tries spanning two versions, 8 calls resent (63,649 re-prefill tokens).
+    Tokens one version old were 72.7% of step 2's batch and 82.5% of step 3's, k3 0.0006 / 0.0007 and ESS 0.9989 /
+    0.9987, against 0.0005 / 0.0006 for current tokens.
+  - The push is real (`blockg_2p2_lr`, 2026-11-10): the start adapter is all zeros (lora_B max 0.0) and one step at
+    lr 2e-5 moves the policy less than the trainer-vLLM gap, so k3 cannot tell a pushed adapter from a stale one.
+    With lr 2e-3 (100x), step 1 (zero adapter) solved 56 of 136 tries; every step-2 try sampled after the push of
+    version 1 broke: 224 tries, 0 solved, 153 at the Kaggle clock cut, 8.1M tokens. vLLM served the pushed LoRA.
+  - Stopping a run: a SIGTERM to the watchdog used to kill it alone (the job ran on, no marker). Now it stops the
+  job's process group with SIGINT, then SIGTERM after 120 s, then SIGKILL, and touches the marker. SIGINT first,
+  because Ray's crash handler in the driver takes SIGTERM and dies without main's finally (`blockg_sigterm`: 20
+  containers left on revideo); and the watchdog gives its job SIGINT back, as a job started under `nohup ... &` from
+  a script inherits it ignored (the second try: 18 left). Leftovers of all three were removed by run label. Test:
+  `test_main.py` (watchdog started with SIGINT ignored); live, the third try stopped in 60 s and its own clear
+  removed all 20 containers ("verl_ext: at the end: 0 harness(es) killed, 20 container(s) removed").
+  - revideo held up: spot reads during the runs showed 14-20 of our containers at ~2 GB used of 31 GB (most tries
+    sit idle waiting for the model), so `try_ram_gb: 1.0` is generous; not measured under a full test load.
+  - Not run in block G: `sync_2gpu`, `colocate_2gpu` and `separate_1p1` on GPU pairs, trainer sharded vs replicated,
+    resume on the box, `test_memory_at_max_train_tokens`. Reopen if the long run's box has 2 GPUs.
+  - For the long run (the user's go): `separate_2p2`, ~12-14 min a step at 8 x 8 tries on this box (~$0.65 a step);
+    more revideo slots or tries per step move the generation side, more trainer GPUs the update side.
 
 ### Phase 7. Resume, evals, the long run
 

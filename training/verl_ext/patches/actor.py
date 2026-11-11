@@ -342,3 +342,82 @@ def no_rollout_weight_quantizer() -> None:
         mod.dispatch_rollout_weight_quantizer = mark(dispatch_rollout_weight_quantizer, orig, "W2")
 
     when_imported("verl.workers.engine_workers", apply)
+
+
+def registered_like(new, orig):
+    """verl's @register keeps its dispatch settings on the function; a wrapper of a worker method needs them too."""
+    from verl.single_controller.base.decorator import MAGIC_ATTR
+
+    setattr(new, MAGIC_ATTR, getattr(orig, MAGIC_ATTR))
+    return new
+
+
+@patch("W3")
+def push_lora_over_checkpoint_engine() -> None:
+    """separate_async pushes the LoRA alone over the checkpoint engine (nccl), as the naive push does in place.
+
+    verl's disaggregated push asks the actor for every weight (engine_workers.py:816, get_per_tensor_param() with
+    base_sync_done=False), which W1 refuses, and its receiver loads what arrives as base weights
+    (checkpoint_engine/base.py CheckpointEngineWorker.update_weights, no peft_config). blockg_2p2 stopped there at its
+    first push (2026-11-10). Here the actor sends the LoRA tensors (base_sync_done=True: the same tensors and names the
+    naive push hands vLLM) and the receiver hands them on with base_sync_done=True and the adapter's LoraConfig, read
+    from model.lora_adapter_path (the actor's is PeftModel.from_pretrained of that folder, T11), so vLLM swaps its LoRA
+    (update_weights_from_ipc: remove_lora, add_lora) and keeps its int4 base. The naive and delta paths, a full model
+    and model.lora.merge go to verl's code unchanged (W1 still guards those). Test: test_actor_wiring.py.
+    """
+    def sender(mod: ModuleType) -> None:
+        orig = mod.ActorRolloutRefWorker.update_weights
+
+        async def update_weights(self, global_steps: int = None, mode: str = "auto"):
+            backend = mode if mode != "auto" else self.config.rollout.checkpoint_engine.backend
+            engine = self.actor.engine
+            merge = engine.model_config.lora.get("merge", False)  # peft_merge is set only on workers with a rollout
+            if backend in ("naive", "delta_sharded") or not engine._is_lora or merge:      # (DetachActorWorker has none)
+                return await orig(self, global_steps=global_steps, mode=mode)
+            params, _ = engine.get_per_tensor_param(base_sync_done=True)
+            metrics = await self.checkpoint_engine.send_weights(params, global_steps=global_steps)
+            if engine.is_param_offload_enabled:
+                engine.to("cpu", model=True, optimizer=False, grad=False)
+            return metrics or {}
+
+        mod.ActorRolloutRefWorker.update_weights = mark(registered_like(update_weights, orig), orig, "W3")
+
+    def receiver(mod: ModuleType) -> None:
+        orig = mod.CheckpointEngineWorker.update_weights
+
+        async def update_weights(self, global_steps: int = None):
+            lora = lora_config_of(self.model_config)
+            if lora is None:
+                return await orig(self, global_steps=global_steps)
+            weights = self.checkpoint_engine.receive_weights(global_steps=global_steps)
+            await self.server_adapter.update_weights(
+                weights, global_steps=global_steps, peft_config=lora, base_sync_done=True,
+                wire_format=getattr(self.checkpoint_engine, "wire_format", "named_tensors"))
+
+        mod.CheckpointEngineWorker.update_weights = mark(registered_like(update_weights, orig), orig, "W3")
+
+    when_imported("verl.workers.engine_workers", sender)
+    when_imported("verl.checkpoint_engine.base", receiver)
+
+
+def lora_config_of(model_config):
+    """The actor's LoraConfig (PeftModel.from_pretrained of model.lora_adapter_path) as the dict the naive push sends
+    vLLM (get_per_tensor_param: peft_config.to_dict(); vLLM's PEFTHelper.from_dict needs a dict), or None without a
+    LoRA or with model.lora.merge. A LoRA built from lora_rank alone has no folder to read it from: refused."""
+    lora = model_config.get("lora", {}) or {}
+    if lora.get("merge", False) or not (model_config.get("lora_rank", 0) or model_config.get("lora_adapter_path")):
+        return None
+    path = model_config.get("lora_adapter_path")
+    if not path:
+        raise RuntimeError("verl_ext W3: a LoRA pushed over the checkpoint engine needs model.lora_adapter_path "
+                           "(its LoraConfig is read from there)")
+    cached = getattr(model_config, "_verl_ext_lora", None)
+    if cached is None:
+        from peft import LoraConfig, TaskType
+
+        cfg = LoraConfig.from_pretrained(path)
+        if isinstance(cfg.task_type, str):              # as verl's engine does to the actor's copy
+            cfg.task_type = TaskType.CAUSAL_LM
+        cached = cfg.to_dict()
+        object.__setattr__(model_config, "_verl_ext_lora", cached)
+    return cached

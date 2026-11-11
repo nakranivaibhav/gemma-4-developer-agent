@@ -2,7 +2,9 @@
 # Block G: set up a rented Vast GPU box from THIS machine (docs/async_rl.md section 9). Docker stays on revideo; the box
 # runs the trainer and vLLM only, so it can be a Vast container (no Docker needed on it).
 #   1. code + a .env.box with the R2 keys only (push_code.sh gpu)
-#   2. on the box: harness env, model weights, zero-init adapter (box_setup.sh gpu), then envs/verl (build_env.sh)
+#   2. on the box: harness env, the E2B weights and zero-init adapter (box_setup.sh gpu), envs/verl (build_env.sh),
+#      the sandbox hook (build_hook.py; every try exits at once without it); then from here the E4B weights and
+#      the start adapter (on no R2 bucket; the adapter is gitignored)
 #   3. the pool's outside rows, test ids and code graphs (push_outside.py)
 #   4. the Docker client only (a static build from download.docker.com: the box runs no Docker engine), then a check
 #      that the box reaches revideo's Docker through an ssh socket forward. Access: a throwaway key made on the box,
@@ -21,8 +23,13 @@ say() { echo "BLOCKG $* $(date -u +%H:%M:%SZ)"; }
 
 say "push code"; bash kits/swe-agent/remote/push_code.sh "$HOST" "$PORT" gpu
 say "box setup + envs/verl"
-$SSH "$HOST" "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh gpu && bash training/verl_ext/env/build_env.sh" \
+$SSH "$HOST" "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh gpu && bash training/verl_ext/env/build_env.sh \
+  && envs/harness/bin/python -I kits/swe-agent/sandbox/build_hook.py" \
   > runs/logs/blockg_setup.log 2>&1 || { say "FAILED on the box: runs/logs/blockg_setup.log"; exit 1; }
+say "E4B weights + start adapter"
+for d in data/external/models/gemma-4-e4b-it-qat-w4a16-ct agents/rl_start_e4b_pe05/adapters/main_lora; do
+  rsync -aL --partial --mkpath -e "$SSH" "$d/" "$HOST:/root/gm/$d/"
+done
 say "push outside rows"
 envs/harness/bin/python -I kits/swe-agent/remote/push_outside.py --jsonl "$ROWS" --graphs-only "$SSH" "$HOST" /root/gm "$POOL"
 say "gpus"; $SSH "$HOST" "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader"

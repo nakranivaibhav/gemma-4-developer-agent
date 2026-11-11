@@ -91,6 +91,9 @@ def check_harness(config) -> None:
     if has_search != bool(h.search_similar_code):
         raise ValueError(f"ext.harness.search_similar_code is {h.search_similar_code}, {h.base_agent} "
                          f"{'lists' if has_search else 'does not list'} the tool")
+    hook = ROOT / "kits/swe-agent/sandbox/setup.py"   # run_tasks.py's HOOK: without it every try exits at once
+    if not hook.exists():                           # (blockg_s4's first launch, 2026-11-10), and T22 needs 64 groups
+        raise FileNotFoundError(f"{hook} not found: python -I kits/swe-agent/sandbox/build_hook.py")
 
 
 def harness_env(config, run_id: str, port: int, out: Path, step: int, task_file: Path) -> dict[str, str]:

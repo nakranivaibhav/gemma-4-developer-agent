@@ -210,6 +210,8 @@ TARGETS = {
     "H4": [("vllm.entrypoints.openai.chat_completion.serving", "OpenAIServingChat.chat_completion_full_generator")],
     "W1": [(ENGINE, "FSDPEngine.get_per_tensor_param")],
     "W2": [("verl.workers.engine_workers", "dispatch_rollout_weight_quantizer")],
+    "W3": [("verl.workers.engine_workers", "ActorRolloutRefWorker.update_weights"),
+           ("verl.checkpoint_engine.base", "CheckpointEngineWorker.update_weights")],
 }
 
 

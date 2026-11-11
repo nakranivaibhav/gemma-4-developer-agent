@@ -176,12 +176,12 @@ class Tunnel:
         for path in remove_stale_sockets(host):
             log.warning("verl_ext sandbox: removed %s, left by a process that is gone", path)
         atexit.register(self.close)
-        threading.Thread(target=self.keep, daemon=True).start()
 
     def keep(self, every_s: float = 10) -> None:
         """Reopen an ssh that has exited, also while no try enters a slot (ensure runs at a slot's entry only), so a
-        drop costs the tries running through it, not every try after them (block F review)."""
-        while True:
+        drop costs the tries running through it, not every try after them (block F review). From the first open
+        until close."""
+        while self.wanted:
             time.sleep(every_s)
             if self.wanted and not self.alive():
                 try:
@@ -215,7 +215,9 @@ class Tunnel:
 
     def open(self) -> None:
         self.stop_ssh()
-        self.wanted = True
+        if not self.wanted:
+            self.wanted = True
+            threading.Thread(target=self.keep, daemon=True).start()
         self.opens += 1
         self.proc = subprocess.Popen(
             ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ExitOnForwardFailure=yes",
