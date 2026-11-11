@@ -1477,7 +1477,13 @@ Blocks A to F run on this machine; G is the rented box.
   - revideo held up: spot reads during the runs showed 14-20 of our containers at ~2 GB used of 31 GB (most tries
     sit idle waiting for the model), so `try_ram_gb: 1.0` is generous; not measured under a full test load.
   - Not run in block G: `sync_2gpu`, `colocate_2gpu` and `separate_1p1` on GPU pairs, trainer sharded vs replicated,
-    resume on the box, `test_memory_at_max_train_tokens`. Reopen if the long run's box has 2 GPUs.
+    resume on the box. Reopen if the long run's box has 2 GPUs.
+  - `test_memory_at_max_train_tokens` passed on this machine's RTX 5090 on 2026-11-11, with the desktop down to
+    590 MiB (31,385 MiB free): verl's actor peaks at 30.25 GB allocated and 31.29 GB reserved at the 28,672-token
+    row (our trainer: 29.97 / 30.56), 0.01 GB to spare (runs/logs/memtest_max_tokens_20261111.log). A one-GPU
+    run, so no NCCL weight sync was on; a trainer GPU in `separate_2p2` also holds the sync's buffers. Block G's
+    runs set max_train_tokens 28,672 and none ran out of memory (no row at the cap was checked for); if the long
+    run does, cap rows lower.
   - For the long run (the user's go): `separate_2p2`, ~12-14 min a step at 8 x 8 tries on this box (~$0.65 a step);
     more revideo slots or tries per step move the generation side, more trainer GPUs the update side.
 
