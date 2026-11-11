@@ -514,6 +514,17 @@ code edits: tensor parallel > 1 (the 31B), more than one node, mixed GPU types.
 - Supported: one GPU box running trainer and rollout, plus any number of Docker hosts over ssh.
 - Deferred: trainer on one box and rollout on another. verl wants one Ray cluster, and Vast boxes sit behind NAT with
   random ports; it would need an overlay network. Revisit if one box is too small.
+- Next runs (user, 2026-11-11: "4 x 5090 and h100 for the train", Docker on EC2 or revideo; proposed, not built):
+  - The e4b_long1 numbers it starts from: a step is ~34 min, ~24 of them the trainer waiting for 8 mixed groups from
+    2 vLLM GPUs and ~10 the update; the vLLM GPUs generate without pause (phase 7).
+  - 4x RTX 5090 generating + 1 H100 training means two Vast machines: the deferred case above. The LoRA push is small
+    (558 MB fp32 adapter), but verl's nccl checkpoint engine and Ray need both boxes in one cluster through NAT. The
+    H100's 80 GB ends the 0.01 GB margin of a one-GPU trainer at 28,672 tokens (phase 6); whether one H100 updates as
+    fast as two 5090s (~10 min) is unmeasured.
+  - With what is built: one 8x RTX 5090 box, 6 generating + 2 training, a new topology file only. Generation ~3x, a
+    batch in ~11 min, update ~10 min: ~11-12 min a step.
+  - Docker: ~60 slots at 6 vLLM GPUs (20 now at 2). revideo (16 vCPU, 31 GB, shared) runs 20 at load ~2-5, but at up
+    to 4 GB a try (4.2) 60 slots outgrow its RAM: an EC2 Docker host near the GPU box (block D ran on one) for that size.
 
 ## 5. YAML layout
 
@@ -1476,8 +1487,8 @@ Blocks A to F run on this machine; G is the rented box.
   removed all 20 containers ("verl_ext: at the end: 0 harness(es) killed, 20 container(s) removed").
   - revideo held up: spot reads during the runs showed 14-20 of our containers at ~2 GB used of 31 GB (most tries
     sit idle waiting for the model), so `try_ram_gb: 1.0` is generous; not measured under a full test load.
-  - Not run in block G: `sync_2gpu`, `colocate_2gpu` and `separate_1p1` on GPU pairs, trainer sharded vs replicated,
-    resume on the box. Reopen if the long run's box has 2 GPUs.
+  - Not run in block G: `sync_2gpu`, `colocate_2gpu` and `separate_1p1` on GPU pairs, trainer sharded vs replicated.
+    Reopen if the long run's box has 2 GPUs. Resume on the box ran live in the long run (phase 7, 2026-11-11).
   - `test_memory_at_max_train_tokens` passed on this machine's RTX 5090 on 2026-11-11, with the desktop down to
     590 MiB (31,385 MiB free): verl's actor peaks at 30.25 GB allocated and 31.29 GB reserved at the 28,672-token
     row (our trainer: 29.97 / 30.56), 0.01 GB to spare (runs/logs/memtest_max_tokens_20261111.log). A one-GPU
@@ -1519,6 +1530,15 @@ Blocks A to F run on this machine; G is the rented box.
     `training/verl_ext/pools/outside_train_v3_d1.txt` (`training/verl_ext/make_pool.py`: the l12 pool's difficulty 1
     tasks minus those this run found uniform; 2,183 tasks on 2026-11-11, rebuilt when the run ends), passed by
     `POOL=` to the launch. Expected: ~12.5 tasks dealt per 8 mixed groups instead of ~17.
+  - Stop and resume after step 11 (2026-11-11): a pool-switch job started in error (the user had kept the pool as is)
+    stopped the run at 13:40Z, right after step 11's checkpoint; the job was cancelled before it relaunched. The run
+    was resumed at 13:43Z on the same pool (`RESUME=1`, verl `resume_mode: auto`): rank 0 and 1 loaded the step-11
+    LoRA, optimizer, rng and lr scheduler, and the TransferQueue state; step 12 took 2,313 s with the restart in it.
+    Lost: step 12's in-flight tries (72 try folders from before the stop). This is the first resume on the box.
+  - Test probes (user, 2026-11-11): `runs/rl/longrun/probe.sh` scores steps 10, 20, 30, 40, 50 on test_v4 (200 tasks
+    x 2 tries, Kaggle clock, `agents/rl_start_e4b_pe05`, model on this machine's 5090, sandboxes on revideo, 32 at
+    once); step 60 is `after.sh`. Monitor only, no checkpoint is picked by them. Comparator: sub09 = step 0, 80/400.
+    Speed: 34 tries in the first 40 min, so ~8 h a probe at 32 at once.
 
 ## 10. Open questions (recommended default first)
 
