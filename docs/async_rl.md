@@ -1545,9 +1545,12 @@ Blocks A to F run on this machine; G is the rented box.
     per task, delta -5.0 pts, 90% CI [-8.8, -1.3], P(step 10 > sub09) = 0.01, 8 tasks better, 18 worse. Same gap
     without the clock (resolved at any time 18.1% vs 23.1%); tries run longer (mean 148 vs 120 Kaggle-s, 17.8 vs 15.3
     tool calls). The run trains on outside tasks only (kaggle_frac 0). Monitor only; the run continues as agreed.
-  - From step 20, the probes and after.sh score the Kaggle tasks only (OIDS=, as the 12B and 31B pe05 evals); the
-    outside half needs the 81 images pulled on revideo first, room for which is short while the run's images are there
-    (235 GB free, 150 GB floor).
+  - Outside half (user, 2026-11-11: pull the images now, finish step 10's outside test): the 81 images are 132 GB
+    compressed and revideo keeps >= 150 GB free (235 GB free with the run's images there), so
+    `runs/rl/longrun/outside_eval.py` runs them in 7 chunks of <= 20 GB compressed: wait for free disk >= 175 GB +
+    1.5-3x the chunk, pull its images, run its tries with the eval's own rollout, remove the images it pulled (never
+    one that was there before). First chunk: 15 images in 2 min, 26 GB on disk (x1.5). Each probe and after.sh now run
+    the Kaggle part (eval.sh, OIDS=) then the outside part (`<name>_out`); sub09's halves: 55/236 Kaggle, 25/164 outside.
 
 ## 10. Open questions (recommended default first)
 
