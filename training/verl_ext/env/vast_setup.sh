@@ -3,15 +3,18 @@
 # runs the trainer and vLLM only, so it can be a Vast container (no Docker needed on it).
 #   1. code + a .env.box with the R2 keys only (push_code.sh gpu)
 #   2. on the box: harness env, the E2B weights and zero-init adapter (box_setup.sh gpu), envs/verl (build_env.sh),
-#      the sandbox hook (build_hook.py; every try exits at once without it); then from here the E4B weights and
-#      the start adapter (on no R2 bucket; the adapter is gitignored)
+#      the sandbox hook (build_hook.py; every try exits at once without it); the box downloads the E4B weights
+#      from Hugging Face (4.5 min vs ~42 min uploading from here, 2026-11-11), sha256 checked; from here the
+#      small model files and the start adapter (on no R2 bucket; the adapter is gitignored)
 #   3. the pool's outside rows, test ids and code graphs (push_outside.py)
 #   4. the Docker client only (a static build from download.docker.com: the box runs no Docker engine), then a check
 #      that the box reaches revideo's Docker through an ssh socket forward. Access: a throwaway key made on the box,
 #      one line in revideo's authorized_keys limited to the box's IP (from=..., restrict, port-forwarding), removed
-#      after the run (user, 2026-11-10).
+#      after the run (user, 2026-11-10). Use the box's outbound IP (curl api.ipify.org on the box): it can differ
+#      from the address Vast lists (2026-11-11).
 # usage: bash training/verl_ext/env/vast_setup.sh <user@host> <ssh port>        env SSH_KEY (default ~/.ssh/vast_rlbox)
-# Untested until a box is rented. Idempotent: every step skips what is already there.
+# Idempotent: every step skips what is already there. Launch it with a watchdog idle limit above ~1 h: the box
+# step writes runs/logs/blockg_setup.log, not stdout (a 1,800 s limit cut it, 2026-11-11).
 set -euo pipefail
 HOST=$1; PORT=$2
 cd "$(dirname "$0")/../../.."
@@ -19,6 +22,7 @@ KEY=${SSH_KEY:-$HOME/.ssh/vast_rlbox}
 SSH="ssh -i $KEY -p $PORT -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30"
 POOL=training/rl/pools/outside_train_v3_v1_l12.txt         # tasks/outside_v3_l12.yaml data.train_files
 ROWS=data/outside/train_v3/train_v3.jsonl                  # ... ext.tasks.outside_jsonl
+E4B_SHA=19d89d2a4b3e401a3eae75ec08ab112810421a036c91d8c8226b686be7fe0c5d   # model.safetensors, same on Hugging Face and here
 say() { echo "BLOCKG $* $(date -u +%H:%M:%SZ)"; }
 
 say "push code"; bash kits/swe-agent/remote/push_code.sh "$HOST" "$PORT" gpu
@@ -26,10 +30,13 @@ say "box setup + envs/verl"
 $SSH "$HOST" "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh gpu && bash training/verl_ext/env/build_env.sh \
   && envs/harness/bin/python -I kits/swe-agent/sandbox/build_hook.py" \
   > runs/logs/blockg_setup.log 2>&1 || { say "FAILED on the box: runs/logs/blockg_setup.log"; exit 1; }
-say "E4B weights + start adapter"
-for d in data/external/models/gemma-4-e4b-it-qat-w4a16-ct agents/rl_start_e4b_pe05/adapters/main_lora; do
-  rsync -aL --partial --mkpath -e "$SSH" "$d/" "$HOST:/root/gm/$d/"
-done
+say "E4B weights (the box downloads the 11.5 GB file from Hugging Face) + start adapter"
+E4B=data/external/models/gemma-4-e4b-it-qat-w4a16-ct
+$SSH "$HOST" "cd /root/gm && envs/verl/bin/hf download google/gemma-4-E4B-it-qat-w4a16-ct model.safetensors \
+  --local-dir $E4B >/dev/null && echo '$E4B_SHA  $E4B/model.safetensors' | sha256sum -c --quiet"
+rsync -aL --partial --mkpath --exclude model.safetensors --exclude .cache -e "$SSH" "$E4B/" "$HOST:/root/gm/$E4B/"
+rsync -aL --partial --mkpath -e "$SSH" agents/rl_start_e4b_pe05/adapters/main_lora/ \
+  "$HOST:/root/gm/agents/rl_start_e4b_pe05/adapters/main_lora/"
 say "push outside rows"
 envs/harness/bin/python -I kits/swe-agent/remote/push_outside.py --jsonl "$ROWS" --graphs-only "$SSH" "$HOST" /root/gm "$POOL"
 say "gpus"; $SSH "$HOST" "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader"
