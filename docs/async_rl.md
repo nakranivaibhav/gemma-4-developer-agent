@@ -1556,6 +1556,10 @@ Blocks A to F run on this machine; G is the rented box.
     Both halves, 200 tasks: step 10 66/400 (16.5%) vs sub09 80/400 (20.0%); paired delta -3.5 pts, 90% CI [-6.8, -0.3],
     P(step 10 > sub09) = 0.03. The drop is on the Kaggle repos (-5.0); the outside tasks, the kind the run trains on,
     are level.
+  - Step 20 probe (2026-11-12T00:2xZ, Kaggle 3 h + outside 2 h, 0 excluded, every pulled image removed): Kaggle 45/238
+    (18.9%), outside 28/162 (17.3%), both 73/400 (18.2%). Paired vs sub09: Kaggle -4.2 pts [-8.4, +0.0], outside
+    +1.9 [-3.7, +7.4], both -1.8 [-5.0, +1.5], P(step 20 > sub09) = 0.18. Paired vs step 10: both +1.8 [-1.8, +5.5],
+    P = 0.78 (outside +3.1, Kaggle +0.8). Kaggle repos still below step 0; outside tasks drifting up, within noise.
 
 ## 10. Open questions (recommended default first)
 
