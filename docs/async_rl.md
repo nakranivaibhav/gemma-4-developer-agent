@@ -1509,6 +1509,16 @@ Blocks A to F run on this machine; G is the rented box.
   - Step time is 3-5x phase 6's ~12-14 min estimate: that estimate came from 3-step runs that did not have to search
     the pool for mixed groups (most d1-d2 tasks are all-pass or all-fail for this policy). At $2.30/h the credit on
     hand covers ~15-20 steps, not 60.
+  - Steps 1-7 (2026-11-11 10:50Z): step time 3,560 / 3,158 / 2,521 / 2,177 / 2,526 / 1,549 / 2,052 s, of which the
+    trainer's update is 516-750 s; the rest is the wait for the batch. Staleness: only lag 0 and 1 occur (limit 5),
+    lag 1 is 18-46% of a step's tokens, ESS 0.999 and TIS cap share 0.0 on every step. A 90 s GPU sample: all four
+    at 92-95% (trainers 350-400 W, vLLM 230-260 W); over a step the trainer GPUs work ~10 of ~34 min. The vLLM GPUs
+    generate without pause, so a higher staleness limit would not shorten a step: generation is the bottleneck.
+  - Why generation takes long: of the first 149 tasks with 8 scored tries, difficulty 1 came back mixed 64% (43/67;
+    all-fail 17, all-pass 7) and difficulty 2 32% (26/82; all-fail 55, all-pass 1). Next run's pool:
+    `training/verl_ext/pools/outside_train_v3_d1.txt` (`training/verl_ext/make_pool.py`: the l12 pool's difficulty 1
+    tasks minus those this run found uniform; 2,183 tasks on 2026-11-11, rebuilt when the run ends), passed by
+    `POOL=` to the launch. Expected: ~12.5 tasks dealt per 8 mixed groups instead of ~17.
 
 ## 10. Open questions (recommended default first)
 
