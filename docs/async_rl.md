@@ -1560,6 +1560,29 @@ Blocks A to F run on this machine; G is the rented box.
     (18.9%), outside 28/162 (17.3%), both 73/400 (18.2%). Paired vs sub09: Kaggle -4.2 pts [-8.4, +0.0], outside
     +1.9 [-3.7, +7.4], both -1.8 [-5.0, +1.5], P(step 20 > sub09) = 0.18. Paired vs step 10: both +1.8 [-1.8, +5.5],
     P = 0.78 (outside +3.1, Kaggle +0.8). Kaggle repos still below step 0; outside tasks drifting up, within noise.
+  - Step 30 probe (2026-11-12T04:18-08:43Z, Kaggle 2.6 h + outside 1.8 h, 0 excluded, 0 pulls failed, every pulled
+    image removed): Kaggle 53/238 (22.3%), outside 26/162 (16.0%), both 79/400 (19.8%). Paired vs sub09: Kaggle -0.8
+    pts [-5.0, +3.4], outside +0.6 [-4.3, +6.2], both -0.2 [-3.5, +3.0], P(step 30 > sub09) = 0.42, 22 tasks better,
+    23 worse. Paired vs step 10: Kaggle +4.2 [+0.4, +8.0] P 0.95 (19 better, 9 worse), outside +1.9 [-3.1, +7.4],
+    both +3.2 [+0.0, +6.5] P 0.95. The Kaggle-repo dip of steps 10-20 has closed; step 30 is level with step 0.
+  - Nudges and the thinking cap over the training tries (steps 1-30, 3,980 scored tries; thinking penalty = outcome
+    minus training reward from each try's rows.json, forced closes = its `forced_masked`, nudges = the trace's
+    continuation-nudge events, before and after the first submit_patch):
+
+    | steps | tries | solved | tries with a thinking penalty | tries with a forced close | tries nudged | nudges / try |
+    |---|---|---|---|---|---|---|
+    | 1-5 | 768 | 23% | 7.0% | 2.6% | 7.2% | 0.10 |
+    | 6-10 | 644 | 28% | 5.3% | 1.9% | 13.0% | 0.29 |
+    | 11-15 | 733 | 26% | 8.1% | 3.6% | 27.0% | 0.57 |
+    | 16-20 | 484 | 33% | 4.3% | 1.7% | 28.5% | 0.55 |
+    | 21-24 | 504 | 30% | 2.0% | 0.6% | 24.0% | 0.40 |
+    | 25-30 | 847 | 30% | 2.6% | 0.8% | 5.3% | 0.06 |
+
+    Nudges rose to 40% of tries at step 14 and fell to ~2% by steps 29-30 (the trainer's floored-token count: up to
+    7,084 at step 9, 0 on 11 of steps 17-30). Thinking-cap hits stay low. The run uses run 9's cap (0.2 at 4,096,
+    ramp from 3,280, try max 0.5), not v9h's harsher one (0.3, ramp from 2,048, try max 0.6: forced-close tries
+    34.9% -> 11.9% and clock cuts 34 -> 5 on test, solve rate flat); v9h's values are an option for the next run,
+    on the user's go.
 
 ## 10. Open questions (recommended default first)
 
