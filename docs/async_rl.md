@@ -1590,6 +1590,15 @@ Blocks A to F run on this machine; G is the rented box.
     ramp from 3,280, try max 0.5), not v9h's harsher one (0.3, ramp from 2,048, try max 0.6: forced-close tries
     34.9% -> 11.9% and clock cuts 34 -> 5 on test, solve rate flat); v9h's values are an option for the next run,
     on the user's go.
+  - Slow copy link (2026-11-12 from ~19:45Z): rsync from the box to this machine fell to ~17-25 KB/s (route RTT
+    ~310-326 ms across the China border), while each end alone was fast (box -> Cloudflare R2 ~7 MB/s, R2 -> here
+    ~10 MB/s). A 0.6 GB actor checkpoint would take ~8 h by rsync. Fix without touching the run:
+    `runs/rl/longrun/relay.sh` sends checkpoints and try folders through R2. The box tars an item (the actor without
+    its optimizer state, ~0.6 GB, `fsdp_config.json` last so the probe sees a whole actor), uploads it with a
+    presigned PUT URL made on this machine (the box never holds the R2 keys), and this machine downloads it, checks
+    sha256, unpacks it with mtimes kept (so rsync skips those files) and deletes both copies. The minder relays each
+    new actor and the finished tries folders every round, and the log plus the last 3 steps' tries at the end.
+    Actors 49-53 came this way (step 52: saved on the box 22:32Z, here and checked 22:41Z).
 
 ## 10. Open questions (recommended default first)
 
