@@ -1565,6 +1565,13 @@ Blocks A to F run on this machine; G is the rented box.
     pts [-5.0, +3.4], outside +0.6 [-4.3, +6.2], both -0.2 [-3.5, +3.0], P(step 30 > sub09) = 0.42, 22 tasks better,
     23 worse. Paired vs step 10: Kaggle +4.2 [+0.4, +8.0] P 0.95 (19 better, 9 worse), outside +1.9 [-3.1, +7.4],
     both +3.2 [+0.0, +6.5] P 0.95. The Kaggle-repo dip of steps 10-20 has closed; step 30 is level with step 0.
+  - Step 40 probe (2026-11-12T13:08-17:39Z, Kaggle 2.6 h + outside 1.9 h, 0 excluded, 0 pulls failed, all 81 pulled
+    images removed): Kaggle 48/238 (20.2%), outside 31/162 (19.1%), both 79/400 (19.8%). Paired vs sub09: Kaggle -2.9
+    pts [-6.3, +0.8] P 0.08, outside +3.7 [-2.5, +10.5] P 0.81, both -0.2 [-3.5, +3.2] P 0.42 (23 tasks better, 29
+    worse). Vs step 30: Kaggle -2.1 [-5.0, +0.8], outside +3.1 [-2.5, +8.6], both +0.0 [-3.0, +3.0]. Vs step 10: both
+    +3.2 [+0.0, +6.8] P 0.94. Totals level with step 0 for a second probe; the outside tasks (the kind the run trains
+    on) lead, the Kaggle repos trail, both within noise. Step 40 needed 280 tries to fill its mixed groups (~2 h; a
+    typical step ~130 tries, 30-45 min).
   - Nudges and the thinking cap over the training tries (steps 1-30, 3,980 scored tries; thinking penalty = outcome
     minus training reward from each try's rows.json, forced closes = its `forced_masked`, nudges = the trace's
     continuation-nudge events, before and after the first submit_patch):
