@@ -35,11 +35,20 @@ def task_ids(selector: str) -> list[str]:
 
 
 def check_train_only(ids: list[str]) -> None:
+    """Kaggle-lane training ids: manifest split tune, and in no Kaggle test set (data/outside/test_v*/*_kaggle.ids,
+    sampler.kaggle_test_ids; since test_v4 every Kaggle task is test). An empty list passes."""
+    if not ids:
+        return
     import manifest
+    from .sampler import kaggle_test_ids           # sampler imports this module: read at call time
     split = {r["id"]: r["split"] for r in manifest.rows()}
     bad = [t for t in ids if split.get(t) != "tune"]
     if bad:
         raise ValueError(f"RL trains on tune tasks only; not tune: {bad[:5]}")
+    test = sorted(set(ids) & kaggle_test_ids())
+    if test:
+        raise ValueError(f"RL training ids include {len(test)} Kaggle test task(s) (data/outside/test_v*/"
+                         f"*_kaggle.ids), e.g. {test[:5]}")
 
 
 def ledger_count(ledger: Path, run_ids: list[str]) -> int:

@@ -20,6 +20,14 @@ Stop: once M >= groups the feeds are closed, the groups in flight finish, and th
 LAUNCH order are kept (finish order would favour fast tasks). Also closed: when the launch cap is hit or every queue
 is used up and nothing is in flight, or when no lane can launch (images, RAM, empty queues) with nothing in flight for
 STALL_S (a starved outside lane must not hold a step forever; the step then trains on what it has).
+Order (sampling.order): "shuffle" reshuffles the Kaggle pool every step and deals the outside tasks from one shuffled
+deck per run (no repeat until all were launched). "sorted" gives each lane one fixed list, sorted by the Opus difficulty
+label (sampling.difficulty CSVs; 1 trivial .. 5 very hard), then known pool before sampling.outside_extra, then a
+seeded hash; every step launches from its top, skipping retired tasks, so the easiest tasks come back every step until
+they retire (run 7, 2026-11-04). The outside list is frozen in sampler_state.json at the first step.
+Retire (sampling.retire_window, retire_lanes): a task whose last N done groups solved >= retire_frac of their valid
+tries leaves its lane's queue; every retire_recheck_every steps it is offered one group and returns below
+retire_keep_below. All-fail tasks never retire.
 Cancel (sampling.cancel_unpickable): after the close, once every group still in flight has at least `groups` done
 mixed groups launched before it, select() can never keep any of them: the runners are stopped and their sandboxes
 removed instead of waiting (a hung try held run-4 step 10 for 47 min). The kept set is the one waiting would give.
@@ -41,6 +49,8 @@ usage (the loop calls run(); this CLI is the between-steps image prefetch the lo
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import os
 import random
@@ -133,9 +143,9 @@ def unpickable(groups: list[Group], want: int, min_group: int, done) -> list[Gro
 
 
 def retire_update(tasks: dict, step: int, results: dict, s) -> dict:
-    """Kaggle-pool task retirement (sampling.retire_*), applied once per committed step. tasks: state["tasks"],
+    """Task retirement (sampling.retire_*; lanes sampling.retire_lanes), applied once per committed step. tasks: state["tasks"],
     {task: {"apps": [[step, valid, solved], ...], "retired_at": int | None, "rechecked_at": int | None}};
-    results: {task: (valid, solved)} of this step's DONE Kaggle groups. Returns what changed."""
+    results: {task: (valid, solved)} of this step's DONE groups of those lanes. Returns what changed."""
     out = {"retired": [], "rechecked": [], "returned": []}
     for t, (n, k) in sorted(results.items()):
         d = tasks.setdefault(t, {"apps": [], "retired_at": None, "rechecked_at": None})
@@ -156,9 +166,34 @@ def retire_update(tasks: dict, step: int, results: dict, s) -> dict:
     return out
 
 
+def difficulty_labels(files) -> dict[str, int]:
+    """{task id: difficulty label} merged from CSVs with id + difficulty columns (empty labels skipped)."""
+    out = {}
+    for f in files:
+        with open(ROOT / f, newline="") as fh:
+            for r in csv.DictReader(fh):
+                if (r.get("difficulty") or "").strip():
+                    out[r["id"]] = int(r["difficulty"])
+    return out
+
+
+def _tie(seed: int, task: str) -> int:
+    """A stable per-task tie-break: the same for a task whatever else is in the list."""
+    return int(hashlib.sha256(f"{seed}:{task}".encode()).hexdigest()[:12], 16)
+
+
+def sorted_order(ids, labels: dict, seed: int, extra=()) -> list[str]:
+    """ids sorted by (difficulty label, in `extra`, seeded hash). Every id needs a label."""
+    ids, extra = list(dict.fromkeys(ids)), set(extra)
+    missing = [t for t in ids if t not in labels]
+    if missing:
+        raise ValueError(f"{len(missing)} task(s) have no difficulty label in sampling.difficulty, e.g. {missing[:3]}")
+    return sorted(ids, key=lambda t: (labels[t], t in extra, _tie(seed, t)))
+
+
 def retired_now(tasks: dict, step: int, s) -> set:
     """Retired tasks NOT due a re-check at this step (due: retire_recheck_every steps since retirement or the last
-    re-check). These stay out of the Kaggle queue."""
+    re-check). These stay out of their lane's queue."""
     out = set()
     for t, d in tasks.items():
         if d.get("retired_at") is None:
@@ -209,6 +244,16 @@ class State:
             used, left = [], order
         self.d.update(outside_order=new + order, outside_used=used)
         return new + left
+
+    def sorted_outside(self, s, labels: dict) -> list[str]:
+        """order sorted: the run's outside list, frozen at the first call (later promotions do not reorder it): the
+        known candidates (outside_tasks + outside_promoted) and outside_extra, sorted_order()."""
+        if "sorted_outside" not in self.d:
+            known = outside_candidates(s)
+            extra = [t for t in read_ids(ROOT / s.outside_extra) if t not in set(known)] if s.outside_extra else []
+            self.d["sorted_outside"] = sorted_order(known + extra, labels, s.sort_seed, extra)
+            self.d["sorted_outside_known"] = len(known)
+        return list(self.d["sorted_outside"])
 
     def mark_used(self, launched: list[str]):
         with self.lock:
@@ -364,6 +409,16 @@ def outside_test_ids() -> set[str]:
     return {t for f in files for t in read_ids(f)}
 
 
+def kaggle_test_ids() -> set[str]:
+    """Kaggle task ids in any test set (data/outside/test_v*/*_kaggle.ids; since test_v4, 2026-11-06, every Kaggle
+    task is test): rollout.check_train_only refuses them."""
+    files = sorted((ROOT / "data/outside").glob("test_v*/*_kaggle.ids"))
+    if not files:
+        raise FileNotFoundError(f"no Kaggle test ids in {ROOT / 'data/outside'}/test_v*/*_kaggle.ids: cannot check "
+                                "train-only (push_outside.py copies them to a remote box)")
+    return {t for f in files for t in read_ids(f)}
+
+
 def test_repo_ids(ids: list[str]) -> list[str]:
     """The ids whose repo has a task in any outside test set (test_v3: held-out + never-trained repos stay out of
     training whole, docs/test_v3.md)."""
@@ -395,18 +450,33 @@ def outside_candidates(s) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+def lane_orders(cfg, pool: list[str], state: State, step: int) -> tuple[list[str], list[str]]:
+    """This step's launch order per lane (kaggle, outside), retired tasks not due a re-check left out."""
+    s = cfg.sampling
+    if s.order == "sorted":
+        labels = difficulty_labels(s.difficulty)
+        kq = sorted_order(pool, labels, s.sort_seed)
+        oq = state.sorted_outside(s, labels) if s.outside_tasks else []
+    else:
+        kq = list(pool)
+        random.Random(step).shuffle(kq)
+        oq = state.outside_order(outside_candidates(s)) if s.outside_tasks else []
+    if s.retire_window:
+        out_now = retired_now(state.d["tasks"], step, s)
+        if "kaggle" in s.retire_lanes:
+            kq = [t for t in kq if t not in out_now]
+        if "outside" in s.retire_lanes:
+            oq = [t for t in oq if t not in out_now]
+    return kq, oq
+
+
 def make_lanes(cfg, sd: Path, prefix: str, pool: list[str], state: State, step: int) -> list[Lane]:
     s, r = cfg.sampling, cfg.rollout
     plan_f = sd / "sampler_plan.json"
     if plan_f.exists():                                   # resume: the same order as the first start
         plan = json.loads(plan_f.read_text())
     else:
-        kq = list(pool)
-        random.Random(step).shuffle(kq)
-        if s.retire_window:
-            out_now = retired_now(state.d["tasks"], step, s)
-            kq = [t for t in kq if t not in out_now]
-        oq = state.outside_order(outside_candidates(s)) if s.outside_tasks else []
+        kq, oq = lane_orders(cfg, pool, state, step)
         plan = {"kaggle": kq, "outside": oq}
         plan_f.write_text(json.dumps(plan))
     out_conc = s.outside_concurrency if s.outside_tasks else 0
@@ -594,7 +664,7 @@ def run(cfg, agent_dir: Path, prefix: str, sd: Path, ledger: Path, label: str, p
         host = Host(oenv, s.outside_remote)
         image_of = {t: rows_of[t]["docker_image"] for t in by["outside"].queue}
         ol = by["outside"]
-        pre = Prefetch(host, image_of, lambda: [t for t in ol.queue if t not in set(ol.launched)],
+        pre = Prefetch(host, image_of, lambda: (lambda L: [t for t in ol.queue if t not in L])(set(ol.launched)),
                        lambda: [g.task for g in groups.values() if g.lane == "outside" and not g_done(g)],
                        state, s.prefetch, s.pull_par, s.disk_floor_gb, log)
         pre.start()
@@ -651,8 +721,9 @@ def run(cfg, agent_dir: Path, prefix: str, sd: Path, ledger: Path, label: str, p
                         by["outside"].queue = [t for t in by["outside"].queue if t not in bad or t in by["outside"].launched]
                     can = {}
                     for ln in lanes:
-                        nxt = [t for t in ln.queue if t not in set(ln.launched)]
-                        ok = bool(nxt)
+                        used = set(ln.launched)
+                        nxt = [t for t in ln.queue if t not in used]
+                        ok = bool(nxt) and share[ln.name] > 0      # a lane with launch share 0 never launches
                         if ok and ln.name == "outside":
                             ready = [t for t in nxt[:s.prefetch] if pre.is_ready(t)]
                             if host.free()[1] < s.ram_gate_gb:
@@ -681,7 +752,7 @@ def run(cfg, agent_dir: Path, prefix: str, sd: Path, ledger: Path, label: str, p
                         state.touch(pre.image_of[t])
                 for k in starved_now:                         # once per loop pass, by the time it really took
                     starved[k] += tick
-                exhausted = all(not [t for t in ln.queue if t not in set(ln.launched)] for ln in lanes)
+                exhausted = all(set(ln.queue) <= set(ln.launched) for ln in lanes)
                 idle = blocked and not any(inflight.values())
                 idle_since = (idle_since or time.time()) if idle else None
                 stalled = idle_since is not None and time.time() - idle_since >= STALL_S
@@ -752,10 +823,10 @@ def run(cfg, agent_dir: Path, prefix: str, sd: Path, ledger: Path, label: str, p
         for n, st in lane_stats.items():
             hd, hm = state.d["history"].get(n, (0, 0))
             state.d["history"][n] = (hd + st["done"], hm + st["mixed"])
-        if s.outside_tasks:
+        if s.outside_tasks and s.order == "shuffle":
             state.mark_used(by["outside"].launched)
         if s.retire_window:
-            res = {g.task: g.counts() for g in done if g.lane == "kaggle"}
+            res = {g.task: g.counts() for g in done if g.lane in s.retire_lanes}
             retire = retire_update(state.d["tasks"], step, res, s)
             log(f"SAMPLER retire: {retire}")
         state.d["committed_step"] = step
@@ -766,11 +837,29 @@ def run(cfg, agent_dir: Path, prefix: str, sd: Path, ledger: Path, label: str, p
            "starved_seconds": starved, "prefetch": pre.stats if pre else None,
            "cancelled": cancelled, "retire": retire,
            "retired_out": sorted(t for t in pool if t not in set(by["kaggle"].queue)),
+           "retired_total": sum(1 for d in state.d["tasks"].values() if d.get("retired_at") is not None),
+           "order": s.order, "depth": depth(lanes, state, pool, s),
+           "groups": [[g.lane, g.task, *g.counts(), len(g.rows)] for g in sorted(groups.values(), key=lambda g: g.order)],
            "seconds": round(time.time() - t0, 1)}
     (sd / "sampled.json").write_text(json.dumps(out, indent=1))
     from .rollout import RolloutRun
     rr = RolloutRun(prefix, run_ids, out0 / "requests.jsonl.gz", ledger, sum(len(ln.launched) for ln in lanes) * r.tries)
     return {"rr": rr, **out}
+
+
+def depth(lanes: list[Lane], state: State, pool: list[str], s) -> dict | None:
+    """order sorted: per lane, how far down the run's full sorted list (retired tasks included) this step launched
+    (1-based position of the deepest launched task) and how many it launched."""
+    if s.order != "sorted":
+        return None
+    full = {"kaggle": sorted_order(pool, difficulty_labels(s.difficulty), s.sort_seed),
+            "outside": state.d.get("sorted_outside", [])}
+    out = {}
+    for ln in lanes:
+        pos = {t: i + 1 for i, t in enumerate(full[ln.name])}
+        out[ln.name] = {"deepest": max((pos.get(t, 0) for t in ln.launched), default=0), "launched": len(ln.launched),
+                        "list": len(full[ln.name])}
+    return out
 
 
 def start_next_prefetch(cfg, step: int, log=print):
@@ -798,7 +887,8 @@ def kill_prefetch(cfg):
 def prefetch_main(cfg, step: int):
     s = cfg.sampling
     state = State(cfg.run_dir / "sampler_state.json")
-    queue = state.outside_order(outside_candidates(s))
+    pool = (cfg.run_dir / "pool.txt").read_text().split() if (cfg.run_dir / "pool.txt").exists() else []
+    queue = lane_orders(cfg, pool, state, step)[1]          # the same outside order the step's make_lanes will use
     rows_of = outside_rows(s.outside_jsonl)
     host = Host({**os.environ, **({"DOCKER_HOST": s.outside_docker_host} if s.outside_docker_host else {})},
                 s.outside_remote)

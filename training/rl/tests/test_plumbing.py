@@ -13,6 +13,16 @@ BASE = {"name": "t", "init_adapter": "runs/sft/e2b_v1/adapter", "base_agent": "a
         "rollout": {"tasks": "fastapi_14463", "tries": 4, "concurrency": 8}}
 
 
+@pytest.fixture(autouse=True)
+def _pre_test_v4_kaggle_pool(request, monkeypatch):
+    """The loop fixtures train on fastapi_14463 (tune), a Kaggle TEST task since test_v4 (2026-11-06), which
+    rollout.check_train_only now refuses. These tests check the loop's plumbing, not that guard, so here the Kaggle
+    test-id set is empty; the test_train_only_guard* tests read the real data/outside/test_v*/*_kaggle.ids."""
+    if not request.node.name.startswith("test_train_only_guard"):
+        from training.rl import sampler
+        monkeypatch.setattr(sampler, "kaggle_test_ids", lambda: set())
+
+
 def cfg(**over):
     d = json.loads(json.dumps(BASE))
     for k, v in over.items():
@@ -152,9 +162,30 @@ def test_train_only_guard():
     split = {r["id"]: r["split"] for r in manifest.rows()}
     hold = next(t for t, s in split.items() if s == "holdout")
     tune = next(t for t, s in split.items() if s == "tune")
-    rollout.check_train_only([tune])
+    rollout.check_train_only([])                                             # an empty pool passes
+    with pytest.raises(ValueError, match="Kaggle test task"):                # test_v4: every tune task is test
+        rollout.check_train_only([tune])
     with pytest.raises(ValueError, match="tune tasks only"):
         rollout.check_train_only([tune, hold])
+
+
+def test_train_only_guard_reads_every_kaggle_test_file(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, str(ROOT / "kits/swe-agent/run"))
+    import manifest
+    from training.rl import sampler
+    tune = next(r["id"] for r in manifest.rows() if r["split"] == "tune")
+    monkeypatch.setattr(sampler, "ROOT", tmp_path)                           # a box with no test ids at all
+    with pytest.raises(FileNotFoundError, match="Kaggle test ids"):
+        rollout.check_train_only([tune])
+    rollout.check_train_only([])                                             # nothing to check: passes
+    (tmp_path / "data/outside/test_v9").mkdir(parents=True)
+    (tmp_path / "data/outside/test_v9/test_v9_kaggle.ids").write_text("other_1\n")
+    (tmp_path / "data/outside/test_v9/test_v9_outside.ids").write_text(tune + "\n")   # not a Kaggle ids file
+    rollout.check_train_only([tune])
+    (tmp_path / "data/outside/test_v9/test_v9_kaggle.ids").write_text("other_1\n" + tune + "\n")
+    with pytest.raises(ValueError, match="1 Kaggle test task"):
+        rollout.check_train_only([tune])
 
 
 # ---------------------------------------------------------------- gpu sharing

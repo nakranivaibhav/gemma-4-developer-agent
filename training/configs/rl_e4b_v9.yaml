@@ -1,0 +1,91 @@
+# RL v9 = run 8 continued from its step-14 adapter (the sub07 adapter) with the thinking-cap penalty (2026-11-06, user:
+# "continue training the e4b from the current ckpt", penalty agreed in chat). Changes vs rl_e4b_v8.yaml, nothing else:
+#   1. init_adapter runs/rl/e4b_v8/step_0014/adapter_out (sha 2ec022f2, = sub07). Fresh AdamW per step as in every run,
+#      so a new run from the adapter loses no optimizer state.
+#   2. rollout.think_cap_*: per call, thought tokens L (strictly between <|channel> and <channel|>): 0 below 3,280,
+#      linear to 0.2 at the 4,096 thinking budget; per try the sum, capped at 0.5, comes off the reward (solved and
+#      failed alike; rollouts.Try.reward, never reward.classify, so the sampler's mixed check stays outcome-only).
+#      mask_forced_think_close: the <channel|> vLLM forces at the budget is not trained (natural closes are).
+#   3. Kaggle lane off: kaggle_frac 0 AND an empty Kaggle pool (rollout.tasks); QA showed frac 0 alone still launches
+#      Kaggle tries whenever the outside lane cannot launch. All 119 Kaggle tasks are test since test_v4 (2026-11-06).
+#   4. Outside data train_v3 (frozen 2026-11-06T08:37Z): pool = the 6,044 train_v1_1 tasks still in train_v3 (issue
+#      text rows, the rows run 8 trained on; 173 left with the test repos), Opus difficulty labels 1-2 only (4,885:
+#      E2B base solves label 3 at 0.3%: label 3-5 groups are nearly all all-fail and run the full clock),
+#      order shuffle: one shuffled deck per run,
+#      no repeat until all were launched (run 8's sorted list reached only 97 tasks, all label 1).
+#   5. outside_concurrency 168 -> 192: the 24 Kaggle-lane tries go to the outside lane (same total load as run 8).
+name: e4b_v9
+init_adapter: runs/rl/e4b_v8/step_0014/adapter_out
+base_agent: agents/rl_start_e4b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64, thinking_budget 4096
+steps: 15
+
+rollout:
+  tasks: training/rl/pools/empty_kaggle.txt       # change 3: EMPTY Kaggle pool (kaggle_frac 0 alone still launches Kaggle tries)
+  tries: 8
+  concurrency: 200                                # 192 outside + 8 Kaggle slots (validator needs outside < total; kaggle_frac 0 uses none)
+  spec: ""
+  docker_host: null
+  nudge_penalty: 0.5                              # turn mode: the nudged answer's advantage is -0.5
+  nudge_mode: turn
+  wall_guard_minutes: 30
+  think_cap_penalty: 0.2                          # change 2
+  think_cap_ramp_start: 3280
+  think_cap_budget: 4096
+  think_cap_try_max: 0.5
+  mask_forced_think_close: true
+
+sampling:
+  groups: 32
+  kaggle_frac: 0.0                                # change 3
+  retire_window: 3
+  max_groups: 80
+  outside_tasks: training/rl/pools/outside_train_v3_v1_l12.txt   # change 4: 4,885 = labels 1-2 of the 6,044
+  outside_jsonl: data/outside/train_v3/train_v3.jsonl
+  outside_docker_host: null                       # the VM's own Docker
+  outside_remote: ""
+  outside_concurrency: 192                        # change 5
+  prefetch: 40
+  pull_par: 6
+  disk_floor_gb: 50
+  ram_gate_gb: 8
+  thread_cap: true
+  order: shuffle                                  # change 4
+  retire_lanes: [kaggle]                          # shuffle deals each outside task once per run, nothing to retire
+  sort_seed: 0
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true
+  ppo_epochs: 1
+  use_kl_loss: false
+
+optim:
+  lr: 2.0e-5
+  max_grad_norm: 1.0
+
+trainer:
+  num_processes: 1
+  strategy: ddp
+
+model:
+  model_dir: data/external/models/gemma-4-e4b-it-qat-w4a16-ct
+  offload_ple: true
+  max_train_tokens: 28672
+  log_mismatch: true
+  newline_runs: true
+  newline_version: template
+  eos_swap: true
+  args_splice: false
+  channel_shift: true
+  score_support: topk_topp
+  attention: flex_swa_f32full
+
+eval:
+  every: 0
+  final: false
+
+scan:
+  every: 0

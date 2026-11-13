@@ -34,7 +34,7 @@ from pathlib import Path
 
 import yaml
 
-from . import batch as batch_mod, config as C, gpu, publish, reward, rollout, rollouts, sampler
+from . import batch as batch_mod, config as C, gpu, publish, reward, rollout, rollouts, sampler, think_cap
 
 PHASES = ("agent", "eval", "scan", "rollout", "batch", "train")
 
@@ -167,13 +167,17 @@ class Loop:
         parts = [("kaggle", f"rl_{name}_e{k:04d}", rollout.task_ids(ev.tasks), kenv)]
         if ev.outside_tasks:
             parts.append(("outside", f"rl_{name}_f{k:04d}", rollout.task_ids(ev.outside_tasks), rollout.outside_env(ev)))
-        out, tot = {}, {"tries": 0, "expected": 0, "excluded": 0, "solved_in_clock": 0, "parser_stalls": 0}
+        out, tot = {}, {"tries": 0, "expected": 0, "excluded": 0, "solved_in_clock": 0, "solved_at_cut": 0, "cut": 0,
+                        "parser_stalls": 0}
         for part, prefix, ids, env in parts:
             rr = self._rollout_tasks(prefix, sd, ids, ev.tries, f"rl={name} step={k} eval={part}", env)
             rows, oc = self._scored(rr.run_ids)
             ok = [o for o in oc if not o.excluded]
             d = {"tasks": len(ids), "tries": len(rows), "expected": rr.expected, "excluded": len(rows) - len(ok),
                  "solved_in_clock": sum(o.reward for o in ok),
+                 # the same tries as Kaggle grades a cut one: on the patch it had at the cut (reward.py, at_cut)
+                 "solved_at_cut": sum(reward.classify(r, "at_cut").reward for r, o in zip(rows, oc) if not o.excluded),
+                 "cut": sum(o.kind == "cut" for o in oc),
                  "rate": round(sum(o.reward for o in ok) / len(ok), 4) if ok else None,
                  "parser_stalls": self._stalls(prefix), "run_ids": rr.run_ids}
             out[part] = d
@@ -245,7 +249,8 @@ class Loop:
                             nudge_mode=self.cfg.rollout.nudge_mode,
                             tool_call_id=self._tokenizer.convert_tokens_to_ids("<|tool_call>"),
                             decode=self._tokenizer.decode, sampling=want,
-                            strict_sampling=self.cfg.model.score_support == "topk_topp")
+                            strict_sampling=self.cfg.model.score_support == "topk_topp",
+                            think_cap=self._think_cap())
         if stats.get("sampling_mismatch_dropped"):
             self.log(f"BATCH step {k}: {stats['sampling_mismatch_dropped']} call(s) sampled with other params than "
                      f"{want} dropped")
@@ -263,6 +268,18 @@ class Loop:
         return {**b.stats, "n_tries": b.n_tries, "n_tokens": b.n_tokens, "capture_calls": stats["calls"],
                 "summary_calls_dropped": stats.get("summary", 0),
                 "sampling_mismatch_dropped": stats.get("sampling_mismatch_dropped", 0), **extra}
+
+    def _think_cap(self):
+        """The rollout section's thinking-cap knobs as a think_cap.ThinkCap (None when off; needs self._tokenizer)."""
+        r = self.cfg.rollout
+        if not r.think_cap_on:
+            return None
+        ids = [self._tokenizer.convert_tokens_to_ids(t) for t in ("<|channel>", "<channel|>")]
+        if any(i is None or i == self._tokenizer.unk_token_id for i in ids):
+            raise ValueError(f"tokenizer lacks the thought delimiters: {ids}")
+        return think_cap.ThinkCap(per_call=r.think_cap_penalty, ramp_start=r.think_cap_ramp_start,
+                                  budget=r.think_cap_budget, try_max=r.think_cap_try_max,
+                                  mask_forced=r.mask_forced_think_close, open_id=ids[0], close_id=ids[1])
 
     def _check_agent_sampling(self, sd) -> dict:
         """The step's agent (sd/agent, made by publish.make_agent) is what the server sampled with; the trainer reads

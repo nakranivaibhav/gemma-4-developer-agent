@@ -26,6 +26,20 @@ class Rollout:
                                       # that drew a nudge gets advantage -nudge_penalty, the reward is the outcome
     wall_guard_minutes: int | None = None   # hang guard per try (run_tasks WALL_GUARD_MINUTES; None = its 240); a try
                                             # past it is excluded (infra:hang_guard), so one stuck try cannot hold a step
+    # thinking cap (training/rl/think_cap.py, 2026-11-06): per model call, thought length L (tokens between <|channel>
+    # and <channel|>) costs 0 below ramp_start, linearly up to think_cap_penalty at think_cap_budget (= the agent's
+    # thinking_budget, where vLLM forces <channel|>); per try min(think_cap_try_max, sum), off the training reward of
+    # solved and failed tries alike (never the outcome). mask_forced_think_close: the forced <channel|> gets mask 0.
+    # All five are left out of to_dict while all are at their defaults, so older runs' config.yaml still match.
+    think_cap_penalty: float = 0.0
+    think_cap_ramp_start: int = 3280
+    think_cap_budget: int = 4096
+    think_cap_try_max: float = 0.5
+    mask_forced_think_close: bool = False
+
+    @property
+    def think_cap_on(self) -> bool:
+        return self.think_cap_penalty > 0 or self.mask_forced_think_close
 
 
 @dataclass(frozen=True)
@@ -74,6 +88,8 @@ class Model:
     newline_version: str = "model"    # with newline_runs: "model" keeps the sampled run, "template" the shown run
     eos_swap: bool = False            # segments: a sampled <eos> shown as <|tool_response> joins (exact, <eos> untrained)
     args_splice: bool = False         # segments: the same tool call with re-ordered arguments joins (sampled order kept)
+    channel_shift: bool = False       # segments (newline_version template): a <channel|> the model wrote with no newline
+                                      # before it is read from before the template's inserted run (exact; segments.py)
 
     def __post_init__(self):
         if self.newline_version not in ("model", "template"):
@@ -82,6 +98,8 @@ class Model:
             raise ValueError(f"model.attention: 'sdpa', 'flex_swa' or 'flex_swa_f32full', not {self.attention!r}")
         if self.newline_version == "template" and not self.newline_runs:
             raise ValueError("model.newline_version: template needs model.newline_runs: true")
+        if self.channel_shift and self.newline_version != "template":
+            raise ValueError("model.channel_shift needs model.newline_version: template")
         if self.score_support not in ("full", "topk_topp"):
             raise ValueError(f"model.score_support: 'full' or 'topk_topp', not {self.score_support!r}")
 
@@ -133,6 +151,15 @@ class Sampling:
     retire_frac: float = 0.9
     retire_recheck_every: int = 10    # a retired task gets one group every N steps ...
     retire_keep_below: float = 0.875  # ... and returns to the pool when that group solves less than this (7 of 8)
+    retire_lanes: tuple = ("kaggle",)  # lanes the retire rule reads and applies to ("outside" needs order: sorted)
+    order: str = "shuffle"            # "shuffle": Kaggle pool reshuffled every step, outside one shuffled deck per run;
+                                      # "sorted": both lanes launch from the top of one fixed list per lane (difficulty
+                                      # label, then known pool before outside_extra, then a seeded hash), every step,
+                                      # skipping retired tasks (run 7, 2026-11-04)
+    difficulty: tuple = ()            # order sorted: CSVs with id + difficulty (1 trivial .. 5 very hard), merged by id
+    outside_extra: str | None = None  # order sorted: ids file of further outside candidates, after the known ones
+                                      # (outside_tasks + outside_promoted) of the same label
+    sort_seed: int = 0                # order sorted: tie-break seed within (label, known/extra)
 
 
 @dataclass(frozen=True)
@@ -197,10 +224,26 @@ class RLConfig:
         d = yaml.safe_load(open((agent_dir or ROOT / self.base_agent) / "configs" / "sampling.yaml")) or {}
         return {key: d.get(key) for key in SAMPLING_KEYS}
 
+    def thinking_budget(self) -> int | None:
+        """The agent's thinking_config.thinking_budget (sampling.yaml): what vLLM gets as thinking_token_budget."""
+        d = yaml.safe_load(open(ROOT / self.base_agent / "configs" / "sampling.yaml")) or {}
+        return (d.get("thinking_config") or {}).get("thinking_budget")
+
     def to_dict(self) -> dict:
         import json
-        return json.loads(json.dumps(dataclasses.asdict(self)))   # plain lists/dicts: safe to dump and reload
+        d = json.loads(json.dumps(dataclasses.asdict(self)))   # plain lists/dicts: safe to dump and reload
+        for sec, keys in OMIT_AT_DEFAULT.items():   # knobs added later: absent while off (loop.prepare's config guard)
+            defaults = {f.name: f.default for f in dataclasses.fields(_SECTIONS[sec])}
+            if all(d[sec][k] == defaults[k] for k in keys):
+                for k in keys:
+                    del d[sec][k]
+        return d
 
+
+# section -> knobs written into config.yaml only when one of them is off its default (added after runs 7 and 8, whose
+# saved config.yaml must still equal to_dict on resume)
+OMIT_AT_DEFAULT = {"rollout": ("think_cap_penalty", "think_cap_ramp_start", "think_cap_budget", "think_cap_try_max",
+                               "mask_forced_think_close")}
 
 _SECTIONS = {"rollout": Rollout, "algo": Algo, "optim": Optim, "model": Model, "eval": Eval, "scan": Scan,
              "sampling": Sampling, "trainer": Trainer}
@@ -250,6 +293,20 @@ def validate(cfg: RLConfig) -> None:
         raise ValueError(f"rollout.nudge_penalty ({r.nudge_penalty}) must be >= 0")
     if r.nudge_mode not in ("try", "turn"):
         raise ValueError(f"rollout.nudge_mode ({r.nudge_mode!r}) must be 'try' or 'turn'")
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if not (num(r.think_cap_penalty) and num(r.think_cap_try_max) and isinstance(r.mask_forced_think_close, bool)
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in (r.think_cap_ramp_start, r.think_cap_budget))):
+        raise ValueError("rollout: think_cap_penalty / think_cap_try_max numbers, think_cap_ramp_start / "
+                         "think_cap_budget integers, mask_forced_think_close true or false")
+    if r.think_cap_penalty > 0 and r.think_cap_try_max <= 0:
+        raise ValueError("rollout.think_cap_try_max must be > 0 with think_cap_penalty > 0 (0 = no penalty at all)")
+    if r.think_cap_penalty < 0 or r.think_cap_try_max < 0 or not 0 <= r.think_cap_ramp_start < r.think_cap_budget:
+        raise ValueError("rollout: think_cap_penalty >= 0, think_cap_try_max >= 0, "
+                         "0 <= think_cap_ramp_start < think_cap_budget")
+    if r.think_cap_on and cfg.thinking_budget() != r.think_cap_budget:
+        raise ValueError(f"rollout.think_cap_budget ({r.think_cap_budget}) must equal {cfg.base_agent}/configs/"
+                         f"sampling.yaml thinking_config.thinking_budget ({cfg.thinking_budget()!r}): the forced "
+                         f"close sits at that budget")
     if a.adv_estimator not in advantage.SUPPORTED:
         raise ValueError(f"algo.adv_estimator {a.adv_estimator!r} not in {sorted(advantage.SUPPORTED)}")
     if a.loss_agg_mode not in losses.ALLOWED_AGG:
@@ -297,5 +354,17 @@ def validate(cfg: RLConfig) -> None:
                 not 0 < s.retire_keep_below <= 1:
             raise ValueError("sampling: retire_window >= 0, 0 < retire_frac <= 1, retire_recheck_every >= 1, "
                              "0 < retire_keep_below <= 1")
+        if s.order not in ("shuffle", "sorted"):
+            raise ValueError(f"sampling.order: 'shuffle' or 'sorted', not {s.order!r}")
+        if not set(s.retire_lanes) <= {"kaggle", "outside"}:
+            raise ValueError(f"sampling.retire_lanes: a subset of kaggle, outside, not {s.retire_lanes!r}")
+        if "outside" in s.retire_lanes and s.order != "sorted":
+            # the shuffled deck marks a task used only when launched: a retired task left out of it would never be,
+            # the deck would never start its next cycle and the lane would run dry
+            raise ValueError("sampling.retire_lanes with outside needs sampling.order: sorted")
+        if s.order == "sorted" and not s.difficulty:
+            raise ValueError("sampling.order sorted needs sampling.difficulty (CSVs with id + difficulty)")
+        if s.outside_extra and (s.order != "sorted" or not s.outside_tasks):
+            raise ValueError("sampling.outside_extra needs order: sorted and outside_tasks")
         if not 0 <= s.kaggle_frac <= 1 or s.max_groups < s.groups or len(s.prior_mixed) != 2:
             raise ValueError("sampling: 0 <= kaggle_frac <= 1, max_groups >= groups, prior_mixed = (kaggle, outside)")

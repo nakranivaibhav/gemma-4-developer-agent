@@ -4,8 +4,21 @@ Reward is 1 only when the verifier resolves the task inside the Kaggle clock (`r
 kits/swe-agent/run/kaggle_clock.py: resolved and not cut). A fail, a cut, an empty patch, or an ending the policy
 caused (no submit, tool-call / turn budget, context overflow) is 0.
 
+Outcome "at_cut" (2026-11-13, classify's `outcome`; "strict" above stays the default): a cut try is scored as Kaggle
+scores a task its time cap stops. Kaggle's harness (swegemma agent_runner) takes the submitted patch, else the edits on
+disk, and tests them; only a timed-out task with no patch at all is 0 untested. Our clock stops a try through that same
+path, so the row's `resolved` is that verdict: a cut try whose patch passes is reward 1 (kind "cut_solved"), any other
+cut stays 0 (kind "cut"). Tries that were not cut score the same in both.
+Known difference: a cut row is scored before the infra patterns are read, so under at_cut a cut try whose patch could
+not be tested for a machine reason is 0, not excluded (0 of 6,321 cut rows on file carry such a text, 2026-11-13).
+What at_cut takes away: under strict every cut is 0, which pushes the policy to finish inside the clock; under at_cut a
+try with a passing edit on disk loses nothing by running to the cap. Watch the cut rate and the mean kaggle_s per step
+when it is on: Kaggle's 12 h limit is over all tasks, and a submission that overruns it scores nothing.
+
 A try that ended on an infrastructure problem (server error, request timeout, Docker error, a crash in the runner,
-the 240-min hang guard) is EXCLUDED: scoring it 0 would punish the policy for a broken machine. An error text not
+the 240-min hang guard) is EXCLUDED: scoring it 0 would punish the policy for a broken machine. A Kaggle-clock cut
+(row kaggle_cut) is reward 0 whatever its error text says: the clock stops the agent through the same session-timeout
+path a hang takes, so its text looks like a hang (see classify). An error text not
 in either list is also excluded, and counted, so a new failure kind is seen instead of silently scored.
 
 Nudge penalty (rollout.nudge_penalty, applied in rollouts.build): a text-only answer makes the harness send a
@@ -43,6 +56,13 @@ POLICY_ERRORS = {
     # outside (SWE-rebench) tasks: the verifier's own fail verdict (kits/swe-agent/outside/outside.py), a plain fail
     "tests_failed": r"^\d+ required test\(s\) not passed",
     "test_timeout": r"^test command timed out after",
+    # the Kaggle verifier's own anti-cheat / fail verdicts (2026-11-04 QA: they fell through to unknown_error and were
+    # EXCLUDED, so a reward hack the harness caught carried no penalty)
+    "verifier_reject": r"^(Required test node did not pass|No passing tests recorded in JUnit XML|Test failures/errors "
+                       r"recorded in JUnit XML|Pytest stdout summary indicates zero or no passing tests|Malformed JUnit "
+                       r"XML report|No <testsuite> elements found in JUnit XML)",
+    # the agent's own patch does not apply (Kaggle lane / outside lane wording); a broken TEST patch stays unknown
+    "patch_apply": r"^(Failed to apply agent patch|agent patch did not apply)",
 }
 # endings caused by the machine: the try is excluded
 INFRA_ERRORS = {
@@ -57,28 +77,58 @@ INFRA_ERRORS = {
 @dataclass(frozen=True)
 class Outcome:
     reward: float | None              # None = excluded
-    kind: str                         # solved | unsolved | cut | policy:<x> | infra:<x> | runner_crash | unknown_error
+    kind: str                         # solved | unsolved | cut | cut_solved (outcome at_cut) | policy:<x> | infra:<x> | runner_crash | unknown_error
 
     @property
     def excluded(self) -> bool:
         return self.reward is None
 
 
-def classify(row: dict) -> Outcome:
+OUTCOMES = ("strict", "at_cut")
+
+
+def resolved_at_cut(row: dict) -> bool:
+    """Kaggle's verdict for the try: solved, with a cut try judged on the patch it had at the cut. Rows from before
+    2026-11-13 have no `resolved_at_cut`; it is derived as kaggle_clock.row() writes it. A cut that did not stop the
+    try (kaggle_cut_stopped False or None: only the tool-call cap was set, rows from before the cut hook) gets no
+    credit: the try went on making model calls past Kaggle's cap. That is the careful reading, not a proven fail (the
+    clock refuses every edit after the cut); the ledgers of 2026-11-13 hold no such row with the hook on."""
+    v = row.get("resolved_at_cut")
+    if v is None:
+        v = bool(row.get("resolved")) and (not row.get("kaggle_cut") or row.get("kaggle_cut_stopped") is True)
+    if v and not row.get("resolved"):
+        raise ValueError(f"{row.get('run_id')}/{row.get('id')}: resolved_at_cut true, resolved not")
+    return bool(v)
+
+
+def classify(row: dict, outcome: str = "strict") -> Outcome:
+    if outcome not in OUTCOMES:
+        raise ValueError(f"outcome {outcome!r}: one of {OUTCOMES}")
     if "error" in row and "resolved" not in row:        # run_tasks.py caught an exception: no result at all
         return Outcome(None, "runner_crash")
     err = row.get("harness_error")
-    if err:
-        for name, pat in INFRA_ERRORS.items():
-            if re.search(pat, err):
-                return Outcome(None, f"infra:{name}")
     rk = row.get("resolved_kaggle")
-    if rk is None:
-        raise ValueError(f"{row.get('run_id')}/{row.get('id')}: no resolved_kaggle; RL rollouts need the Kaggle clock on")
-    if row.get("kaggle_cut"):                         # the clock stops the agent via the tool budget: that is a cut
+    # A Kaggle-clock cut is checked BEFORE the infra patterns (fixed 2026-11-04). The clock stops the agent by expiring
+    # the harness's own asyncio session timeout, so a cut row carries harness_error "Agent exceeded session timeout
+    # (45.0 min)" although it ran ~10 min: matched as infra:hang_guard first, the cut was EXCLUDED, and a try too long
+    # for Kaggle got no gradient at all (rl_e2b_v6: 57-74 cut tries per step dropped by steps 26-28, while output
+    # length grew). The clock only fires on the policy's own token + tool-call count, so a cut is always reward 0.
+    if row.get("kaggle_cut"):
         if rk:
             raise ValueError(f"{row.get('run_id')}/{row.get('id')}: kaggle_cut and resolved_kaggle both true")
+        if outcome == "at_cut" and resolved_at_cut(row):
+            return Outcome(1.0, "cut_solved")
         return Outcome(0.0, "cut")
+    # outside rows keep the agent's own ending in outside.agent_error (2026-11-04): with a patch on disk the verifier's
+    # verdict takes harness_error, so a server failure mid-try is only visible there
+    agent_err = (row.get("outside") or {}).get("agent_error")
+    for text in (err, agent_err):
+        if text:
+            for name, pat in INFRA_ERRORS.items():
+                if re.search(pat, text):
+                    return Outcome(None, f"infra:{name}")
+    if rk is None:
+        raise ValueError(f"{row.get('run_id')}/{row.get('id')}: no resolved_kaggle; RL rollouts need the Kaggle clock on")
     if err:
         for name, pat in POLICY_ERRORS.items():
             if re.search(pat, err):

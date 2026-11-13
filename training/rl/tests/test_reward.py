@@ -23,6 +23,46 @@ def test_cut_is_zero_even_if_tests_pass_on_the_cut_patch():
     assert o == reward.Outcome(0.0, "cut")
 
 
+def test_clock_cut_through_the_session_timeout_is_zero_not_excluded():
+    # 2026-11-04: the clock ends the agent by expiring the harness's asyncio session timeout, so a cut row carries the
+    # hang-guard text; it was read as infra:hang_guard and excluded (rl_e2b_v6: up to 74 cut tries per step dropped).
+    # Real row, rl_test_v3_e2b_v6s19: kaggle_s 373.7, wall 558 s, 34,023 output tokens.
+    o = reward.classify(ledger_row("r", "t", resolved_kaggle=False, cut=True, resolved=False,
+                                   harness_error="Agent exceeded session timeout (45.0 min)",
+                                   kaggle_s=373.7, kaggle_cut_stopped=True, kaggle_out_tokens=34023))
+    assert o == reward.Outcome(0.0, "cut")
+
+
+def test_real_hang_without_a_cut_stays_excluded():
+    o = oc(resolved_kaggle=False, cut=False, harness_error="Agent exceeded session timeout (240.0 min)")
+    assert o.excluded and o.kind == "infra:hang_guard"
+
+
+@pytest.mark.parametrize("err", [
+    "Agent exceeded session timeout (45.0 min)",
+    "Sandbox execution error: litellm.InternalServerError: InternalServerError: OpenAIException",
+    "Evaluation error: UnixHTTPConnectionPool(host='localhost', port=None): Read timed out",
+    "some new error text",
+    None,
+])
+def test_a_cut_is_zero_whatever_the_error_text(err):
+    # the clock fires only on the policy's own tokens + tool calls: a cut is the policy's, never the machine's
+    assert oc(resolved_kaggle=False, cut=True, harness_error=err) == reward.Outcome(0.0, "cut")
+
+
+def test_sampler_counts_a_cut_as_a_valid_unsolved_try():
+    from training.rl.sampler import Group
+    hang_text = "Agent exceeded session timeout (45.0 min)"
+    g = Group("t", "outside", 0, [ledger_row("r", "t", resolved_kaggle=True) for _ in range(6)]
+              + [ledger_row("r", "t", cut=True, harness_error=hang_text) for _ in range(2)])
+    assert g.counts() == (8, 6)          # was (6, 6): the group looked all-pass and gave no signal
+    assert g.mixed(2)
+
+
+def test_a_broken_test_patch_is_not_the_policys():
+    assert oc(harness_error="test_patch did not apply: error: x").excluded
+
+
 def test_cut_and_resolved_kaggle_together_is_a_bug():
     with pytest.raises(ValueError):
         oc(resolved_kaggle=True, cut=True)
@@ -39,6 +79,15 @@ def test_clock_off_raises_instead_of_scoring_zero():
     ("Agent exceeded turns budget (500 turns)", "policy:turn_budget"),
     ("Sandbox execution error: litellm.ContextWindowExceededError: litellm.BadRequestError: x", "policy:context_overflow"),
     ("Missing JUnit XML report (possible premature os._exit(1))", "policy:pytest_exit"),
+    # 2026-11-04 QA: the Kaggle verifier's anti-cheat / fail verdicts and a non-applying agent patch were excluded
+    ("Required test node did not pass", "policy:verifier_reject"),
+    ("No passing tests recorded in JUnit XML (total=3, passed=0, skipped=3)", "policy:verifier_reject"),
+    ("Test failures/errors recorded in JUnit XML (failures=1, errors=0)", "policy:verifier_reject"),
+    ("Pytest stdout summary indicates zero or no passing tests", "policy:verifier_reject"),
+    ("Malformed JUnit XML report: not well-formed (invalid token): line 1, column 0", "policy:verifier_reject"),
+    ("No <testsuite> elements found in JUnit XML", "policy:verifier_reject"),
+    ("Failed to apply agent patch: error: corrupt patch at line 12", "policy:patch_apply"),
+    ("agent patch did not apply: error: patch failed: a.py:3", "policy:patch_apply"),
 ])
 def test_policy_endings_score_zero(err, kind):
     assert oc(harness_error=err) == reward.Outcome(0.0, kind)
@@ -59,6 +108,20 @@ def test_policy_ending_keeps_a_real_solve():
 def test_infra_endings_are_excluded(err, kind):
     o = oc(harness_error=err)
     assert o.excluded and o.kind == kind
+
+
+def test_outside_agent_error_behind_a_verdict_is_still_excluded():
+    # 2026-11-04 QA: the outside verdict took harness_error, hiding the server error that cut the try short
+    o = oc(harness_error="3 required test(s) not passed, e.g. a::b: FAILED",
+           outside={"agent_error": "Sandbox execution error: litellm.InternalServerError: x"})
+    assert o.excluded and o.kind == "infra:server_error"
+
+
+def test_outside_agent_error_of_the_policys_own_stays_a_fail():
+    for agent_err in ("Agent completed execution without calling submit_patch.",
+                      "Sandbox execution error: litellm.ContextWindowExceededError: litellm.BadRequestError: x", None):
+        o = oc(harness_error="3 required test(s) not passed, e.g. a::b: FAILED", outside={"agent_error": agent_err})
+        assert o == reward.Outcome(0.0, "policy:tests_failed")
 
 
 def test_infra_beats_resolved():
@@ -121,3 +184,64 @@ def test_nudge_penalty_shapes_the_training_reward_not_the_outcome(tmp_path):
     assert [r.reward for r in ro] == pytest.approx([0.8, 0.0, -0.6])
     assert [r.outcome.reward for r in ro] == [1.0, 0.0, 0.0]
     assert [r.reward for r in rollouts.build(rows, cap, "aaaa")] == [1.0, 0.0, 0.0]   # off by default
+
+
+# --- outcome "at_cut" (2026-11-13): a cut try is graded on the patch it had at the cut, as Kaggle's harness does ---
+
+def cut_row(**kw):
+    kw = {"resolved": True, "kaggle_cut_stopped": True, **kw}
+    return ledger_row("r", "t", resolved_kaggle=False, cut=True, harness_error="Agent exceeded session timeout (45.0 min)", **kw)
+
+
+def test_at_cut_a_cut_try_whose_patch_passes_is_one():
+    assert reward.classify(cut_row(), "at_cut") == reward.Outcome(1.0, "cut_solved")
+    assert reward.classify(cut_row()) == reward.Outcome(0.0, "cut")              # strict is the default and unchanged
+
+
+def test_at_cut_a_cut_try_whose_patch_fails_stays_zero():
+    assert reward.classify(cut_row(resolved=False), "at_cut") == reward.Outcome(0.0, "cut")
+
+
+def test_at_cut_a_cut_that_did_not_stop_the_try_stays_zero():
+    # only the tool-call cap was set: the try went on making model calls past Kaggle's cap; no credit (the careful
+    # reading: the clock refuses its edits after the cut, so the patch may well be the one at the cut)
+    assert reward.classify(cut_row(kaggle_cut_stopped=False), "at_cut") == reward.Outcome(0.0, "cut")
+    assert reward.classify(cut_row(kaggle_cut_stopped=None), "at_cut") == reward.Outcome(0.0, "cut")
+
+
+def test_at_cut_reads_the_rows_own_field_first():
+    assert reward.classify(cut_row(resolved_at_cut=True, kaggle_cut_stopped=None), "at_cut").reward == 1.0
+    assert reward.classify(cut_row(resolved_at_cut=False), "at_cut").reward == 0.0
+    with pytest.raises(ValueError, match="resolved_at_cut true, resolved not"):
+        reward.classify(cut_row(resolved_at_cut=True, resolved=False), "at_cut")
+
+
+@pytest.mark.parametrize("kw", [
+    dict(resolved_kaggle=True), dict(resolved_kaggle=False),
+    dict(resolved_kaggle=False, harness_error="3 required test(s) not passed"),
+    dict(resolved_kaggle=True, harness_error="Agent exceeded tool call budget (37 calls)"),
+    dict(resolved_kaggle=False, harness_error="Agent exceeded session timeout (45.0 min)"),     # a real hang: excluded
+    dict(resolved_kaggle=False, harness_error="litellm.Timeout: x"),
+    dict(resolved_kaggle=False, harness_error="something new"),
+])
+def test_at_cut_changes_nothing_for_a_try_that_was_not_cut(kw):
+    row = ledger_row("r", "t", **kw)
+    assert reward.classify(row, "at_cut") == reward.classify(row)
+
+
+def test_at_cut_runner_crash_stays_excluded():
+    assert reward.classify({"id": "t", "error": "boom"}, "at_cut").excluded
+
+
+def test_unknown_outcome_name_raises():
+    with pytest.raises(ValueError, match="outcome"):
+        reward.classify(ledger_row("r", "t"), "kaggle")
+
+
+def test_build_passes_the_outcome_and_penalties_still_apply(tmp_path):
+    from training.rl import rollouts
+    rows = [cut_row(trace=_trace(tmp_path, 1, "a.json")), ]
+    cap = {"r/t": [{"utc": "0", "status": 200, "prompt_ids": [1, 2], "completion_ids": [3]}]}
+    assert [r.reward for r in rollouts.build(rows, cap, "aaaa", nudge_penalty=0.2, root=tmp_path)] == [-0.2]
+    ro = rollouts.build(rows, cap, "aaaa", nudge_penalty=0.2, root=tmp_path, outcome="at_cut")
+    assert [r.reward for r in ro] == pytest.approx([0.8]) and ro[0].outcome.kind == "cut_solved" and not ro[0].exclude

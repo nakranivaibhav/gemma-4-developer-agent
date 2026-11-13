@@ -237,8 +237,8 @@ def decode(ids):
     return "".join(WORDS.get(t, f"<{t}>") for t in ids)
 
 
-def rules(newline_template=False, eos=False, args=False):
-    return S.JoinRules(newline_template=newline_template, eos_id=EOS if eos else None,
+def rules(newline_template=False, eos=False, args=False, channel_shift=False):
+    return S.JoinRules(newline_template=newline_template, channel_shift=channel_shift, eos_id=EOS if eos else None,
                        tool_response_id=TR if eos else None, tool_call_id=TC if args else None,
                        tool_call_end_id=TCE if args else None, decode=decode if args else None)
 
@@ -360,3 +360,47 @@ def test_rules_invariants_on_random_tries_with_all_three_differences():
                     last = max(s.calls)
                     p = calls[last]["prompt_ids"]
                     assert s.ids[:len(p)] == p
+
+
+# --- channel_shift: <channel|> after a template-inserted newline run is read from before the run --------------------
+def test_channel_shift_reads_channel_from_before_an_inserted_newline():
+    g1 = [10, CH, 30, 50]                          # the model wrote no newline before <channel|>
+    p2 = SYS + [10, NL1, CH, 30, 50, 60]           # the template shows one
+    (s,) = split_rules([call(SYS, g1), call(p2, [20])], newline_template=True, channel_shift=True)
+    assert s.ids == p2 + [20]                      # the sequence is unchanged: later calls stay exact
+    x = s.ids.index(CH)
+    assert s.mask[x] == 1 and s.back[x] == 1 and sum(s.back) == 1
+    assert s.ids[x - 1 - s.back[x]] == 10          # read from the last sampled text token: vLLM's exact context
+
+
+def test_channel_shift_covers_a_longer_inserted_run_and_off_is_unchanged():
+    g1 = [10, CH, 30]
+    p2 = SYS + [10, NL1, NL1, CH, 30, 60]          # a run of two shown, none sampled
+    (on,) = split_rules([call(SYS, g1), call(p2, [20])], newline_template=True, channel_shift=True)
+    (off,) = split_rules([call(SYS, g1), call(p2, [20])], newline_template=True)
+    assert on.back[on.ids.index(CH)] == 2 and not any(off.back)
+    assert (on.ids, on.mask, on.old_logp) == (off.ids, off.mask, off.old_logp)
+
+
+def test_channel_shift_leaves_a_sampled_newline_of_another_length_alone():
+    g1 = [10, NL1, CH, 30, 50]                     # the model wrote one newline; the template merges it into NL2
+    p2 = SYS + [10, NL2, CH, 30, 50, 60]
+    (s,) = split_rules([call(SYS, g1), call(p2, [20])], newline_template=True, channel_shift=True)
+    assert not any(s.back) and s.dropped == [(0, 1)]
+
+
+def test_channel_shift_survives_later_joins():
+    g1 = [10, CH, 30, 50]
+    p2 = SYS + [10, NL1, CH, 30, 50, 60]
+    g2 = [11, CH, 31]
+    p3 = p2 + [11, NL1, CH, 31, 61]
+    (s,) = split_rules([call(SYS, g1), call(p2, g2), call(p3, [21])], newline_template=True, channel_shift=True)
+    xs = [x for x, t in enumerate(s.ids) if t == CH]
+    assert [s.back[x] for x in xs] == [1, 1] and [s.ids[x - 2] for x in xs] == [10, 11]
+
+
+def test_channel_shift_needs_the_template_version():
+    from training.rl.config import Model
+    with pytest.raises(ValueError, match="channel_shift"):
+        Model(channel_shift=True)
+    Model(newline_runs=True, newline_version="template", channel_shift=True)

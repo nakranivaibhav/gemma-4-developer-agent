@@ -185,11 +185,14 @@ class Scorer:
             self._ce[temperature] = self._make(temperature)
         return self._ce[temperature]
 
-    def __call__(self, ids: list[int], mask: list[int], temperature: float, raw: bool = False):
+    def __call__(self, ids: list[int], mask: list[int], temperature: float, raw: bool = False,
+                 back: list[int] | None = None):
         """-> (logp (T-1,) float32 with grad if grad is enabled, raw_logp (T-1,) or None). raw: the full-softmax
-        log-prob at temperature 1 (vLLM's raw_logprobs), no grad, in either mode."""
-        if len(ids) != len(mask) or len(ids) < 2:
-            raise ValueError(f"segment of {len(ids)} ids / {len(mask)} mask values")
+        log-prob at temperature 1 (vLLM's raw_logprobs), no grad, in either mode. back (Segment.back): target ids[i]
+        is predicted from position i - 1 - back[i] instead of i - 1 (channel_shift); logp keeps its indexing."""
+        if len(ids) != len(mask) or len(ids) < 2 or (back is not None and len(back) != len(ids)):
+            raise ValueError(f"segment of {len(ids)} ids / {len(mask)} mask values"
+                             f"{'' if back is None else f' / {len(back)} back values'}")
         dev = "cuda"
         x = torch.tensor([ids], device=dev)
         y = torch.tensor(ids[1:], device=dev).masked_fill(torch.tensor(mask[1:], device=dev) == 0, -100)
@@ -199,6 +202,11 @@ class Scorer:
                        **({"attention_mask": masks} if masks else {}))
         W = gemma_lora.lm_head_weight(self.model)              # after the forward: gathered there under FSDP2
         h = grab["h"][0, :-1].to(W.dtype)                      # position j predicts ids[j + 1]
+        if back is not None and any(back):
+            src = torch.arange(len(ids) - 1, device=dev) - torch.tensor(back[1:], device=dev)
+            if int(src.min()) < 0:
+                raise ValueError("back reaches before the first position")
+            h = grab["h"][0].to(W.dtype)[src]                  # ... or j - back[j + 1] for a shifted target
         if self.support == "full":
             logp = -self._loss(temperature)(W, h / temperature, y).float()
             self.last = None

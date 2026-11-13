@@ -131,3 +131,110 @@ def test_real_agent_runner_uses_module_level_asyncio_timeout():
     assert "import asyncio\n" in src
     assert "asyncio.timeout(timeout_sec)" in src
     assert "except (TimeoutError, LlmCallsLimitExceededError)" in src
+
+
+def test_summary_call_is_charged_all_cold_and_leaves_the_policy_stream_alone():
+    # 2026-11-04 QA: ADK's compaction summary call was never charged (run 6: ~22 s per try free by step 26)
+    p = {"per_call_s": 0.0, "decode": [[1000, 100.0], [30000, 100.0]], "tool_s_per_call": 0.0, "prefill_tok_s": 1000.0}
+    clock = kaggle_clock.KaggleClock(Ctx(), p, cap_s=330.0)
+    clock.record_usage(input_tokens=10_000, output_tokens=500)        # 10 s prefill + 5 s decode
+    prev = clock._prev
+    clock.record_summary(14_000, 1_000)                                # 14 s prefill (all new) + 10 s decode
+    assert clock.llm_s == pytest.approx(39.0) and clock.summary_s == pytest.approx(24.0)
+    assert clock.summary_calls == 1 and clock.calls == 1 and clock.out_tokens == 500 and clock._prev == prev
+    row = clock.row(resolved=True)
+    assert row["kaggle_summary_calls"] == 1 and row["kaggle_summary_s"] == 24.0 and row["resolved_kaggle"]
+
+
+def test_summary_call_can_cut():
+    clock = kaggle_clock.KaggleClock(Ctx(), PROFILE, cap_s=330.0)
+    clock.record_usage(input_tokens=1000, output_tokens=32_000)         # 320 s
+    assert not clock.cut
+    clock.record_summary(14_000, 1_500)                                 # +15 s -> 335 s
+    assert clock.cut and not clock.row(resolved=True)["resolved_kaggle"]
+
+
+HOOK_SCRIPT = """
+import asyncio, dataclasses, sys
+sys.path.insert(0, sys.argv[1])
+import kaggle_clock
+from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
+from google.adk.events.event import Event
+from google.adk.models.llm_response import LlmResponse
+from google.genai import types as T
+
+class FakeLlm:   # the real summariser, a fake model: it answers with a usage record like LiteLLM's
+    model = "fake"
+    async def generate_content_async(self, req, stream=False):
+        yield LlmResponse(content=T.Content(role="model", parts=[T.Part(text="summary")]),
+                          usage_metadata=T.GenerateContentResponseUsageMetadata(prompt_token_count=2000, candidates_token_count=300))
+
+@dataclasses.dataclass(frozen=True)
+class Budget:
+    tool_calls: int = 100
+class Ctx:
+    budget, tool_calls_used = Budget(), 0
+P = {"per_call_s": 0.0, "decode": [[1000, 100.0], [30000, 100.0]], "tool_s_per_call": 0.0}
+clocks = {t: kaggle_clock.KaggleClock(Ctx(), P, 330.0) for t in "ab"}
+kaggle_clock.install_summary_hook(clocks); kaggle_clock.install_summary_hook(clocks)   # idempotent
+summ = LlmEventSummarizer(llm=FakeLlm())
+ev = Event(author="user", content=T.Content(role="user", parts=[T.Part(text="hi")]))
+async def one(t):
+    kaggle_clock.TASK.set(t)
+    return await summ.maybe_summarize_events(events=[ev])
+async def main():
+    return await asyncio.gather(one("a"), one("a"), one("b"))
+out = asyncio.run(main())
+assert all(e is not None and e.actions.compaction for e in out)
+print(clocks["a"].summary_calls, clocks["b"].summary_calls, round(clocks["a"].summary_s, 3), clocks["a"].calls)
+"""
+
+
+@pytest.mark.skipif(not (ROOT / "envs/harness/bin/python").exists(), reason="envs/harness missing")
+def test_summary_hook_charges_the_running_tries_clock():
+    # the real ADK summariser (envs/harness) with a fake model: each try's clock gets its own summary calls
+    import subprocess
+    r = subprocess.run([str(ROOT / "envs/harness/bin/python"), "-c", HOOK_SCRIPT, str(ROOT / "kits/swe-agent/run")],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert r.stdout.split() == ["2", "1", "6.0", "0"]     # a: 2 calls x 300 tok / 100 tok/s; policy call count untouched
+
+
+# --- resolved_at_cut (2026-11-13): Kaggle's verdict for a try its time cap stops ---
+
+def test_row_grades_a_stopped_cut_on_its_patch():
+    mod = fake_runner_module()
+    kaggle_clock.install_cut_hook(mod)
+    clock, _, _, _ = run(mod, out_tokens=3000)
+    assert clock.cut and clock.cut_stopped is True
+    assert clock.row(resolved=True)["resolved_at_cut"] is True and clock.row(resolved=True)["resolved_kaggle"] is False
+    assert clock.row(resolved=False)["resolved_at_cut"] is False
+
+
+def test_row_does_not_credit_a_cut_that_ran_on():
+    mod = fake_runner_module()                                # no hook: the try ran on to the turn limit
+    clock, _, _, _ = run(mod, out_tokens=3000)
+    assert clock.cut and clock.cut_stopped is False
+    assert clock.row(resolved=True)["resolved_at_cut"] is False
+
+
+def test_row_without_a_cut_is_the_plain_verdict():
+    mod = fake_runner_module()
+    kaggle_clock.install_cut_hook(mod)
+    clock, _, _, _ = run(mod, out_tokens=1, cap_s=1e9)
+    for v in (True, False):
+        row = clock.row(resolved=v)
+        assert row["resolved_at_cut"] is v and row["resolved_kaggle"] is v
+
+
+def test_reward_derives_the_same_value_for_rows_from_before_the_field():
+    from training.rl import reward
+    for hook in (True, False):
+        mod = fake_runner_module()
+        if hook:
+            kaggle_clock.install_cut_hook(mod)
+        clock, _, _, _ = run(mod, out_tokens=3000)
+        for v in (True, False):
+            row = {"id": "t", "run_id": "r", "resolved": v, **clock.row(resolved=v)}
+            old = {k: x for k, x in row.items() if k != "resolved_at_cut"}
+            assert reward.resolved_at_cut(old) == row["resolved_at_cut"]

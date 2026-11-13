@@ -408,3 +408,66 @@ def test_support_mode_32k_segment_update_fits(policy):
     assert out["epochs"][0]["grad_norm"] > 0 and peak < 31.0 and out["support"]["n"] == 8700
     assert 0 <= out["support"]["support_size1_frac"] <= 1
     opt.zero_grad(set_to_none=True)
+
+
+@pytest.mark.parametrize("support", ["full", "topk_topp"])
+def test_channel_shift_back_scores_like_the_sequence_without_the_inserted_newline(policy, support):
+    """segments.py channel_shift on the real model: in [P, x, "\\n", <channel|>, z] with back 1 at <channel|>, the
+    <channel|> target is read from x's position, so its log-prob AND its LoRA gradient equal those of <channel|> in
+    [P, x, <channel|>] (the context vLLM sampled it in). Without back they differ (that is the error being fixed).
+    back of all zeros is bit-identical to no back. Both supports; bf16 forwards of different lengths: tolerances."""
+    from training import gemma_lora
+    from training.rl.logprob import Scorer
+    from transformers import AutoTokenizer
+    model, full = policy
+    tok = AutoTokenizer.from_pretrained(ROOT / "data/external/models/gemma-4-e2b-it-qat-w4a16-ct")
+    ch, nl = tok.convert_tokens_to_ids("<channel|>"), tok.encode("\n", add_special_tokens=False)
+    assert len(nl) == 1 and ch != tok.unk_token_id
+    sc = full if support == "full" else Scorer(model, 30.0, "topk_topp", 64, 0.95)
+    ids, mask = real_segment(3000)
+    # a real case: a sampled <channel|> right after an untrained "\n" the template showed (run 5: newline template)
+    js = [j for j in range(2, len(ids) - 1) if ids[j] == ch and mask[j] and ids[j - 1] == nl[0] and not mask[j - 1]]
+    if not js:
+        pytest.skip("no shown-newline <channel|> in the real segment")
+    j = js[-1]
+    P = ids[:j - 1]                                          # ... up to x, the model's last token before the newline
+    exact = P + [ch]
+    shifted = P + nl + [ch, ids[j + 1]]
+    m_exact = [0] * len(P) + [1]
+    m_shift = [0] * (len(P) + 1) + [1, 0]                    # only <channel|> trained: one target to compare
+    back = [0] * len(shifted)
+    back[len(P) + 1] = 1
+    params = [p for p in model.parameters() if p.requires_grad]
+
+    def run(ids, mask, **kw):
+        for p in params:
+            p.grad = None
+        with gemma_lora.sdpa_ctx():
+            lp, _ = sc(ids, mask, 0.7, **kw)
+        v = lp[[i - 1 for i, m in enumerate(mask) if m][0]]
+        v.backward()
+        g = torch.cat([p.grad.flatten().float() for p in params if p.grad is not None])
+        return v.item(), g
+
+    v_e, g_e = run(exact, m_exact)
+    v_s, g_s = run(shifted, m_shift, back=back)
+    v_t, g_t = run(shifted, m_shift)
+    v_z, g_z = run(shifted, m_shift, back=[0] * len(shifted))
+    v_t2, g_t2 = run(shifted, m_shift)                       # the same call again: the backward's own run-to-run noise
+    for p in params:
+        p.grad = None
+    cos = torch.nn.functional.cosine_similarity
+    def rel(a, b):                                           # 0 when both are exactly zero (a sure token, topk_topp)
+        n = b.norm()
+        return (a - b).norm().item() if n == 0 else ((a - b).norm() / n).item()
+    print(f"\n{support}: <channel|> logp exact {v_e:.5f} shifted {v_s:.5f} template-only {v_t:.5f}; grad cos "
+          f"shifted {cos(g_e, g_s, 0):.6f} template-only {cos(g_e, g_t, 0):.6f}; rel grad diff zero-back "
+          f"{rel(g_z, g_t):.2e}, same call twice {rel(g_t2, g_t):.2e}")
+    # back of zeros takes the no-back path (logprob.py: any(back)); the value is exact, the gradient only up to the
+    # backward's non-determinism (atomic adds), measured by repeating the identical call
+    assert v_z == v_t == v_t2 and rel(g_z, g_t) <= max(4 * rel(g_t2, g_t), 1e-6)
+    assert abs(v_s - v_e) < 2e-2 and cos(g_e, g_s, 0) > 0.999
+    if support == "topk_topp":       # after the shown newline <channel|> is vLLM's only kept token: log p 0, no gradient
+        assert v_t == 0.0 and g_t.abs().max() == 0
+    assert (g_s - g_e).norm() / g_e.norm() < 0.05
+    assert abs(v_t - v_e) > 10 * abs(v_s - v_e) or cos(g_e, g_t, 0) < 0.99    # the shift changed something real

@@ -81,6 +81,20 @@ def test_turn_mode_keeps_the_outcome_reward(tmp_path):
     assert [r.reward for r in try_mode] == pytest.approx([0.5, 0.0, 1.0])   # the old behaviour is unchanged
 
 
+@pytest.mark.parametrize("solved,want", [
+    ([False, True, True, True, True], -1.0),     # the only fail among 4 solves: RLOO -1.0, harsher than -0.5
+    ([False, True, False, False, False], -0.5),  # 1 solve among the others: RLOO -0.25, the penalty is harsher
+    ([True, False, False, False, False], -0.5),  # a nudged SOLVE (+1.0) still gets the penalty on its answer
+])
+def test_nudge_span_takes_the_harsher_of_try_advantage_and_penalty(tmp_path, solved, want):
+    # 2026-11-04 QA: the span REPLACED the try's advantage with -0.5, so a fail at -1.0 had its nudged answer at -0.5
+    ro = build_group(tmp_path, solved, [True, False, False, False, False])
+    b = B.make(ro, algo(), 10_000, "aaaa", NEWLINES, CH)
+    s0 = [s for s in b.segments if s["rollout_id"] == "p0/a"]
+    (_, _, value), = s0[0]["adv_spans"]
+    assert value == pytest.approx(want)
+
+
 def test_turn_mode_needs_the_tokenizer_bits(tmp_path):
     with pytest.raises(ValueError, match="tool_call_id"):
         R.build([], {}, "aaaa", nudge_penalty=0.5, nudge_mode="turn")

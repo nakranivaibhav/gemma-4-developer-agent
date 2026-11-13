@@ -21,6 +21,10 @@ difference between the open segment and the next prompt, the segment holds ONE v
   the sampled ids they replace are dropped from training (Segment.dropped) and the same call's targets after them are
   scored with the shown ids to their left.
 eos_swap is exact: a sampled <eos> is the call's last token, shown as <|tool_response>; nothing of that call follows.
+channel_shift (with newline_version=template): where the model wrote NO newline before <channel|> and the template
+shows a run of b newlines, the run goes in untrained as above and that <channel|> target is read b positions earlier
+(Segment.back = b): from the last token before the run, whose context is exactly what vLLM saw. A sampled newline of
+another length (the template merges it into a longer token) has no exact context in the sequence and is left as is.
 args_splice: the same tool call with its arguments in another order (the template sorts them A-Z).
 
 Indexing convention used everywhere downstream: ids[i] is a target where mask[i] == 1, its vLLM log-prob is
@@ -46,6 +50,10 @@ class Segment:
     pos_of: list[int | None] = field(default_factory=list)      # index of the token in its call's completion
     dropped: list[tuple[int, int]] = field(default_factory=list)  # (call, index) of sampled ids replaced, untrained
     joins: Counter = field(default_factory=Counter)          # join kinds that made this segment (JoinRules path)
+    back: list[int] = field(default_factory=list)            # target ids[i] is predicted from position i - 1 - back[i]
+                                                             # (0 everywhere but channel_shift's <channel|> targets)
+    masked: list[tuple[int, int]] = field(default_factory=list)   # (call, index) of sampled ids kept in place but
+                                                                  # untrained (mask_targets: forced thought closes)
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -67,6 +75,7 @@ ARGS_LOOKBACK = 4000   # how far back from a difference to look for the <|tool_c
 class JoinRules:
     """Joins beyond the newline splice (module docstring). Build with batch.join_rules(tokenizer, model config)."""
     newline_template: bool = False          # newline runs before <channel|>: the template's run, not the sampled one
+    channel_shift: bool = False             # with newline_template: read <channel|> from before an inserted run
     eos_id: int | None = None               # with tool_response_id: swap a sampled <eos> for the shown token
     tool_response_id: int | None = None
     tool_call_id: int | None = None         # with tool_call_end_id + decode: splice re-ordered arguments
@@ -224,12 +233,14 @@ def _walk(seg_ids, prompt, newline_ids, channel_id, r: JoinRules) -> tuple[list[
     return ops, j
 
 
-def _rebuild(s: Segment, ops: list[tuple], prompt: list[int]) -> None:
+def _rebuild(s: Segment, ops: list[tuple], prompt: list[int], shift: bool = False) -> None:
     """Apply one join's ops to the open segment in place: model kinds keep seg[i:i2] (positions -> swapped),
-    template kinds put prompt[j:j2] in, untrained, and list the sampled ids they replace in s.dropped."""
-    cols = ("ids", "mask", "old_logp", "call_of", "pos_of")
+    template kinds put prompt[j:j2] in, untrained, and list the sampled ids they replace in s.dropped.
+    shift (JoinRules.channel_shift): a newline_template op with an empty sampled run (i == i2) sets back = j2 - j on
+    the sampled <channel|> right after it."""
+    cols = ("ids", "mask", "old_logp", "call_of", "pos_of", "back")
     new = {c: [] for c in cols}
-    swapped, kinds, last = set(), Counter(), 0
+    swapped, kinds, last, shifts = set(), Counter(), 0, []
 
     def keep(a, b):
         for c in cols:
@@ -242,13 +253,17 @@ def _rebuild(s: Segment, ops: list[tuple], prompt: list[int]) -> None:
             s.joins[kind] += 1                      # happens once: the segment then matches the prompt there
             new["ids"] += prompt[j:j2]
             for c in cols[1:]:
-                new[c] += [0 if c == "mask" else None] * (j2 - j)
+                new[c] += [0 if c in ("mask", "back") else None] * (j2 - j)
+            if shift and kind == "newline_template" and i == i2 and s.mask[i2]:
+                shifts.append((len(new["ids"]), j2 - j))      # where seg[i2] (<channel|>) lands, run length
         else:
             swapped.add(len(new["ids"]))
             kinds[kind] += 1                        # found again at every later join: count the latest walk
             keep(i, i2)
         last = i2
     keep(last, len(s.ids))
+    for x, b in shifts:
+        new["back"][x] = b
     for c in cols:
         setattr(s, c, new[c])
     s.swapped = swapped
@@ -286,6 +301,7 @@ def split(calls: list[dict], newline_ids: frozenset, channel_id: int, runs: bool
         s.old_logp += [None] * len(new) + [float(x) for x in lp]
         s.call_of += [None] * len(new) + [k] * len(g)
         s.pos_of += [None] * len(new) + list(range(len(g)))
+        s.back += [0] * (len(new) + len(g))
         s.calls.append(k)
     return segs
 
@@ -307,27 +323,46 @@ def _split_rules(calls, newline_ids, channel_id, r: JoinRules) -> list[Segment]:
             new = p
         else:
             ops, used = walked
-            _rebuild(s, ops, p)
+            _rebuild(s, ops, p, r.channel_shift)
             new = p[used:]
         s.ids += new + g
         s.mask += [0] * len(new) + [1] * len(g)
         s.old_logp += [None] * len(new) + [float(x) for x in lp]
         s.call_of += [None] * len(new) + [k] * len(g)
         s.pos_of += [None] * len(new) + list(range(len(g)))
+        s.back += [0] * (len(new) + len(g))
         s.calls.append(k)
     return segs
+
+
+def mask_targets(segs: list[Segment], which: set[tuple[int, int]]) -> int:
+    """Take the sampled ids (call, completion index) in `which` out of the loss, in place: the id stays in the
+    sequence (later tokens still see it) with mask 0, no old_logp / call_of / pos_of / back, listed in s.masked.
+    Used for the <channel|> vLLM forced at the thinking budget (think_cap.py). -> how many targets were masked."""
+    n = 0
+    for s in segs:
+        for x in range(len(s.ids)):
+            if s.mask[x] and (s.call_of[x], s.pos_of[x]) in which:
+                s.masked.append((s.call_of[x], s.pos_of[x]))
+                s.mask[x], s.old_logp[x], s.call_of[x], s.pos_of[x], s.back[x] = 0, None, None, None, 0
+                n += 1
+    return n
 
 
 def check(segs: list[Segment], calls: list[dict]) -> None:
     """Invariants every consumer relies on; raises AssertionError with the broken one."""
     trained = [(c, p) for s in segs for c, p, m in zip(s.call_of, s.pos_of, s.mask) if m]
-    dropped = [d for s in segs for d in s.dropped]
+    dropped = [d for s in segs for d in s.dropped] + [d for s in segs for d in s.masked]
     sampled = [(k, x) for k, c in enumerate(calls) for x in range(len(c["completion_ids"]))]
-    assert sorted(trained + dropped) == sampled, "every sampled id trained or dropped exactly once"
+    assert sorted(trained + dropped) == sampled, "every sampled id trained, dropped or masked exactly once"
     assert trained == sorted(trained), "trained ids in the order they were sampled"
     for s in segs:
-        assert len(s.ids) == len(s.mask) == len(s.old_logp) == len(s.call_of) == len(s.pos_of), \
+        assert len(s.ids) == len(s.mask) == len(s.old_logp) == len(s.call_of) == len(s.pos_of) == len(s.back), \
             "parallel lists differ in length"
+        for x, b in enumerate(s.back):
+            if b:
+                assert s.mask[x] and x - 1 - b >= 0 and all(not s.mask[y] for y in range(x - b, x)), \
+                    "a shifted target reads from before an untrained run"
         for t, m, lp, c, x in zip(s.ids, s.mask, s.old_logp, s.call_of, s.pos_of):
             if m:
                 assert t == calls[c]["completion_ids"][x] and lp == float(calls[c]["logprobs"][x]), \

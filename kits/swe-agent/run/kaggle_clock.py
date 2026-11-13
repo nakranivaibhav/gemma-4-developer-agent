@@ -31,6 +31,7 @@ Known approximation: the new-prompt-token count treats all agents of a task as o
 prefill term can be a few seconds off. Output tokens and tool calls, which carry the time, are exact.
 """
 import asyncio
+import contextvars
 import dataclasses
 import os
 import threading
@@ -65,6 +66,30 @@ def install_cut_hook(module):
     """Give a module (swegemma.harness.agent_runner) the asyncio shim. Idempotent."""
     if not isinstance(module.asyncio, _AsyncioShim):
         module.asyncio = _AsyncioShim(module.asyncio)
+
+
+TASK = contextvars.ContextVar("kaggle_clock_task", default=None)   # the task id of the running try (run_one sets it)
+
+
+def install_summary_hook(clocks: dict):
+    """Charge ADK's compaction summary call to the try's clock. The summariser (google/adk/apps/llm_event_summarizer.py)
+    calls the model itself and appends its event straight to the session, so swegemma's usage hook never sees it.
+    clocks: task id -> KaggleClock (run_tasks.CLOCKS); the try is found through TASK. Idempotent."""
+    from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
+    if getattr(LlmEventSummarizer.maybe_summarize_events, "_kaggle_clock", False):
+        return
+    original = LlmEventSummarizer.maybe_summarize_events
+
+    async def charged(self, *a, **k):
+        ev = await original(self, *a, **k)
+        clock = clocks.get(TASK.get())
+        usage = getattr(ev, "usage_metadata", None) if ev is not None else None
+        if clock is not None and usage is not None:
+            clock.record_summary(getattr(usage, "prompt_token_count", 0) or 0, getattr(usage, "candidates_token_count", 0) or 0)
+        return ev
+
+    charged._kaggle_clock = True
+    LlmEventSummarizer.maybe_summarize_events = charged
 
 
 def expire_current_timeout() -> bool:
@@ -123,7 +148,15 @@ class KaggleClock:
         self.cut_at_tool_calls = None
         self.cut_stopped = None   # True: the cut expired the harness timeout; False: only the tool-call cap was set
         self._prev = None  # (prompt tokens, output tokens) of the previous call, for the new-prompt-token count
+        self.summary_calls = 0     # compaction summary calls charged (record_summary)
+        self.summary_s = 0.0
         self._lock = threading.Lock()
+
+    def _call_s(self, p, o, new):
+        s = self.p["per_call_s"] + o / (decode_rate(self.p, p) * self.speed)
+        if self.p.get("prefill_tok_s"):
+            s += new / (self.p["prefill_tok_s"] * self.speed)
+        return s
 
     def record_usage(self, input_tokens=0, output_tokens=0, **_):
         p, o = int(input_tokens or 0), int(output_tokens or 0)
@@ -133,18 +166,33 @@ class KaggleClock:
             # new tokens since the previous call; a shrink means the history was compacted, so it is all cold again
             new = p if self._prev is None or p < self._prev[0] else max(0, p - self._prev[0] - self._prev[1])
             self._prev = (p, o)
-            s = self.p["per_call_s"] + o / (decode_rate(self.p, p) * self.speed)
-            if self.p.get("prefill_tok_s"):
-                s += new / (self.p["prefill_tok_s"] * self.speed)
-            self.llm_s += s
+            self.llm_s += self._call_s(p, o, new)
             self.calls += 1
             self.out_tokens += o
-            if not self.cut and self.seconds >= self.cap_s:
-                self.cut = True
-                self.cut_at_tool_calls = self.ctx.tool_calls_used
-                # end the loop after this turn through the harness's tool-call-budget stop (EvaluationBudget is frozen)
-                self.ctx.budget = dataclasses.replace(self.ctx.budget, tool_calls=self.ctx.tool_calls_used)
-                self.cut_stopped = expire_current_timeout()
+            self._maybe_cut()
+
+    def record_summary(self, input_tokens=0, output_tokens=0):
+        """ADK's history-compaction (summary) call, charged like any model call (2026-11-04 QA: it was free, run 6 ~22 s
+        per try by step 26). Its prompt is one fresh user message (the formatted history), so every prompt token is new;
+        it leaves _prev alone (the policy's next prompt shrinks and counts as all cold anyway) and out_tokens (the
+        policy's own output) untouched."""
+        p, o = int(input_tokens or 0), int(output_tokens or 0)
+        if p <= 0 and o <= 0:
+            return
+        with self._lock:
+            s = self._call_s(p, o, p)
+            self.llm_s += s
+            self.summary_calls += 1
+            self.summary_s += s
+            self._maybe_cut()
+
+    def _maybe_cut(self):
+        if not self.cut and self.seconds >= self.cap_s:
+            self.cut = True
+            self.cut_at_tool_calls = self.ctx.tool_calls_used
+            # end the loop after this turn through the harness's tool-call-budget stop (EvaluationBudget is frozen)
+            self.ctx.budget = dataclasses.replace(self.ctx.budget, tool_calls=self.ctx.tool_calls_used)
+            self.cut_stopped = expire_current_timeout()
 
     @property
     def seconds(self):
@@ -154,4 +202,9 @@ class KaggleClock:
         """Ledger fields for this task (added, never renamed: results/task_runs.jsonl rule)."""
         return {"kaggle_s": round(self.seconds, 1), "kaggle_cut": self.cut, "kaggle_cut_at_tool_calls": self.cut_at_tool_calls,
                 "kaggle_cut_stopped": self.cut_stopped, "kaggle_llm_calls": self.calls, "kaggle_out_tokens": self.out_tokens,
-                "resolved_kaggle": bool(resolved) and not self.cut}
+                "resolved_kaggle": bool(resolved) and not self.cut,
+                # Kaggle's own verdict for a try its time cap stops (2026-11-13): the harness tests the patch that is
+                # there at the cut (the submitted one, else the edits on disk), so `resolved` is that verdict when the
+                # cut did stop the try. resolved_kaggle (a cut is never solved) stays as it was for old comparisons.
+                "resolved_at_cut": bool(resolved) and (not self.cut or self.cut_stopped is True),
+                "kaggle_summary_calls": self.summary_calls, "kaggle_summary_s": round(self.summary_s, 1)}

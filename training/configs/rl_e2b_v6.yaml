@@ -1,0 +1,83 @@
+# RL v6 for Gemma 4 E2B (2026-11-03, user confirmed each change): run 5's config (rl_e2b_v5.yaml) with these changes:
+#   1. sampling.kaggle_frac 0.5 -> 0.1. Run 5 trained its 25-task Kaggle pool in 26% of all groups (up to 23 times per
+#      task) while held-out test_v3 fell (base 22, s5 25, s10 16, s15 15, s24 0 of 240): read as memorising the
+#      small pool (journal 2026-11-03T10:51Z, not tested causally). 0.1 is the LAUNCH share: ~7% of trained groups.
+#   2. sampling.retire_window 3 (off in run 5): a Kaggle-pool task solving >= 22/24 over its last 3 groups leaves the
+#      queue; one re-check group every 10 steps, back below 7/8 (sampler.py; retire_frac etc. at their defaults).
+#   3. outside data: train_v1_1 (hints blanked, no-hints re-judged; frozen 2026-11-03T13:58Z) instead of pass1.jsonl;
+#      the pass-1 pool loses the 4 tasks train_v1_1 dropped (565 -> 561, pools/outside_e2b_pass1_v1_1.txt).
+#   4. model.score_support topk_topp: the trainer scores the sampled token over vLLM's kept top-k/top-p set (the
+#      rollout server reports processed_logprobs); a token vLLM was sure of has log p 0 and no gradient.
+#   5. model.channel_shift: a <channel|> the model wrote with no newline before it is scored from before the
+#      template's inserted newline (segments.py; step-5 probe: run 5's template join put ~40% of its >0.1 error there).
+#   6. sampling.outside_concurrency 96 -> 168 (Kaggle lane 96 -> 24 tries = 3 groups in flight), prefetch 24 -> 40.
+#      Needed for change 1: kaggle_frac is a launch share, but a lane with free slots launches when the other lane is
+#      full, so run 5's 96/96 split would give the Kaggle lane ~57% of launches at kaggle_frac 0.1 (simulated,
+#      tests/test_sampler_qa.py); 24/168 gives ~11%. More outside groups in flight need more images ready: prefetch 40.
+# Everything else as run 5, including the fresh zero-init start, 30 steps, lr 2e-5, 1 epoch x 1 optimizer step.
+name: e2b_v6
+init_adapter: runs/rl/base_init/adapter          # zero-init LoRA r64 = base E2B outputs (as the trial)
+base_agent: agents/rl_start_e2b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64
+steps: 30
+
+rollout:
+  tasks: training/rl/pools/e2b_v2_start.txt       # the Kaggle pool (25 tasks)
+  tries: 8
+  concurrency: 192                                # 24 Kaggle lane + 168 outside lane, both on the VM's Docker (32 vCPU box)
+  spec: ""
+  docker_host: null
+  nudge_penalty: 0.5                              # turn mode: the nudged answer's advantage is -0.5
+  nudge_mode: turn
+  wall_guard_minutes: 20                          # was 45 (user OK 2026-11-01); v4 hangs were 31-33 min, normal <= 14
+
+sampling:
+  groups: 32
+  kaggle_frac: 0.1                                # was 0.5 (change 1)
+  retire_window: 3                                # was off (change 2)
+  max_groups: 80
+  outside_tasks: training/rl/pools/outside_e2b_pass1_v1_1.txt   # 561 = pass-1 pool in train_v1_1 (change 3)
+  outside_jsonl: data/outside/train_v1_1/train_v1_1.jsonl
+  outside_docker_host: null                       # the VM's own Docker
+  outside_remote: ""
+  outside_concurrency: 168                        # 21 groups at once; Kaggle lane 192 - 168 = 24 tries (change 6)
+  outside_promoted: data/outside/screen_rl_promoted.ids   # appended by the local screen, pushed to the box
+  prefetch: 40                                    # was 24 (change 6)
+  pull_par: 6
+  disk_floor_gb: 50
+  ram_gate_gb: 8
+  thread_cap: true                                # user OK 2026-11-01: OMP/OPENBLAS/MKL threads 2, xdist workers 2
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true                      # with dynamic sampling every kept try has a mixed group
+  ppo_epochs: 1
+  use_kl_loss: false
+
+optim:
+  lr: 2.0e-5
+  max_grad_norm: 1.0
+
+trainer:
+  num_processes: 2
+  strategy: ddp
+
+model:
+  max_train_tokens: 32768
+  log_mismatch: true
+  newline_runs: true
+  newline_version: template
+  eos_swap: true
+  args_splice: false
+  channel_shift: true                             # change 5
+  score_support: topk_topp                        # change 4
+  attention: flex_swa_f32full                     # sdpa 8 / 12.8x / 1409 s vs this 7 / 15.1x / 875 s on run-3 step 29 (journal 2026-11-01)
+
+eval:
+  every: 0                                        # TODO user: eval cadence
+  final: false
+
+scan:
+  every: 0

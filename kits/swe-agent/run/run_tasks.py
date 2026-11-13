@@ -229,6 +229,12 @@ SETTINGS.update(run_id=RUN_ID, tier=os.environ.get("EVAL_TIER", ""), note=os.env
                 concurrency=CONCURRENCY, tasks=task_ids,
                 sandbox={"env": SANDBOX_ENV, "image": IMAGE, "image_id": IMAGE_ID[:19], "network": NETWORK, "hook": rel(HOOK),
                          "hook_sha": hashlib.sha256(HOOK.read_bytes()).hexdigest()[:16], "wheels_dir": rel(cfg.wheels_dir)})
+if os.environ.get("POLICY_ADAPTER"):  # an adapter policy served as the agent's own adapter (stream_screen.py --adapter)
+    _pol_sha = SETTINGS["files"].get(f"adapters/{SETTINGS['adapter']}/adapter_model.safetensors", {}).get("sha")
+    if not _pol_sha or _pol_sha != os.environ.get("POLICY_ADAPTER_SHA"):
+        sys.exit(f"POLICY_ADAPTER: served adapter sha {_pol_sha} != POLICY_ADAPTER_SHA {os.environ.get('POLICY_ADAPTER_SHA')}")
+    SETTINGS.update(adapter=os.environ["POLICY_ADAPTER"], adapter_sha=_pol_sha, served_adapter=SETTINGS["adapter"],
+                    policy_base_agent=os.environ.get("POLICY_BASE_AGENT"))
 if OUTSIDE:  # outside tasks: their own images and verifier (kits/swe-agent/outside/outside.py), pinned here
     SETTINGS["outside"] = {"tasks": len(OUTSIDE), "graph_dir": rel(outside.GRAPH_DIR), "embeddings_dir": rel(outside.EMB_DIR),
                            "verify_timeout": outside.VERIFY_TIMEOUT, "git_gc": outside.GIT_GC,
@@ -256,6 +262,8 @@ if _clock:
     import swegemma.harness.agent_runner as _agent_runner  # noqa: E402
 
     kaggle_clock.install_cut_hook(_agent_runner)
+    # the compaction summary call is charged too (it ran free before 2026-11-04; Kaggle's scorer runs the same compaction)
+    kaggle_clock.install_summary_hook(CLOCKS)
 LEDGER = Path(os.environ.get("LEDGER") or ROOT / "results" / "task_runs.jsonl")
 LEDGER.parent.mkdir(exist_ok=True)
 # Resume: tasks this run id already has a ledger row for are skipped, so relaunching a stopped run with the same RUN_ID
@@ -286,6 +294,7 @@ async def run_one(i, tid, sem, extra=None):
     async with sem:
         t0 = time.time()
         rollout_tag.ROLLOUT_ID.set(f"{RUN_ID}/{tid}")  # this asyncio task only (see rollout_tag.py)
+        kaggle_clock.TASK.set(tid)  # the summary hook finds this try's clock through it (same asyncio-task scoping)
         print(f"START {tid} {t0:.1f}", flush=True)  # epoch: per-try setup / agent / verify split with the capture
         try:
             r = await evaluator.evaluate_task(task=tasks[tid], task_index=i, total_tasks=len(task_ids))

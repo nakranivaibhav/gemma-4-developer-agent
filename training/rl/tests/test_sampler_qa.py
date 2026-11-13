@@ -182,3 +182,95 @@ def test_promoted_tasks_join_the_outside_lane(monkeypatch, tmp_path):
     plan = json.loads((sd / "sampler_plan.json").read_text())
     assert plan["outside"][:3] == promo and res["promoted_in_queue"] == 3
     assert set(promo) <= set((sd / "rl_t_s0000.outside.tasks").read_text().split())
+
+
+def slow_simulate(monkeypatch, tmp_path, rates, ledger, seed=0):
+    """simulate() with tries that take 0.15-0.45 s, each in its own thread: groups stay in flight long enough for the
+    lanes' slot limits to bind (the fast simulate() finishes a group within a poll)."""
+    from training.rl import rollout
+    lock, rng = threading.Lock(), random.Random(seed)
+
+    def start_lane(cfg, agent_dir, ln, ledger_path, label, prefix):
+        for rid in ln.run_ids:
+            def runner(rid=rid):
+                seen, busy = set(), []
+                while True:
+                    lines = ln.feed.read_text().split() if ln.feed.exists() else []
+                    for t in [t for t in lines if t not in seen and t != "END"]:
+                        seen.add(t)
+
+                        def one(t=t, d=0.15 + rng.random() * 0.3, ok=rng.random() < rates[t]):
+                            time.sleep(d)
+                            with lock, open(ledger_path, "a") as fh:
+                                fh.write(json.dumps(ledger_row(rid, t, resolved_kaggle=ok)) + "\n")
+                        th = threading.Thread(target=one, daemon=True)
+                        th.start()
+                        busy.append(th)
+                    if "END" in lines and all(t in seen for t in lines if t != "END"):
+                        for th in busy:
+                            th.join()
+                        return
+                    time.sleep(0.01)
+            th = threading.Thread(target=runner, daemon=True)
+            th.start()
+            ln.procs.append(FakeProc(th, tmp_path / rid, ln.candidates))
+
+    simulate(monkeypatch, tmp_path, rates, ledger, seed)      # the server / proxy / host stand-ins
+    monkeypatch.setattr(S, "start_lane", start_lane)
+
+
+@pytest.mark.parametrize("out_conc,lo,hi", [(84, 0.0, 0.2), (48, 0.35, 1.0)])
+def test_kaggle_frac_holds_only_when_the_kaggle_lane_has_few_slots(monkeypatch, tmp_path, out_conc, lo, hi):
+    """Run 6 (kaggle_frac 0.1): the launch share is a target, not a cap: a lane with free slots launches while the
+    other is full. Scaled to tries 4 / concurrency 96: run 6's split (Kaggle 12 = 3 groups, outside 84 = 21) keeps the
+    Kaggle lane near 10% of launches; run 5's even split (48/48) lets it take far more (measured 57%)."""
+    from training.rl.tests import test_sampler as T
+    monkeypatch.setattr(T, "BASE", {**T.BASE, "rollout": {**T.BASE["rollout"], "concurrency": 96}})
+    cfg, out_ids = make_cfg(tmp_path, n_out=300, groups=32, max_groups=80, kaggle_frac=0.1,
+                            outside_concurrency=out_conc, prefetch=40, prior_mixed=[0.5, 0.35])
+    pool = [f"k{i}" for i in range(25)]
+    rates = {**{t: 0.5 for t in pool}, **{t: (0.0 if i % 2 == 0 else 0.4) for i, t in enumerate(out_ids)}}
+    sd = cfg.run_dir / "step_0000"
+    sd.mkdir(parents=True)
+    ledger = cfg.run_dir / "ledger.jsonl"
+    FakeHost.images, FakeHost.pulls = set(), []
+    slow_simulate(monkeypatch, tmp_path, rates, ledger)
+    res = S.run(cfg, tmp_path / "agent", "p", sd, ledger, "lbl", pool, 0, log=quiet)
+    log = S.launch_log(sd, "p")
+    share = sum(1 for lane, _ in log if lane == "kaggle") / len(log)
+    assert len(res["kept"]) == 32 and lo <= share <= hi, share
+
+
+def test_run6_config_loads_with_its_sampling_and_scoring():
+    from training.rl import config as C
+    cfg = C.load("training/configs/rl_e2b_v6.yaml", [])
+    s, m = cfg.sampling, cfg.model
+    assert (s.kaggle_frac, s.retire_window, s.cancel_unpickable) == (0.1, 3, True)
+    assert cfg.rollout.concurrency - s.outside_concurrency == 3 * cfg.rollout.tries    # 3 Kaggle groups in flight
+    assert s.outside_jsonl.endswith("train_v1_1.jsonl") and m.score_support == "topk_topp" and m.channel_shift
+    assert cfg.logprobs_mode == "processed_logprobs" and m.newline_version == "template"
+    ids = S.outside_candidates(s)
+    S.check_outside_train_only(ids)
+    have = {json.loads(line)["instance_id"] for line in open(C.ROOT / s.outside_jsonl)}
+    assert ids and not [t for t in ids if t not in have]
+
+
+def test_kaggle_frac_zero_never_launches_a_kaggle_group(monkeypatch, tmp_path):
+    """2026-11-06 (test_v4: every Kaggle task is test): a lane with launch share 0 must never launch, even when the
+    other lane is full and its own pool is not empty. Before the guard pick_lane took the Kaggle lane whenever the
+    outside lane had no free slot (it is the only lane with room)."""
+    from training.rl.tests import test_sampler as T
+    monkeypatch.setattr(T, "BASE", {**T.BASE, "rollout": {**T.BASE["rollout"], "concurrency": 96}})
+    cfg, out_ids = make_cfg(tmp_path, n_out=300, groups=16, max_groups=60, kaggle_frac=0.0,
+                            outside_concurrency=48, prefetch=40, prior_mixed=[0.5, 0.35])
+    pool = [f"k{i}" for i in range(25)]
+    rates = {**{t: 0.5 for t in pool}, **{t: (0.0 if i % 2 == 0 else 0.4) for i, t in enumerate(out_ids)}}
+    sd = cfg.run_dir / "step_0000"
+    sd.mkdir(parents=True)
+    ledger = cfg.run_dir / "ledger.jsonl"
+    FakeHost.images, FakeHost.pulls = set(), []
+    slow_simulate(monkeypatch, tmp_path, rates, ledger)
+    res = S.run(cfg, tmp_path / "agent", "p", sd, ledger, "lbl", pool, 0, log=quiet)
+    log = S.launch_log(sd, "p")
+    assert log and sum(1 for lane, _ in log if lane == "kaggle") == 0
+    assert len(res["kept"]) == 16 and all(t not in pool for t in res["kept"])

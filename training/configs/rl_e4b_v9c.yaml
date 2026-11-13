@@ -1,0 +1,82 @@
+# RL v9c = the CONTROL for run 9 (rl_e4b_v9.yaml), 2026-11-07, user: "should we do a control run on same e4b at step 14
+# but without this penalty" / "lets do second box" / "also match the steps". Byte-identical to rl_e4b_v9.yaml except:
+#   1. name e4b_v9c
+#   2. think_cap_penalty 0.0 and mask_forced_think_close false: no thinking-cap penalty, forced closes trained (run 8's
+#      setting). Same init (run 8 step 14 = sub07), same label 1-2 pool, same shuffle deck (sort_seed 0), 15 steps.
+# With the cap off the run logs no think stats; analysis/think_cap_offline.py recounts both runs from their captures
+# with the trainer's own think_cap.scan (checked: it reproduces run 9's logged counts on steps 0-8 exactly).
+name: e4b_v9c
+init_adapter: runs/rl/e4b_v8/step_0014/adapter_out
+base_agent: agents/rl_start_e4b_zero              # lean prompt, 8 tools, T 0.7 / top_p 0.95 / top_k 64, thinking_budget 4096
+steps: 15
+
+rollout:
+  tasks: training/rl/pools/empty_kaggle.txt       # change 3: EMPTY Kaggle pool (kaggle_frac 0 alone still launches Kaggle tries)
+  tries: 8
+  concurrency: 200                                # 192 outside + 8 Kaggle slots (validator needs outside < total; kaggle_frac 0 uses none)
+  spec: ""
+  docker_host: null
+  nudge_penalty: 0.5                              # turn mode: the nudged answer's advantage is -0.5
+  nudge_mode: turn
+  wall_guard_minutes: 30
+  think_cap_penalty: 0.0                          # CONTROL: penalty off
+  think_cap_ramp_start: 3280
+  think_cap_budget: 4096
+  think_cap_try_max: 0.5
+  mask_forced_think_close: false                  # CONTROL: forced closes trained, as in run 8
+
+sampling:
+  groups: 32
+  kaggle_frac: 0.0                                # change 3
+  retire_window: 3
+  max_groups: 80
+  outside_tasks: training/rl/pools/outside_train_v3_v1_l12.txt   # change 4: 4,885 = labels 1-2 of the 6,044
+  outside_jsonl: data/outside/train_v3/train_v3.jsonl
+  outside_docker_host: null                       # the VM's own Docker
+  outside_remote: ""
+  outside_concurrency: 192                        # change 5
+  prefetch: 40
+  pull_par: 6
+  disk_floor_gb: 50
+  ram_gate_gb: 8
+  thread_cap: true
+  order: shuffle                                  # change 4
+  retire_lanes: [kaggle]                          # shuffle deals each outside task once per run, nothing to retire
+  sort_seed: 0
+
+algo:
+  adv_estimator: rloo
+  policy_loss: vanilla
+  loss_agg_mode: seq-mean-token-sum-norm
+  loss_scale_factor: 4096
+  count_zero_adv_tries: true
+  ppo_epochs: 1
+  use_kl_loss: false
+
+optim:
+  lr: 2.0e-5
+  max_grad_norm: 1.0
+
+trainer:
+  num_processes: 1
+  strategy: ddp
+
+model:
+  model_dir: data/external/models/gemma-4-e4b-it-qat-w4a16-ct
+  offload_ple: true
+  max_train_tokens: 28672
+  log_mismatch: true
+  newline_runs: true
+  newline_version: template
+  eos_swap: true
+  args_splice: false
+  channel_shift: true
+  score_support: topk_topp
+  attention: flex_swa_f32full
+
+eval:
+  every: 0
+  final: false
+
+scan:
+  every: 0

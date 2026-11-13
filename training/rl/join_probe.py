@@ -90,7 +90,7 @@ def score(segs_by_variant, cfg, adapter: Path, tok):
                 for s in ss:
                     if not s.n_targets:
                         continue
-                    v, _ = sc(s.ids, s.mask, temp)
+                    v, _ = sc(s.ids, s.mask, temp, back=s.back)
                     v = v.cpu().tolist()
                     for x in range(1, len(s.ids)):
                         if s.mask[x]:

@@ -65,6 +65,14 @@ def trained(segment) -> bool:
     return any(segment["mask"][1:]) and (segment["adv"] != 0 or bool(segment.get("adv_spans")))
 
 
+def score_kw(segment) -> dict:
+    """Extra scorer arguments a segment carries: "back" (segments.py channel_shift: target ids[i] is predicted from
+    position i - 1 - back[i]). Passed only when present, so a batch without it scores exactly as before; a scorer
+    that cannot take it fails loudly instead of silently scoring the shifted targets from the wrong position."""
+    back = segment.get("back")
+    return {"back": back} if back and any(back) else {}
+
+
 def target_adv(segment, device="cuda") -> float | torch.Tensor:
     """The segment's advantage per predicted position (T-1,): the try's number, overwritten on turn-mode nudge spans
     (target ids[i] is predicted at position i - 1). A plain float when there are no spans."""
@@ -82,7 +90,8 @@ def target_adv(segment, device="cuda") -> float | torch.Tensor:
 def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_grad_norm: float,
                 log_mismatch: bool = True, device="cuda", ref=None, dist: Dist | None = None,
                 support: str = "full") -> dict:
-    """score(ids, mask, temperature, raw) -> (logp (T-1,), raw_logp (T-1,) | None). Returns metrics.
+    """score(ids, mask, temperature, raw[, back]) -> (logp (T-1,), raw_logp (T-1,) | None). Returns metrics.
+    back: only for segments that carry it (score_kw); every pass of that segment (policy, filler, reference) gets it.
     ref(segments, temperature) -> [ref logp (T-1,)] per segment, no grad: needed when algo.use_kl_loss.
     dist: this rank's share of the segments + the cross-rank gradient sum (None = one process).
     support: the scorer's mode (logprob.SUPPORTS). "full": the mismatch compares a raw temperature-1 pass with vLLM's
@@ -121,14 +130,14 @@ def train_batch(score, params, opt, batch: Batch, algo, temperature: float, max_
             with dist.sync(last=k == len(mine) - 1):     # forward too: DDP reads the flag in forward
                 if i is None:                             # filler: the shortest segment, zero gradient
                     s = batch.segments[filler]
-                    lp, _ = score(s["ids"], s["mask"], temperature)
+                    lp, _ = score(s["ids"], s["mask"], temperature, **score_kw(s))
                     (lp.sum() * 0.0).backward()
                     del lp
                     continue
                 s = batch.segments[i]
                 resp = torch.tensor(s["mask"][1:], device=device)
                 lp, raw = score(s["ids"], s["mask"], temperature,
-                                raw=log_mismatch and epoch == 0 and not in_support)
+                                raw=log_mismatch and epoch == 0 and not in_support, **score_kw(s))
                 if epoch == 0:
                     old[i] = lp.detach()
                     if in_support:
@@ -252,7 +261,7 @@ class RefScorer:
                 m.set_adapter("ref", inference_mode=True)
                 ctx = contextlib.nullcontext()
             with ctx, torch.no_grad():
-                return [self.score(s["ids"], s["mask"], temperature)[0].detach() for s in segments]
+                return [self.score(s["ids"], s["mask"], temperature, **score_kw(s))[0].detach() for s in segments]
         finally:
             if not self.base:
                 m.set_adapter("default")

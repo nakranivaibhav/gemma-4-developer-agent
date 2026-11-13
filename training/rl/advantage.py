@@ -6,7 +6,7 @@ REINFORCE++ whitening, OPO's length weights) would compute something else with a
 
 Our one change to verl: a group with fewer than `min_group_size` valid tries gets advantage 0. verl's RLOO returns
 the raw reward for a group of one, which would push a lone success up with no baseline (excluded tries can leave a
-group that small).
+group that small). And a group whose rewards are all equal gets exactly 0 (not float32 residue).
 """
 from __future__ import annotations
 
@@ -37,4 +37,9 @@ def compute(rewards: list[float], groups: list[str], estimator: str = "rloo", no
     adv, _ = fn(token_level_rewards=scores, response_mask=mask, index=np.array(groups, dtype=object), **kw)
     out = adv[:, 0].tolist()
     size = Counter(groups)
-    return [0.0 if size[g] < min_group_size else a for a, g in zip(out, groups)]
+    # a group whose rewards are all equal teaches nothing: exactly 0 (float32 RLOO leaves ~1e-8 for equal rewards
+    # that are not 0 or 1, e.g. [-0.2] * 8 -> 1.5e-8, which `adv == 0` checks downstream would miss)
+    seen: dict[str, set] = {}
+    for r, g in zip(rewards, groups):
+        seen.setdefault(g, set()).add(float(r))
+    return [0.0 if size[g] < min_group_size or len(seen[g]) == 1 else a for a, g in zip(out, groups)]

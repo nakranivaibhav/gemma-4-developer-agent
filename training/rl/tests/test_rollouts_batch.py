@@ -57,6 +57,27 @@ def test_failed_call_has_error_record(tmp_path):
     assert "error" in cap["r/a"][0]
 
 
+def test_context_overflow_400_call_is_dropped_and_the_try_keeps_its_fail(tmp_path):
+    # 2026-11-04 QA: vLLM's 400 (prompt past max_model_len - max_tokens) has no tito; kept as an error call it made
+    # build() exclude the try as tito_missing although classify scored it policy:context_overflow = 0
+    p = tmp_path / "c.jsonl.gz"
+    a0 = call(SYS, [10, 50])
+    write_capture(p, [cap_row("p1/a", a0, 1.0), cap_row("p1/a", call(SYS, [11]), 2.0, status=400, tito=False)])
+    cap, stats = R.read_capture(p)
+    assert len(cap["p1/a"]) == 1 and stats["client_error_dropped"] == 1
+    err = "Sandbox execution error: litellm.ContextWindowExceededError: litellm.BadRequestError: x"
+    ro = R.build([ledger_row("p1", "a", False, harness_error=err)], cap, "aaaa")[0]
+    assert ro.exclude is None and ro.reward == 0.0 and ro.outcome.kind == "policy:context_overflow"
+
+
+def test_server_error_call_without_tito_still_excludes(tmp_path):
+    p = tmp_path / "c.jsonl.gz"
+    write_capture(p, [cap_row("p1/a", call(SYS, [10, 50]), 1.0), cap_row("p1/a", call(SYS, [11]), 2.0, status=503, tito=False)])
+    cap, _ = R.read_capture(p)
+    ro = R.build([ledger_row("p1", "a", False)], cap, "aaaa")[0]
+    assert ro.exclude == "tito_missing"
+
+
 def test_build_classifies_and_excludes():
     cap = {"p1/a": [call(SYS, [10, 50])], "p2/a": [call(SYS, [11, 50])], "p4/a": [{"utc": 0, "error": "x"}]}
     rows = [ledger_row("p1", "a", True), ledger_row("p2", "a", False),
