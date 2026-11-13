@@ -7,7 +7,8 @@ numbers here come from it (scripts in analysis/task_sampler/). Update in place a
 # The next RL task sampler
 
 Last updated 2026-11-13. Status: **proposals, nothing built.** Source: a Fable study agent (max effort) over the
-`e4b_long1` ledgers, 2026-11-13; key numbers rechecked (step time, the replay).
+`e4b_long1` ledgers, 2026-11-13; key numbers rechecked (step time, the replay). Sections 7 and 8 were added the same
+day after the user's review (task text and notes; a schedule for repeats), and section 6 holds the user's answers.
 
 ## Words
 
@@ -147,11 +148,80 @@ test probes paired against long1's at the same steps.
 - **At 32 groups a step one run uses nearly the whole pool**, so the saving drops to ~20% unless mixed tasks may
   repeat (idea 4).
 
-## 6. Decisions for the user
+## 6. Decisions
 
-1. Trained difficulty target for the first run: **64/36** (order is the only change; recommended) or 50/50.
-2. May a mixed task be dealt again in a run (idea 4)? Matters once we go to 16-32 groups a step.
-3. Relatives of the test repos are in the pool today: encode/starlette 21 tasks (fastapi is built on it),
+Said by the user on 2026-11-13:
+
+- **Difficulty**: "difficulty part we will have to do something about it." The gap with Kaggle's 61% difficulty 3-5 is
+  to be closed, not left for later. The supply is in section 7.
+- **Repeats**: "we could do repeats but we need a good schedule to not over do it." The schedule is in section 8.
+
+Still open:
+
+1. Does the next pool switch to PR-text rows, no-note rows first, with difficulty 3 included (section 7)? Recommended:
+   yes. It gives up the clean one-change comparison with long1 (section 4 kept 64/36 for that reason only).
+2. The trained difficulty target once difficulty 3 is in: three numbers. To be set after its mixed rate is measured.
+3. Repeats in the first version as planned-in-advance repeats, or only with the live deck (section 8)? Recommended:
+   with the live deck.
+4. Relatives of the test repos are in the pool today: encode/starlette 21 tasks (fastapi is built on it),
    Textualize/textual 34 (same organisation as rich), getsentry/responses 11, uvicorn 4, urllib3 3, httpcore 2.
    long1 trained on 5 groups from them. They pass the train-only guard as written; whether they count as
-   holdout-like is your call.
+   holdout-like is the user's call.
+
+## 7. Task text and notes (added 2026-11-13)
+
+Numbers: `uv run --no-project python analysis/task_sampler/notes_check.py`.
+
+**The RL pool is 100% issue text; Kaggle is 100% PR text.** `tasks/train_v3.csv` holds a PR-text row for 5,835 of
+the same tasks, but the pool file (`outside_train_v3_v1_l12.txt`) takes the issue rows only. A **note** is the short
+"Requirements:" block we add when the judge found the text not enough to pass the hidden tests; 1,695 of the 4,885
+pool tasks (35%) carry one (median 36 words).
+
+| | location not given | vague spec | exact spec |
+|---|---|---|---|
+| Kaggle (119 test tasks) | 63% | 45% | 17% |
+| pool (issue text, difficulty 1-2), no note | 37% | 3.5% | 17% |
+| pool, with a note | 23% | 0.1% | 54% |
+| PR rows, difficulty 1-2, no note (4,360) | 51% | 14% | 22% |
+| PR rows, difficulty 1-2, with a note (2,159) | 25% | 0.3% | 42% |
+| PR rows, difficulty 3-5, no note (782) | 59% | 51% | 1% |
+| PR rows, difficulty 3-5, with a note (805) | 29% | 10% | 4% |
+
+- **PR text says less than issue text.** Same 5,835 tasks: location not given in 35.4% of the issue rows and 45.1% of
+  the PR rows.
+- **What a note adds.** 83% of the names a note adds to the issue text are names the hidden tests use; 6% appear only
+  in the gold fix; 3.5% of notes name a fixed file the issue did not. So a note mostly states what the tests demand,
+  and rarely points at the place to edit.
+- **But a noted task ends up more spelled-out than a Kaggle task**: exact spec 54% against 17%, vague 0.1% against
+  45%. On Kaggle the hidden tests also ask for things the PR text does not say, and no note is shown.
+- **Notes tilt what gets trained.** In long1, difficulty-1 groups came back mixed 81% with a note and 65% without;
+  at difficulty 2 there is no difference (31% and 32%).
+- **Closest supply to Kaggle: PR-text rows with no note.** The 782 at difficulty 3-5 match Kaggle on location (59%
+  against 63%) and vague spec (51% against 45%); the 4,360 at difficulty 1-2 are closer than the pool on both. One
+  change of supply moves difficulty, location and spec together.
+- **Costs of that change.** The P(mixed) scores come from issue-text tries, so for a PR row they are a guess until the
+  row has tries of its own (the saving in section 4 will be smaller at first). The issue row and the PR row of one
+  task count as one task: never both in a run. E4B's mixed rate on difficulty 3 and on no-note PR rows is unmeasured;
+  a share of 5-10% of deals in the next run measures it.
+- **Side finding on the test set.** 35 of the 119 Kaggle test tasks in `test_v4` are shown with a note; the real
+  Kaggle run shows none. sub09 solves them at the same rate as the other 84 (16 of 70 tries, 22.9%, against 39 of
+  168, 23.2%), so the local Kaggle number may read a little higher than the leaderboard would. Paired comparisons
+  between our own models are not affected (both sides see the same text).
+
+## 8. A schedule for repeats (added 2026-11-13, proposal)
+
+Aim: few repeats, and a way to see memorising early.
+
+1. **Who may repeat**: only a task whose last group came back mixed.
+2. **Gap**: at least 10 steps between two deals of one task.
+3. **Cap per task**: at most 3 deals in a run.
+4. **Cap per step**: at most 25% of a step's deals are repeats.
+5. **Retire**: a task that comes back all-pass or all-fail is not dealt again in that run.
+6. **Check**: the solve rate on repeated tasks next to fresh tasks, per 10 steps. Repeats climbing while fresh tasks
+   stay flat means memorising; cut the repeat share.
+
+- Rules 1 and 5 depend on a result known only during the run, so they need the live deck (idea 9). A fixed order file
+  can only plan repeats ahead for tasks with a high P(mixed).
+- At 8 groups a step repeats are not needed: 60 steps train 480 groups and about 500 tasks are known mixed. They
+  matter at 16-32 groups a step.
+- `read_pool` refuses an id listed twice today; repeats need that check relaxed for the new deck mode.
