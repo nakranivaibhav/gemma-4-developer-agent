@@ -236,6 +236,7 @@ What it costs and what still holds:
   of a 52-76 h run.
 - The gap and the cap need no check: two deals of a task are a whole pass apart (1,000 deals, 30 steps or more), and a 60-step run
   ends inside the second pass.
-- `read_pool` still refuses an id listed twice; nothing changes there, the deck only wraps around.
+- No code change was needed: verl's trainer re-reads its dataloader when the list ends, in the deck's fixed order
+  (tested in `training/verl_ext/tests/test_tasks.py`, with resume). `read_pool` still refuses an id listed twice.
 - With today's issue-text pool a 60-step run at 8 groups a step never reaches the end of the list (4,885 tasks,
   about 1,000 dealt), so this only matters for a small set.

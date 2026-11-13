@@ -122,3 +122,66 @@ def test_deck_refuses_a_task_listed_twice(tmp_path):
     f.write_text("\n".join(pool() + pool()[:1]) + "\n")
     with pytest.raises(ValueError, match="1 task id\\(s\\) listed twice"):
         deck(files=str(f))
+
+
+# ------------------------------------------------------------------- the Kaggle-shaped set (docs/train_set_relevant.md)
+RELEVANT = "tasks=relevant_pr_1000"
+
+
+def test_relevant_pool_is_the_documented_set():
+    """1,000 PR-text rows without a note: difficulty 300 / 550 / 150, 55 difficulty-2 fixes of 201-1k tokens and no
+    other fix above 200 tokens, at most 5 tasks a repo, each with a task row and an image in the run's jsonl."""
+    import collections
+    import csv
+    import json
+
+    cfg = compose([RELEVANT])
+    ids = S.read_ids(ROOT / cfg.data.train_files)
+    meta = {r["id"]: r for r in csv.DictReader(open(ROOT / "tasks/train_v3.csv"))}
+    rows = [meta[t] for t in ids]
+    assert len(ids) == len({r["base_id"] for r in rows}) == 1000
+    assert {r["text_form"] for r in rows} == {"pr"} and {r["note"] for r in rows} == {"none"}
+    assert collections.Counter(r["difficulty"] for r in rows) == {"1": 300, "2": 550, "3": 150}
+    mid = [r for r in rows if r["size_bin"] not in ("<=50", "51-200")]
+    assert len(mid) == 55 and {(r["difficulty"], r["size_bin"]) for r in mid} == {("2", "201-1k")}
+    assert max(collections.Counter(r["repo"] for r in rows).values()) == 5
+    with open(ROOT / cfg.ext.tasks.outside_jsonl) as fh:
+        image = {r["instance_id"]: r.get("docker_image") for r in map(json.loads, fh)}
+    assert all(image.get(t) for t in ids)
+
+
+def test_a_run_longer_than_the_list_starts_again_from_its_beginning(tmp_path):
+    """verl's own fetch (v1 trainer_base._fetch_one_gen_batch) over the deck, built as the trainer builds it: past the
+    last task it deals the first again, same order, every task; and a resumed dataloader goes on where it was."""
+    from torchdata.stateful_dataloader import StatefulDataLoader
+    from verl.trainer.ppo.utils import create_rl_sampler
+    from verl.trainer.ppo.v1.trainer_base import PPOTrainer
+    from verl.utils.dataset.rl_dataset import collate_fn
+
+    f = tmp_path / "pool.txt"
+    f.write_text("\n".join(S.read_ids(ROOT / compose([RELEVANT]).data.train_files)[:5]) + "\n")
+    d, cfg = deck([RELEVANT], files=str(f))
+
+    class Trainer:                                    # the two attributes the fetch reads
+        def __init__(self):
+            self.train_dataloader = StatefulDataLoader(dataset=d, batch_size=1, num_workers=0, drop_last=True,
+                                                       collate_fn=collate_fn, sampler=create_rl_sampler(cfg.data, d))
+            self.train_dataloader_it = None
+
+    def deal(t, n):
+        return [str(PPOTrainer._fetch_one_gen_batch(t)["task_id"][0]) for _ in range(n)]
+
+    t = Trainer()
+    assert deal(t, 12) == d.tasks + d.tasks + d.tasks[:2]
+    state = t.train_dataloader.state_dict()           # what a checkpoint saves (trainer_base.py: data.pt)
+    again = Trainer()
+    again.train_dataloader.load_state_dict(state)
+    assert deal(again, 4) == d.tasks[2:] + d.tasks[:1]
+
+
+def test_the_epoch_guard_does_not_end_a_60_step_run():
+    """verl stops at total_epochs, counted as steps // (tasks // train_batch_size): 8 groups a step over 1,000 tasks
+    is 125 steps an epoch, so 60 steps stay in epoch 0 however often the list is dealt."""
+    cfg = compose([RELEVANT, "data.train_batch_size=8"])
+    steps_per_epoch = len(S.read_ids(ROOT / cfg.data.train_files)) // cfg.data.train_batch_size
+    assert steps_per_epoch * cfg.trainer.total_epochs >= cfg.trainer.total_training_steps == 60

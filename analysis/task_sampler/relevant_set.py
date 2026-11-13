@@ -1,4 +1,4 @@
-"""A Kaggle-shaped train set, as a proposal (docs/train_set_relevant.md sections 3-5). Writes no pool file.
+"""A Kaggle-shaped train set (docs/train_set_relevant.md sections 3-5). Writes a pool file only with --out.
 
 Filter the PR-text rows of tasks/train_v3.csv, then take N tasks at a difficulty mix and Kaggle's task-type mix with
 a cap per repo. Prints: the filter funnel, the set next to Kaggle and to what e4b_long1 trained on, the expected
@@ -6,7 +6,9 @@ mixed groups, and what is left over for later runs. The picked ids go to runs/an
 
 Needs sim.json and words.json from relevant_evidence.py and posterior.json from posterior.py (past E4B tries).
 usage: uv run --no-project --with numpy python analysis/task_sampler/relevant_set.py [--n 1000] [--cap 5]
-       [--mix 30,55,15] [--mid 0,10,0] [--drop-far-fifth] [--prefer-similar]
+       [--mix 30,55,15] [--mid 0,10,0] [--drop-far-fifth] [--prefer-similar] [--out POOL.txt]
+--out: also write the picked ids as a pool file (training/verl_ext/pools/outside_train_v3_pr_relevant_1000.txt is
+the default set, built 2026-11-13); the deck shuffles it.
 --mid: percent of each difficulty taken from fixes of 201-1k tokens. Kaggle has 0, 10 and 23; the default follows it
 at difficulty 2 only, because no difficulty-3 task with such a fix was ever solved by E4B (relevant_evidence.py).
 """
@@ -168,6 +170,7 @@ def main():
     ap.add_argument("--mid", default="0,10,0", help="percent of each difficulty taken from fixes of 201-1k tokens")
     ap.add_argument("--drop-far-fifth", action="store_true")
     ap.add_argument("--prefer-similar", action="store_true", help="inside a class, most Kaggle-similar first")
+    ap.add_argument("--out", help="also write the picked ids to this pool file (repo-relative)")
     a = ap.parse_args()
     mix = [int(x) / 100 for x in a.mix.split(",")]
     mid = [int(x) / 100 for x in a.mid.split(",")]
@@ -216,6 +219,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "proposed_set.txt").write_text("\n".join(r["id"] for r in taken) + "\n")
     (OUT / "reserve_same_filters.txt").write_text("\n".join(r["id"] for r in rest) + "\n")
+    if a.out:
+        (ROOT / a.out).write_text("\n".join(r["id"] for r in taken) + "\n")
+        print(f"pool file: {a.out} ({len(taken)} ids)")
 
 
 if __name__ == "__main__":

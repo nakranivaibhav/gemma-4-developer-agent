@@ -1,14 +1,14 @@
 <!-- docs/train_set_relevant.md contract
 WHAT: a proposal for a smaller RL train set made of the training tasks that look most like Kaggle's, to be dealt in
 full in one run and grown later from the tasks left out. Asked for by the user on 2026-11-13 (filter by difficulty,
-task type and maybe similarity; train on all of it; add from the left-out ones if needed). Proposal only until a line
-says "built". Numbers come from analysis/task_sampler/relevant_evidence.py and relevant_set.py (commands in section 9).
+task type and maybe similarity; train on all of it; add from the left-out ones if needed). The pool file and its
+config were built on 2026-11-13 on the user's go (section 10); no training run on it has been launched. Numbers come from analysis/task_sampler/relevant_evidence.py and relevant_set.py (commands in section 9).
 Update in place and date the change. Related: docs/task_sampler.md (the deck), and the similarity pool idea parked
 on 2026-11-06 (docs/kaggle_sim_pool.md, the main session's page, local and not committed as of 2026-11-13).
 -->
 # A Kaggle-shaped train set for the next RL run
 
-Last updated 2026-11-13. Status: **proposal, nothing built, no pool file written.**
+Last updated 2026-11-13. Status: **pool file and config built (section 10); no training run launched.**
 
 Changed later on 2026-11-13, after the user asked why the set cut every task at 200 tokens: fix size is now split by
 difficulty (section 2.2). The first version said the size of the fix matters as much as the difficulty label; split
@@ -283,3 +283,21 @@ each difficulty taken from fixes of 201-1k tokens), and the switches `--drop-far
 `tasks/train_v3.csv`, `results/task_map/labels.jsonl`, `tasks/test_v4.csv`, the test and long-run ledgers under
 `runs/rl/`, the vectors in `runs/task_similarity_qwen8b_pr_test` and `runs/analysis/task_sampler/posterior.json`
 (`runs/` is local only). The picked ids land in `runs/analysis/train_relevant/` (local only).
+
+## 10. Built (2026-11-13, on the user's go)
+
+| what | where |
+|---|---|
+| the pool, 1,000 ids | `training/verl_ext/pools/outside_train_v3_pr_relevant_1000.txt` |
+| its config group | `training/verl_ext/config/tasks/relevant_pr_1000.yaml` (a run takes it with `tasks=relevant_pr_1000`) |
+| tests | `training/verl_ext/tests/test_tasks.py`: the pool is the documented set and train-only, a run longer than the list starts again from its beginning, a resumed run goes on where it was, the epoch guard |
+| smoke pool, 10 ids | `training/verl_ext/pools/relevant_smoke.txt` (5 V1 PR rows, 5 V2 tasks, difficulty 1) |
+
+- **No manifest change.** Every id is already a row of `tasks/train_v3.csv` and of
+  `data/outside/train_v3/train_v3.jsonl` with its image.
+- **No deck change.** verl's trainer re-reads its dataloader when the list ends (v1 `trainer_base.py`,
+  `_fetch_one_gen_batch`), and the deck's order is fixed, so the second pass is the first pass again. A deal's run
+  folder is named by its own uid and step, so two deals of a task do not share a folder. The image prefetch already
+  wraps around (`images.py`, `ahead`).
+- verl ends a run at `total_epochs` (30), counted as steps // (tasks // groups a step): 125 steps an epoch here, so a
+  60-step run is not cut.

@@ -1,0 +1,22 @@
+# @package _global_
+# The Kaggle-shaped set of docs/train_set_relevant.md (built 2026-11-13): 1,000 PR-text rows of train_v3 without a
+# note, difficulty 1 / 2 / 3 at 300 / 550 / 150, Kaggle's task types, 55 difficulty-2 fixes of 201-1k tokens, at most
+# 5 tasks a repo. Rebuild: analysis/task_sampler/relevant_set.py --out <train_files>. A run longer than the list
+# starts again from its beginning in the same order (verl re-reads its sequential dataloader), every task, no filter.
+# The other keys are tasks/outside_v3_l12.yaml's.
+data:
+  train_files: training/verl_ext/pools/outside_train_v3_pr_relevant_1000.txt   # read by our deck dataset (D1)
+  val_files: ${data.train_files}   # verl builds a val set at start even with validation off (v1 trainer_base.py:719)
+  custom_cls: {path: training/verl_ext/deck.py, name: TaskDeck}   # the task deck (D1)
+  shuffle: false                   # the deck owns the order
+  dataloader_num_workers: 0        # as tasks/outside_v3_l12.yaml
+  deck: ${ext.tasks}               # the deck reads its settings from the data config verl hands it
+ext:
+  tasks:
+    outside_jsonl: data/outside/train_v3/train_v3.jsonl
+    kaggle_frac: 0.0
+    retire_window: 3
+    retire_lanes: [kaggle]
+    order: shuffle
+    sort_seed: 0
+    max_groups_per_step: 80
