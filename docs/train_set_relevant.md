@@ -301,3 +301,26 @@ each difficulty taken from fixes of 201-1k tokens), and the switches `--drop-far
   wraps around (`images.py`, `ahead`).
 - verl ends a run at `total_epochs` (30), counted as steps // (tasks // groups a step): 125 steps an epoch here, so a
   60-step run is not cut.
+
+### Smoke run (`relevant_smoke1`, 2026-11-13 13:09-13:22Z): passed
+
+One step of 2 mixed groups on the local GPU (`topology=colocate_2gpu`, one GPU), task containers on revideo, the
+10-task smoke pool, reward `strict`. Files: `runs/rl/relevant_smoke1/` (local only), log `runs/logs/relevant_smoke1.log`.
+
+| task | kind | tries finished | solved | group |
+|---|---|---|---|---|
+| silx-kit__silx-4090 | V2 | 8 | 3 | mixed, trained |
+| serge-sans-paille__beniget-80_pr | V1 PR row | 8 | 1 | mixed, trained |
+| sqlfluff__sqlfluff-637_pr | V1 PR row | 5 | 2 | step was full before it ended |
+| databricks__dbt-databricks-1008 | V2 | 8 | 0 | all fail |
+| scikit-hep__hist-521 | V2 | 8 | 0 | all fail |
+
+- 40 tries started on 5 tasks, 37 finished, 0 excluded, 0 cut by the Kaggle clock, no traceback. The 3 unfinished
+  tries were in flight when the step filled; their containers were removed.
+- The step trained 2 groups (16 tries): grad norm 0.074, step time 711 s, checkpoint saved.
+- Each try got its row's text from the jsonl: the PR text for the `_pr` row (it differs from the issue row's), no note.
+- A V1 PR row and a V2 task both went the whole way: image pull, harness, verifier, rows, trainer.
+- After the run: the 10 pulled images removed, revideo back to 561 GB free and no container of ours.
+- Not exercised live: the restart from the beginning (5 of the 10 tasks were enough for 2 mixed groups). It is
+  covered by the test through verl's own fetch only.
+
