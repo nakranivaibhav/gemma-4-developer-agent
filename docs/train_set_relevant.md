@@ -10,6 +10,10 @@ on 2026-11-06 (docs/kaggle_sim_pool.md, the main session's page, local and not c
 
 Last updated 2026-11-13. Status: **proposal, nothing built, no pool file written.**
 
+Changed later on 2026-11-13, after the user asked why the set cuts at 200 tokens: fix size is now split by difficulty
+(sections 2.2, 3, 7, 8). The first version said the size of the fix matters as much as the difficulty label; split by
+difficulty, that does not hold, and the text is corrected.
+
 ## Words
 
 - **Deal**: the trainer runs 8 tries of one task (a **group**). A **mixed** group has both solved and failed tries;
@@ -64,8 +68,10 @@ group, which trains nothing.
 - **Chance that a first group of 8 comes back mixed**: difficulty 1 43-63%, difficulty 2 20-42%, difficulty 3 0-6%,
   difficulty 4-5 13% (low end: our PR rows without a note, which hold only 3 tasks at difficulty 3 and none above;
   high end: Kaggle tasks without a note, fastapi and rich).
-- **Size of the fix matters as much as the label**: fixes of 200 tokens or less are solved 27.5% of the time on
-  Kaggle tasks and 23% on our PR rows; larger fixes 3.2% and 1.0%.
+- **Fix size is mostly a difficulty effect.** Over all tasks, fixes of 200 tokens or less are solved 27.5% of the
+  time on Kaggle tasks and 23% on our PR rows, larger fixes 3.2% and 1.0%. But the larger fixes are the harder
+  tasks: 35 of Kaggle's 38 fixes above 200 tokens are difficulty 3-5. Inside one difficulty the gap is small and the
+  samples are tiny (table below).
 - **A note changes hard tasks a lot**: Kaggle difficulty 3 is solved 6% without a note and 21% with one.
 - The dev set's difficulty 3-4 tasks are 10, and 8 of them have a fix above 200 tokens. So difficulty 3 with a small
   fix is almost unmeasured on our PR rows.
@@ -74,6 +80,20 @@ group, which trains nothing.
 
 On these numbers E4B gets mixed groups at difficulty 1 and 2, and few beyond. Check against the leaderboard:
 Kaggle's mix times the "fastapi and rich" column gives about 11%; sub09 scored 0.06.
+
+**Fix size inside each difficulty** (E4B columns: solved per try on tasks without a note, small fix / larger fix):
+
+| difficulty | Kaggle fixes of 200 tokens or less | our PR rows without a note | E4B on Kaggle tasks | E4B on our dev rows |
+|---|---|---|---|---|
+| 1 | 16 of 16 | 94% | 61% / no such task | 26% / 6% (11 and 1 tasks) |
+| 2 | 28 of 31 | 76% | 19% / 14% (26 and 1 tasks) | 4.2% / 2.1% (15 and 6 tasks) |
+| 3 | 24 of 31 | 43% | 7% / 0% (20 and 2 tasks) | 0% / 0% (1 and 2 tasks) |
+| 4-5 | 13 of 41 | 17% | 1.4% / 2.0% (5 and 14 tasks) | no such task |
+
+- Kaggle is not all small fixes: 68% are 200 tokens or less, 24% are 201-1k, 8% are above 1k. At difficulty 1-2 it
+  nearly is (44 of 47); most of the larger fixes (28 of 38) sit at difficulty 4-5.
+- Our stock holds more larger fixes than Kaggle at the same difficulty (24% against 10% at difficulty 2), so a random
+  pick by difficulty alone would overshoot. Some control on size is needed either way.
 
 ### 2.3 Similarity to the Kaggle tasks
 
@@ -109,6 +129,10 @@ Score: a training task's 3 highest cosines to the 119 Kaggle test tasks, average
 | difficulty 1-3 | 3,951 | 1,805 / 1,846 / 300 |
 | not a relative of a test repo (starlette, textual, responses, uvicorn, urllib3, httpcore) | 3,892 | 1,772 / 1,821 / 299 |
 | not failed 16 or more times by E4B on the easier issue text | 3,709 | 1,722 / 1,700 / 287 |
+
+The cut at 200 tokens is there to avoid all-fail groups, not because Kaggle is all small fixes (section 2.2). At
+difficulty 1-2 it leaves out what is 3 of Kaggle's 47 tasks. Decision 2 in section 8 is the option to follow Kaggle's
+own share instead.
 
 **Then take 1,000** of the 3,709:
 
@@ -199,8 +223,8 @@ needing its own go:
 - **Mixed rates are from small samples**: 33 dev tasks at difficulty 1-2 without a note, 84 Kaggle tasks. The first
   10 steps replace them.
 - **Harder text, fewer mixed groups**: 2.2-2.7 deals per trained group against 2.06, so a longer run.
-- **Everything is a small fix.** Kaggle has 32% of fixes above 200 tokens; the set has none, because E4B solves 1-3%
-  of them.
+- **Everything is a small fix.** Kaggle has 32% of fixes above 200 tokens, 35 of those 38 at difficulty 3-5. The
+  set as drafted has none; decision 2 in section 8 puts Kaggle's 10% back at difficulty 2.
 - **Labels are a model's reading of each task.** Difficulty, place and spec use the same fields on both sides, which
   lets the sets be compared, but a label is not exact.
 - **Repeats can memorise a task.** Rules 1-3 hold it to 3 deals; compare the solve rate of repeated and fresh tasks
@@ -210,13 +234,19 @@ needing its own go:
 
 1. **Difficulty-3 share**: 15% (recommended, as a measurement), 0% (a run about 2-3 h shorter; vague specs drop
    from 26% to 20% of the set), or more.
-2. **Similarity**: not used (recommended). Mild option: drop the fifth least like Kaggle (565 of the 3,709). Strong
+2. **Fix size**: follow Kaggle's share at difficulty 2, 10% of fixes of 201-1k tokens (recommended since the user's
+   question; `--mid 0,10,0` takes 55 such tasks of the 962 that pass the other filters). The first pass is then
+   expected to give 234-419 mixed groups instead of 239-429, a run about 15-30 minutes longer, and 94% of the set has
+   a fix of 200 tokens or less. Or keep the hard cut at 200 as drafted. At difficulty 3 Kaggle has 23% larger fixes,
+   but none of the 13 such tasks we have tries on (7 Kaggle, 6 dev) was ever solved, so `--mid 0,10,23` adds 34 deals
+   that are expected to come back all-fail.
+3. **Similarity**: not used (recommended). Mild option: drop the fifth least like Kaggle (565 of the 3,709). Strong
    option: most similar first inside each class (moves place-not-given 58% to 64% and vague 26% to 33%), as its own
    run. For that run the score should be computed against test_v4 block T only (77 Kaggle tasks that some models
    have already seen) and the run judged on block A (42 Kaggle holdout tasks) and the outside tasks.
-3. **Size**: 1,000 (recommended; fills 60 steps with repeats) or 800 (shorter run).
-4. **Relatives of the test repos**: left out here (59 tasks). Say if they should stay in.
-5. **Go to build**: the pool file from `relevant_set.py`, and the deck change that deals the mixed tasks again.
+4. **Size**: 1,000 (recommended; fills 60 steps with repeats) or 800 (shorter run).
+5. **Relatives of the test repos**: left out here (59 tasks). Say if they should stay in.
+6. **Go to build**: the pool file from `relevant_set.py`, and the deck change that deals the mixed tasks again.
 
 ## 9. Rebuild the numbers
 
@@ -225,7 +255,8 @@ uv run --no-project --with numpy python analysis/task_sampler/relevant_evidence.
 uv run --no-project --with numpy python analysis/task_sampler/relevant_set.py        # sections 3-5
 ```
 
-Options of `relevant_set.py`: `--n`, `--cap`, `--mix 30,55,15`, `--drop-far-fifth`, `--prefer-similar`. Inputs:
+Options of `relevant_set.py`: `--n`, `--cap`, `--mix 30,55,15`, `--mid 0,10,0` (percent of each difficulty taken from
+fixes of 201-1k tokens), `--drop-far-fifth`, `--prefer-similar`. Inputs:
 `tasks/train_v3.csv`, `results/task_map/labels.jsonl`, `tasks/test_v4.csv`, the test and long-run ledgers under
 `runs/rl/`, the vectors in `runs/task_similarity_qwen8b_pr_test` and `runs/analysis/task_sampler/posterior.json`
 (`runs/` is local only). The picked ids land in `runs/analysis/train_relevant/` (local only).

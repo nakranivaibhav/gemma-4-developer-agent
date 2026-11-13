@@ -6,7 +6,8 @@ mixed groups, and what is left over for later runs. The picked ids go to runs/an
 
 Needs sim.json and words.json from relevant_evidence.py and posterior.json from posterior.py (past E4B tries).
 usage: uv run --no-project --with numpy python analysis/task_sampler/relevant_set.py [--n 1000] [--cap 5]
-       [--mix 30,55,15] [--drop-far-fifth] [--prefer-similar]
+       [--mix 30,55,15] [--mid 0,0,0] [--drop-far-fifth] [--prefer-similar]
+--mid: percent of each difficulty taken from fixes of 201-1k tokens (Kaggle has 0, 10 and 23); default none.
 """
 import argparse, collections, csv, json, random
 
@@ -25,36 +26,39 @@ TYPE_SHARE = {"bug_fix": 0.68, "feature": 0.22, "other": 0.10}   # Kaggle's task
 # tasks), high = Kaggle test tasks without a note from fastapi and rich (relevant_evidence.py parts 1 and 2).
 MIXED = {"low": {"1": 0.43, "2": 0.20, "3": 0.00}, "high": {"1": 0.63, "2": 0.42, "3": 0.06}}
 REPEAT_MIXED = 0.78   # a task mixed in an older E4B run came back mixed in e4b_long1 78-81% of the time (issue text)
+LARGER = 0.57         # mixed chance of a 201-1k fix against a small one: dev rows at difficulty 2, 13% against 23%
 
 
 def kind(category):
     return "bug_fix" if category == "bug_fix" else "feature" if category in ("feature", "enhancement") else "other"
 
 
-def funnel(rows, sim, past, drop_far):
+def funnel(rows, sim, past, drop_far, sizes=SMALL, show=True):
     """The rows that pass every filter, printing how many each filter leaves."""
     far = np.percentile([sim[r["base_id"]] for r in rows if r["text_form"] == "pr"], 20)
     never = {t for t, p in past.items() if p["n"] >= 16 and p["k"] == 0}   # issue text, 16+ tries, never solved
     steps = [("PR text (Kaggle shows PR text)", lambda r: r["text_form"] == "pr"),
              ("no note (Kaggle shows none)", lambda r: r["note"] == "none"),
-             ("fix of 200 tokens or less", lambda r: r["size_bin"] in SMALL),
+             ("fix of 200 tokens or less" if sizes == SMALL else "fix of 201-1k tokens", lambda r: r["size_bin"] in sizes),
              ("difficulty 1-3", lambda r: r["difficulty"] in "123"),
              ("not a relative of a test repo", lambda r: r["repo"] not in RELATIVES),
              ("label confidence not low", lambda r: r["confidence"] != "low"),
              ("not failed 16+ times on the easier issue text", lambda r: r["base_id"] not in never)]
     if drop_far:
         steps.append(("not in the far fifth by Kaggle similarity", lambda r: sim[r["base_id"]] >= far))
-    print("== filter funnel")
+    if show:
+        print("== filter funnel")
     for name, keep in steps:
         rows = [r for r in rows if keep(r)]
         by = collections.Counter(r["difficulty"] for r in rows)
-        print(f"{name:46s} {len(rows):5d} tasks   difficulty 1/2/3: {by['1']}/{by['2']}/{by['3']}")
+        if show:
+            print(f"{name:46s} {len(rows):5d} tasks   difficulty 1/2/3: {by['1']}/{by['2']}/{by['3']}")
     return rows
 
 
-def pick(rows, n, mix, cap, sim=None, seed=0):
-    """n tasks: difficulty shares `mix`, task types at Kaggle's shares, at most `cap` tasks per repo.
-    Inside a class the order is random, or most Kaggle-similar first when `sim` is given.
+def pick(rows, n, mix, cap, per_repo, sim=None, seed=0):
+    """n tasks: difficulty shares `mix`, task types at Kaggle's shares, at most `cap` tasks per repo (`per_repo`
+    counts them across calls). Inside a class the order is random, or most Kaggle-similar first when `sim` is given.
     A cell short of stock passes what it lacks to bug_fix at the same difficulty."""
     rng = random.Random(seed)
     cells = collections.defaultdict(list)
@@ -64,11 +68,13 @@ def pick(rows, n, mix, cap, sim=None, seed=0):
         rng.shuffle(cell)
         if sim:
             cell.sort(key=lambda r: -sim[r["base_id"]])
-    per_repo, taken = collections.Counter(), []
+    taken = []
     for d, share in zip("123", mix):
-        missing = 0
+        total, missing = round(n * share), 0
+        want_of = {k: round(total * TYPE_SHARE[k]) for k in ("other", "feature")}
+        want_of["bug_fix"] = total - sum(want_of.values())
         for k in ("other", "feature", "bug_fix"):
-            want = round(n * share * TYPE_SHARE[k]) + (missing if k == "bug_fix" else 0)
+            want = want_of[k] + (missing if k == "bug_fix" else 0)
             got = 0
             for r in cells[(d, k)]:
                 if got == want:
@@ -114,7 +120,9 @@ def yield_model(taken, steps=60, per_step=8, max_deals=3):
     """Mixed groups to expect: every task dealt once, then only the mixed ones again, at most `max_deals` per task."""
     print(f"== expected mixed groups: every task once, then the mixed ones again (at most {max_deals} deals per task)")
     n, need = len(taken), steps * per_step
-    by = collections.Counter(r["difficulty"] for r in taken)
+    by = collections.Counter()
+    for r in taken:
+        by[r["difficulty"]] += 1 if r["size_bin"] in SMALL else LARGER
     mixes = [("the proposed set", {d: by[d] for d in "123"}),
              ("same size at Kaggle's own mix 13/26/61", {"1": 0.13 * n, "2": 0.26 * n, "3": 0.61 * n}),
              ("same size at difficulty 1-2 only, 50/50", {"1": 0.5 * n, "2": 0.5 * n, "3": 0})]
@@ -139,15 +147,24 @@ def main():
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--cap", type=int, default=5)
     ap.add_argument("--mix", default="30,55,15")
+    ap.add_argument("--mid", default="0,0,0", help="percent of each difficulty taken from fixes of 201-1k tokens")
     ap.add_argument("--drop-far-fifth", action="store_true")
     ap.add_argument("--prefer-similar", action="store_true", help="inside a class, most Kaggle-similar first")
     a = ap.parse_args()
     mix = [int(x) / 100 for x in a.mix.split(",")]
+    mid = [int(x) / 100 for x in a.mid.split(",")]
     m = meta()
     sim, words = json.load(open(OUT / "sim.json")), json.load(open(OUT / "words.json"))
     past = json.load(open(HERE / "posterior.json"))
     passed = funnel(list(m.values()), sim, past, a.drop_far_fifth)
-    taken = pick(passed, a.n, mix, a.cap, sim if a.prefer_similar else None)
+    order, per_repo = sim if a.prefer_similar else None, collections.Counter()
+    taken = pick(passed, a.n, [s * (1 - k) for s, k in zip(mix, mid)], a.cap, per_repo, order)
+    if any(mid):
+        larger = funnel(list(m.values()), sim, past, a.drop_far_fifth, sizes=("201-1k",), show=False)
+        taken += pick(larger, a.n, [s * k for s, k in zip(mix, mid)], a.cap, per_repo, order)
+        by = collections.Counter(r["difficulty"] for r in taken if r["size_bin"] not in SMALL)
+        print(f"fixes of 201-1k tokens that pass the other filters: {len(larger)}; taken at difficulty 1/2/3:"
+              f" {by['1']}/{by['2']}/{by['3']}")
 
     print("== the set next to Kaggle (difficulty 3 = 3-5 for Kaggle)")
     print(f"{'':30s} tasks  PR    note  diff 1/2/3  bug/feat/other  fix<=200  loc not given  vague  words  repos  similarity")
@@ -170,7 +187,7 @@ def main():
     print(f"same filters, not picked: {len(rest)} (difficulty 1/2/3: {by['1']}/{by['2']}/{by['3']})")
     pr = [r for r in m.values() if r["text_form"] == "pr" and r["repo"] not in RELATIVES]
     note = [r for r in pr if r["note"] != "none" and r["size_bin"] in SMALL and r["difficulty"] in "123"]
-    big = [r for r in pr if r["size_bin"] not in SMALL and r["difficulty"] in "123"]
+    big = [r for r in pr if r["size_bin"] not in SMALL and r["difficulty"] in "123" and r["id"] not in ids]
     print(f"PR text with a note, fix <= 200 tokens: {len(note)}; PR text, fix above 200 tokens: {len(big)};"
           f" difficulty 4-5: {sum(r['difficulty'] in '45' for r in pr)}")
     OUT.mkdir(parents=True, exist_ok=True)

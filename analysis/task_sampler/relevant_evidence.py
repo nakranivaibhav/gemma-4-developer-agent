@@ -8,6 +8,7 @@
   4. What Kaggle similarity selects: the PR rows by fifth of the similarity score.
   5. Did e4b_long1 help a test task more when it was close to the tasks trained on?
   6. The 31B model on the Kaggle test tasks shown without a note, by difficulty (one run, 2 tries a task).
+  7. Fix size by difficulty in our PR rows without a note (parts 1 and 2 print the same split for Kaggle and dev).
 
 Similarity: Qwen3-Embedding-8B vectors in runs/task_similarity_qwen8b_pr_test (local only, analysis/task_similarity.py).
 A training task's score is the mean of its 3 highest cosines to the 119 Kaggle test tasks; the script writes the scores
@@ -81,6 +82,12 @@ def kaggle_test():
     hard = [t for t in tries if diff(t) in "345" and row[t]["size_bin"] in SMALL]
     line("difficulty 3-5, small fix, without a note", [t for t in hard if not note[t]], tries)
     line("difficulty 3-5, small fix, with a note", [t for t in hard if note[t]], tries)
+    for name, levels in (("1", "1"), ("2", "2"), ("3", "3"), ("4-5", "45")):      # is it the size or the difficulty?
+        at = [t for t in tries if diff(t) in levels]
+        small = [t for t in at if row[t]["size_bin"] in SMALL]
+        print(f"difficulty {name}: {len(small)} of {len(at)} fixes are 200 tokens or less")
+        line(f"  difficulty {name}, small fix, without a note", [t for t in small if not note[t]], tries)
+        line(f"  difficulty {name}, larger fix, without a note", [t for t in at if t not in small and not note[t]], tries)
 
 
 def dev_rows(m):
@@ -94,6 +101,10 @@ def dev_rows(m):
         line("  with a note", [t for t in tries if m[t]["difficulty"] == d and m[t]["note"] != "none"], tries)
     for name, keep in (("fix of 200 tokens or less", True), ("fix above 200 tokens", False)):
         line(name, [t for t in tries if (m[t]["size_bin"] in SMALL) == keep], tries)
+    for d in "123":
+        at = [t for t in tries if m[t]["difficulty"] == d and m[t]["note"] == "none"]
+        line(f"  difficulty {d}, small fix, no note", [t for t in at if m[t]["size_bin"] in SMALL], tries)
+        line(f"  difficulty {d}, larger fix, no note", [t for t in at if m[t]["size_bin"] not in SMALL], tries)
     hard = [t for t in tries if m[t]["difficulty"] in "345"]
     print(f"difficulty 3-5 dev tasks: {len(hard)}, with a fix above 200 tokens: {sum(m[t]['size_bin'] not in SMALL for t in hard)}")
 
@@ -197,6 +208,16 @@ def bigger_model():
         print(f"{name:10s} " + "   ".join(cells))
 
 
+def size_stock(m):
+    print("== 7. our PR rows without a note: fixes of 200 tokens or less, by difficulty")
+    pr = [r for r in m.values() if r["text_form"] == "pr" and r["note"] == "none"]
+    for name, levels in (("1", "1"), ("2", "2"), ("3", "3"), ("4-5", "45")):
+        at = [r for r in pr if r["difficulty"] in levels]
+        small = sum(r["size_bin"] in SMALL for r in at)
+        print(f"difficulty {name}: {small} of {len(at)} ({100 * small / len(at):.0f}%);"
+              f" 201-1k tokens: {sum(r['size_bin'] == '201-1k' for r in at)}")
+
+
 if __name__ == "__main__":
     m = meta()
     kaggle_test()
@@ -204,3 +225,4 @@ if __name__ == "__main__":
     count = text_shape(m)
     premise(*similarity(m, count))
     bigger_model()
+    size_stock(m)
