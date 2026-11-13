@@ -1626,6 +1626,17 @@ Blocks A to F run on this machine; G is the rented box.
     and clock cuts. Monitor only: the run continues unchanged to step 60 as agreed; the final adapter gets the same
     test (after.sh). Six bare "Traceback (most recent call last):" lines in the outside log's first chunk, with no
     body; every try was scored.
+  - Step 60, the final adapter (after.sh, on this machine, 2026-11-13T06:10Z-11:22Z, Kaggle 2.7 h + outside 2.5 h, 0
+    excluded, 0 pulls failed, all 81 pulled images removed, 0 sandboxes left on revideo). A first try at 64
+    sandboxes at once stalled (the repo uploads through the one ssh tunnel never finished, GPU idle 20 min); it was
+    stopped, cleaned by label and rerun at 32 (`runs/rl/test_v4_e4b_long1_stalled64/` holds the stalled copy).
+    Kaggle 44/238 (18.5%), outside 30/162 (18.5%), both 74/400 (18.5%); sub09 80/400. Paired vs sub09: Kaggle -4.6
+    pts [-8.8, -0.8] P 0.02 (8 tasks better, 18 worse), outside +3.1 [-1.9, +8.0] P 0.83, both -1.5 [-4.5, +1.5] P
+    0.20. Vs step 50: both +2.5 [-0.2, +5.5] P 0.92 (Kaggle +1.3, outside +4.3). Vs step 40: both -1.2; vs step 30:
+    both -1.2. Test tries: tool calls 30.4 / 30.6 a try (Kaggle / outside), mean Kaggle-s 159 / 162, clock cuts 28 /
+    12; resolved at any time equals resolved in clock again. Reading: no checkpoint of the run beats sub09 on the
+    Kaggle tasks; sub09 stays the E4B submission. Six bare Traceback lines again in the outside log, every try
+    scored. (90% intervals, 5,000 paired bootstraps over tasks.)
   - Checks from published RL-debugging guidance (2026-11-13; sources: verl rollout-correction docs, DAPO, DeepSWE,
     ScaleRL, Arctic-SWE, Hugging Face TITO), on this run's metrics and tries through step 58:
     - Trainer/vLLM mismatch and staleness: rollout_corr kl ~0.0004-0.001 a step (verl: look if > 0.1), ESS 0.999

@@ -15,7 +15,8 @@ Run `e4b_long1`: Gemma 4 E4B with a LoRA adapter, 60 steps, 8 task groups x 8 tr
 `agents/rl_start_e4b_pe05` (the sub09 prompt), pool `outside_train_v3_v1_l12` (4,885 tasks, difficulty 1-2), reward 1
 if the task is solved inside the 330 s Kaggle clock. The comparator is sub09, our best E4B submission (LB 0.06).
 
-Test probes (test_v4, 200 tasks x 2 tries; a monitor only, no checkpoint was picked by them):
+Test probes (test_v4, 200 tasks x 2 tries; a monitor only, no checkpoint was picked by them; step 60 is the final
+adapter, tested after the run):
 
 | adapter | Kaggle tasks | outside tasks | both |
 |---|---|---|---|
@@ -25,10 +26,15 @@ Test probes (test_v4, 200 tasks x 2 tries; a monitor only, no checkpoint was pic
 | step 30 | 53/238 | 26/162 | 79/400 |
 | step 40 | 48/238 | 31/162 | 79/400 |
 | step 50 | 41/238 | 23/162 | 64/400 |
-| step 60 | pending (the test is running, 2026-11-13) | | |
+| step 60 (final) | 44/238 | 30/162 | 74/400 |
 
 - Step 50 against sub09, paired: both halves -4.0 points [-7.2, -1.0], P(step 50 better) = 0.01. Against step 40:
   -3.8 [-7.2, -0.5].
+- Step 60 (the final adapter) against sub09, paired: Kaggle tasks -4.6 points [-8.8, -0.8], P(better) = 0.02 (8
+  tasks better, 18 worse); outside tasks +3.1 [-1.9, +8.0], P = 0.83; both -1.5 [-4.5, +1.5]. Against step 50: both
+  +2.5 [-0.2, +5.5], P = 0.92. So the run made the model a little better on tasks like its training tasks and worse
+  on the Kaggle tasks; no checkpoint beats sub09 there, and sub09 stays the E4B submission. (90% intervals, paired
+  bootstrap over tasks.)
 - The training tries do not show the drop: solved per 5 steps stays 22-33% (25% on steps 57-60), clock cuts ~5%.
 - The behaviour drifted. Per test try, sub09 to step 50: tool calls 16.5 to 29.9, read_file 6.9 to 13.7, grep 1.9 to
   6.3, edits 3.3 to 3.7, first edit at call 7.8 to 14.9, the same call repeated 1.3 to 4.2 times, tries ended by the
