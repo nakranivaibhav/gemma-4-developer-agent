@@ -41,6 +41,7 @@ ext:
     search_similar_code: false
     wall_guard_minutes: 30
   reward:                      # training/rl/reward.py knobs; 0 turns a penalty off
+    outcome: strict              # strict: a clock-cut try is 0. at_cut: graded on its patch at the cut, as Kaggle does
     nudge_penalty: 0.5
     nudge_mode: turn
     think_cap_penalty: 0.2

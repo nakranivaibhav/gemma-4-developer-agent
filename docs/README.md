@@ -29,6 +29,7 @@ Focus now: training only (curate SWE data, then RL). Kaggle submissions are park
 | [Kaggle Task Difficulty Map](https://claude.ai/artifact/75gxCWqCzaN8C4kiVScza2) | artifact: the 129 Kaggle tasks by task type (profile per type, clock tiers per type, fix size per type, every task by type, bug fixes up close); data in `results/task_map/`, code `analysis/task_features.py` (2026-11-02) |
 | [Kaggle Task Texts](https://claude.ai/artifact/9NfRz33Z9EcA2LWzFHSWvC) | artifact: all 129 Kaggle problem statements exactly as the agent reads them, words beyond the title vs our train texts, by repo, what the harness sends; page built by `analysis/kaggle_texts_page.py` (2026-11-02) |
 | [autopilot/](autopilot/README.md) | The Claude Code autopilot that drives the work: playbook, design, decision cards |
+| [rl_improvement.md](rl_improvement.md) | Improving and debugging the RL runs, from the E4B long run e4b_long1 (2026-11-13): what the run showed, checks done, changes proposed for the next run with their status, the graded-at-cut reward |
 
 ## Facts the docs assume
 

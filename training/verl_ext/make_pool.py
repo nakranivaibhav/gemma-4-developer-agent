@@ -31,13 +31,13 @@ def difficulties(csv_path: Path) -> dict[str, str]:
         return {r["id"]: r["difficulty"] for r in csv.DictReader(fh)}
 
 
-def uniform_tasks(pattern: str, min_tries: int) -> tuple[set[str], int]:
+def uniform_tasks(pattern: str, min_tries: int, outcome: str = "strict") -> tuple[set[str], int]:
     """Tasks whose scored tries are all solved or all not, and how many tasks had enough tries to judge."""
     solved = collections.defaultdict(list)
     for f in glob.glob(str(ROOT / pattern)):
         for line in open(f):
             row = json.loads(line)
-            out = classify(row)
+            out = classify(row, outcome)
             if not out.excluded:
                 solved[row["id"]].append(out.reward == 1.0)
     judged = {t: v for t, v in solved.items() if len(v) >= min_tries}
@@ -51,6 +51,8 @@ def main() -> None:
     ap.add_argument("--tasks-csv", default="tasks/train_v3.csv")
     ap.add_argument("--tries", action="append", default=[], help="glob of try ledgers, repeatable")
     ap.add_argument("--min-tries", type=int, default=8)
+    ap.add_argument("--outcome", default="strict", choices=["strict", "at_cut"],
+                    help="the run's ext.reward.outcome: at_cut counts a cut try whose patch passes as solved")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
@@ -59,7 +61,7 @@ def main() -> None:
     keep = [t for t in base if diff.get(t) in a.difficulty]
     drop, judged = set(), 0
     for pattern in a.tries:
-        d, n = uniform_tasks(pattern, a.min_tries)
+        d, n = uniform_tasks(pattern, a.min_tries, a.outcome)
         drop |= d
         judged += n
     pool = [t for t in keep if t not in drop]

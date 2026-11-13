@@ -47,11 +47,18 @@ from training.rl import rollouts
 from training.rl import segments as seg_mod
 from training.rl import think_cap as think_cap_mod
 from training.rl.config import SAMPLING_KEYS
-from training.rl.reward import answer_start
+from training.rl.reward import OUTCOMES, answer_start
 
 NEG = float("-inf")
 SENTINEL = -9999.0      # vLLM's server writes a -inf log-prob as -9999 (serving.py:1672,1726): outside S (H3)
 COUNTED = ("too_long_for_training", "nothing_to_train")   # valid tries run 9 counts (batch.make) but trains nothing of
+
+
+def reward_outcome(name: str) -> str:
+    """A wrong name stops the run at start, not at the first cut try."""
+    if name not in OUTCOMES:
+        raise ValueError(f"ext.reward.outcome {name!r}: one of {OUTCOMES}")
+    return name
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,7 @@ class Rules:
     k: int                                # head size: top_k + 1 proves S complete (2.2)
     eos_id: int                           # the reward row's tokens, as verl's padding row
     root: Path = field(compare=False)     # ledger rows name their trace relative to this (nudge counts)
+    outcome: str = "strict"               # reward.classify's outcome: "strict" | "at_cut" (a cut try graded at the cut)
 
     @classmethod
     def from_rl_config(cls, cfg, tok, root: Path, k: int = 65) -> "Rules":
@@ -80,7 +88,7 @@ class Rules:
                          think=dict(per_call=r.think_cap_penalty, ramp_start=r.think_cap_ramp_start,
                                     budget=r.think_cap_budget, try_max=r.think_cap_try_max,
                                     mask_forced=r.mask_forced_think_close),
-                         sampling=cfg.sampling_params(), max_train_tokens=cfg.model.max_train_tokens)
+                         sampling=cfg.sampling_params(), max_train_tokens=cfg.model.max_train_tokens)   # outcome: strict
 
     @classmethod
     def from_verl_config(cls, config, tok, root: Path) -> "Rules":
@@ -100,10 +108,12 @@ class Rules:
                          think=dict(per_call=rw.think_cap_penalty, ramp_start=rw.think_cap_ramp_start,
                                     budget=rw.think_cap_budget, try_max=rw.think_cap_try_max,
                                     mask_forced=rw.mask_forced_think_close),
-                         sampling=sampling, max_train_tokens=int(ext.max_train_tokens))
+                         sampling=sampling, max_train_tokens=int(ext.max_train_tokens),
+                         outcome=rw.get("outcome", "strict"))     # run files from before 2026-11-13 have no key
 
     @classmethod
-    def build(cls, tok, root, k, *, joins, nudge_penalty, nudge_mode, think, sampling, max_train_tokens) -> "Rules":
+    def build(cls, tok, root, k, *, joins, nudge_penalty, nudge_mode, think, sampling, max_train_tokens,
+              outcome: str = "strict") -> "Rules":
         """joins: anything with newline_runs, newline_version, eos_swap, args_splice, channel_shift."""
         newline_ids, channel_id = batch_mod.tokenizer_ids(tok)
         cap = think_cap_mod.ThinkCap(**think, open_id=tok.convert_tokens_to_ids("<|channel>"), close_id=channel_id)
@@ -111,7 +121,7 @@ class Rules:
                    decode=tok.decode, joins=batch_mod.join_rules(tok, joins), newline_runs=joins.newline_runs,
                    nudge_penalty=nudge_penalty, nudge_mode=nudge_mode, think_cap=cap if cap.active else None,
                    sampling=dict(sampling), max_train_tokens=max_train_tokens, k=k, eos_id=int(tok.eos_token_id),
-                   root=Path(root))
+                   root=Path(root), outcome=reward_outcome(outcome))
 
 
 def agent_sampling(agent_dir: Path) -> dict:
@@ -211,7 +221,7 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
     ro = rollouts.build([row], {rid: calls} if calls else {}, rollouts.adapter_sha(row), capture_stats=capture_stats,
                         nudge_penalty=rules.nudge_penalty, root=rules.root, nudge_mode=rules.nudge_mode,
                         tool_call_id=rules.tool_call_id, decode=rules.decode, sampling=rules.sampling,
-                        strict_sampling=True, think_cap=rules.think_cap)[0]
+                        strict_sampling=True, think_cap=rules.think_cap, outcome=rules.outcome)[0]
     t = Try(ro, exclude=ro.exclude)
     if ro.exclude:
         return t
