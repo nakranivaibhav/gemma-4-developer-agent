@@ -1572,7 +1572,7 @@ Blocks A to F run on this machine; G is the rented box.
     +3.2 [+0.0, +6.8] P 0.94. Totals level with step 0 for a second probe; the outside tasks (the kind the run trains
     on) lead, the Kaggle repos trail, both within noise. Step 40 needed 280 tries to fill its mixed groups (~2 h; a
     typical step ~130 tries, 30-45 min).
-  - Nudges and the thinking cap over the training tries (steps 1-30, 3,980 scored tries; thinking penalty = outcome
+  - Nudges and the thinking cap over the training tries (steps 1-56, 7,361 scored tries; rows 31-56 added 2026-11-13; thinking penalty = outcome
     minus training reward from each try's rows.json, forced closes = its `forced_masked`, nudges = the trace's
     continuation-nudge events, before and after the first submit_patch):
 
@@ -1584,6 +1584,11 @@ Blocks A to F run on this machine; G is the rented box.
     | 16-20 | 484 | 33% | 4.3% | 1.7% | 28.5% | 0.55 |
     | 21-24 | 504 | 30% | 2.0% | 0.6% | 24.0% | 0.40 |
     | 25-30 | 847 | 30% | 2.6% | 0.8% | 5.3% | 0.06 |
+    | 31-35 | 538 | 29% | 3.0% | 1.9% | 3.4% | 0.04 |
+    | 36-40 | 838 | 22% | 0.7% | 0.1% | 1.9% | 0.02 |
+    | 41-45 | 590 | 32% | 1.0% | 0.7% | 3.4% | 0.04 |
+    | 46-50 | 636 | 29% | 0.6% | 0.3% | 3.1% | 0.05 |
+    | 51-56 | 747 | 29% | 1.1% | 0.5% | 2.8% | 0.03 |
 
     Nudges rose to 40% of tries at step 14 and fell to ~2% by steps 29-30 (the trainer's floored-token count: up to
     7,084 at step 9, 0 on 11 of steps 17-30). Thinking-cap hits stay low. The run uses run 9's cap (0.2 at 4,096,
