@@ -78,9 +78,20 @@ line here said ~24 of ~34).
 
 ## 3. Diagnostics still to run
 
-1. **Fixed training-task probe (not run yet).** Score the step 0, 30 and 60 adapters on the same ~100 training
-   tasks. It separates "did not learn on the tasks it trained on" from "learned, and it did not carry over to test".
-   Needs the local GPU, so it follows the step-60 test.
+1. **Did the run get better on its own training tasks? No (answered 2026-11-13 from the ledgers, no GPU).** The deck
+   deals fresh tasks from one shuffled pool, so each third of the run is a fresh sample of the same task mix.
+   Scored tries (strict), by third of the run (steps 1-20 / 21-40 / 41-60):
+
+   | | solved | tool calls per try | clock cuts |
+   |---|---|---|---|
+   | all | 27.2% / 27.4% / 28.4% (each +-1.8) | 16.2 / 22.1 / 24.7 | 3.6% / 6.0% / 5.5% |
+   | difficulty 1 | 46.3% / 49.9% / 48.2% | 14.5 / 18.5 / 22.0 | 1.2% / 2.6% / 3.5% |
+   | difficulty 2 | 11.5% / 10.3% / 12.7% | 17.6 / 24.8 / 26.9 | 5.6% / 8.6% / 7.0% |
+
+   Source: the run's try ledgers via `analysis/task_sampler/load_tries.py`, difficulty from `tasks/train_v3.csv`.
+   So the policy did not get better on training-like tasks either; it only changed how it works (more calls). The
+   fixed probe on the exact tasks it trained on would now measure memorising only; dropped unless that question
+   comes up.
 2. **Held-out-test recheck (not planned yet).** Run solved patches against tests the task does not ship. Only worth
    doing if the file-overlap check above stops being convincing.
 
@@ -148,6 +159,6 @@ model mostly solves, clock lowered to 120 s so cuts happen; copies in `runs/rl/a
 
 ## 6. Order proposed
 
-1. Fixed training-task probe (section 3), then decide changes 1 and 3 from it.
-2. Build the dev set and entropy logging (change 4).
-3. Next run with changes 3, 4, 5 and, if the probe supports it, 1.
+1. Decide changes 1 and 3 and the sampler's first version (`docs/task_sampler.md`, decisions in its section 6).
+2. Dev set and entropy logging (change 4): on hold (user, 2026-11-13).
+3. Next run with the new deck, change 5 and, if chosen, change 1.
