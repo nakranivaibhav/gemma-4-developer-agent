@@ -9,6 +9,9 @@ numbers here come from it (scripts in analysis/task_sampler/). Update in place a
 Last updated 2026-11-13. Status: **proposals, nothing built.** Source: a Fable study agent (max effort) over the
 `e4b_long1` ledgers, 2026-11-13; key numbers rechecked (step time, the replay). Sections 7 and 8 were added the same
 day after the user's review (task text and notes; a schedule for repeats), and section 6 holds the user's answers.
+The user then asked for a smaller, Kaggle-shaped train set dealt in full: that proposal is
+`docs/train_set_relevant.md`. If it is taken, every task of the set is dealt, so the P(mixed) order of section 4 is
+not needed for that run.
 
 ## Words
 
@@ -153,17 +156,18 @@ test probes paired against long1's at the same steps.
 Said by the user on 2026-11-13:
 
 - **Difficulty**: "difficulty part we will have to do something about it." The gap with Kaggle's 61% difficulty 3-5 is
-  to be closed, not left for later. The supply is in section 7.
-- **Repeats**: "we could do repeats but we need a good schedule to not over do it." The schedule is in section 8.
+  to be closed, not left for later. The supply is in section 7; what E4B solves at each difficulty, and what could
+  close the gap, is in `docs/train_set_relevant.md` sections 2.2 and 6.
+- **Repeats**: "we could do repeats but we need a good schedule to not over do it." Then, on the six-rule draft:
+  "we need a simpler schedule its too much maybe 1., 2. and 3. is enough." Section 8 holds the three rules.
+- **A relevant train set**: filter the train set to what is most like Kaggle (difficulty, task type, maybe
+  similarity), train on all of it, add from the left-out tasks if needed. Proposal: `docs/train_set_relevant.md`.
 
 Still open:
 
-1. Does the next pool switch to PR-text rows, no-note rows first, with difficulty 3 included (section 7)? Recommended:
-   yes. It gives up the clean one-change comparison with long1 (section 4 kept 64/36 for that reason only).
-2. The trained difficulty target once difficulty 3 is in: three numbers. To be set after its mixed rate is measured.
-3. Repeats in the first version as planned-in-advance repeats, or only with the live deck (section 8)? Recommended:
-   with the live deck.
-4. Relatives of the test repos are in the pool today: encode/starlette 21 tasks (fastapi is built on it),
+1. The next pool: the decisions of `docs/train_set_relevant.md` section 8 (difficulty-3 share, similarity, size, go
+   to build). That proposal is PR text, no note, fix of 200 tokens or less, difficulty 1 / 2 / 3 at 30 / 55 / 15.
+2. Relatives of the test repos are in the pool today: encode/starlette 21 tasks (fastapi is built on it),
    Textualize/textual 34 (same organisation as rich), getsentry/responses 11, uvicorn 4, urllib3 3, httpcore 2.
    long1 trained on 5 groups from them. They pass the train-only guard as written; whether they count as
    holdout-like is the user's call.
@@ -201,27 +205,33 @@ pool tasks (35%) carry one (median 36 words).
   change of supply moves difficulty, location and spec together.
 - **Costs of that change.** The P(mixed) scores come from issue-text tries, so for a PR row they are a guess until the
   row has tries of its own (the saving in section 4 will be smaller at first). The issue row and the PR row of one
-  task count as one task: never both in a run. E4B's mixed rate on difficulty 3 and on no-note PR rows is unmeasured;
-  a share of 5-10% of deals in the next run measures it.
+  task count as one task: never both in a run. E4B's mixed rate on no-note PR rows has a first measurement from 59
+  dev tasks and the Kaggle test tasks (`docs/train_set_relevant.md` section 2.2: difficulty 1 43-63%, difficulty 2
+  20-42%, difficulty 3 0-6%); difficulty 3 with a small fix is still nearly unmeasured on our rows.
 - **Side finding on the test set.** 35 of the 119 Kaggle test tasks in `test_v4` are shown with a note; the real
   Kaggle run shows none. sub09 solves them at the same rate as the other 84 (16 of 70 tries, 22.9%, against 39 of
   168, 23.2%), so the local Kaggle number may read a little higher than the leaderboard would. Paired comparisons
   between our own models are not affected (both sides see the same text).
 
-## 8. A schedule for repeats (added 2026-11-13, proposal)
-
-Aim: few repeats, and a way to see memorising early.
+## 8. The schedule for repeats (agreed 2026-11-13: three rules)
 
 1. **Who may repeat**: only a task whose last group came back mixed.
 2. **Gap**: at least 10 steps between two deals of one task.
 3. **Cap per task**: at most 3 deals in a run.
-4. **Cap per step**: at most 25% of a step's deals are repeats.
-5. **Retire**: a task that comes back all-pass or all-fail is not dealt again in that run.
-6. **Check**: the solve rate on repeated tasks next to fresh tasks, per 10 steps. Repeats climbing while fresh tasks
-   stay flat means memorising; cut the repeat share.
 
-- Rules 1 and 5 depend on a result known only during the run, so they need the live deck (idea 9). A fixed order file
-  can only plan repeats ahead for tasks with a high P(mixed).
-- At 8 groups a step repeats are not needed: 60 steps train 480 groups and about 500 tasks are known mixed. They
-  matter at 16-32 groups a step.
+The first draft had three more rules (a cap on repeats per step, an explicit retire rule, a memorising check); the
+user cut them as too much. Rule 1 already retires a task that comes back all-pass or all-fail. The memorising check
+stays as something to read from the ledgers after a run, not as a rule of the deck.
+
+- **Simplest way to run it** (`docs/train_set_relevant.md` section 4): deal the whole set once, then the tasks that
+  came back mixed, in the same order, then those mixed again. Rules 1 and 3 hold by construction. The gap between
+  two deals of a task is at least the length of the later pass, so rule 2 holds when that pass is 10 steps or
+  longer; the deck still checks the gap and holds a task back until it is up.
+- Rule 1 depends on a result known only during the run, so the deck has to read the run's own results at the end of
+  a pass; a fixed order file written before the run cannot do it.
 - `read_pool` refuses an id listed twice today; repeats need that check relaxed for the new deck mode.
+- With today's issue-text pool a 60-step run at 8 groups a step needs no repeats: it trains 480 groups and about 500
+  tasks are known mixed. With the PR-text set of `docs/train_set_relevant.md` the first pass is expected to give
+  239-429 mixed groups of 1,000 deals, so there the repeats fill the run.
+- A task that was mixed comes back mixed 78-81% of the time (older E4B runs against `e4b_long1`, issue text), so a
+  repeat deal is about twice as likely to train as a first deal.

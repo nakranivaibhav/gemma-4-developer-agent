@@ -31,6 +31,7 @@ Focus now: training only (curate SWE data, then RL). Kaggle submissions are park
 | [autopilot/](autopilot/README.md) | The Claude Code autopilot that drives the work: playbook, design, decision cards |
 | [rl_improvement.md](rl_improvement.md) | Improving and debugging the RL runs, from the E4B long run e4b_long1 (2026-11-13): what the run showed, checks done, changes proposed for the next run with their status, the graded-at-cut reward |
 | [task_sampler.md](task_sampler.md) | The next RL task sampler (2026-11-13, proposals): the class-mix idea weighed on e4b_long1's data, other ideas ranked, the first version to build; full study in [task_sampler_study.md](task_sampler_study.md) |
+| [train_set_relevant.md](train_set_relevant.md) | A Kaggle-shaped RL train set (2026-11-13, proposal): what "like Kaggle" means measured on our data, what E4B solves at each difficulty, a 1,000-task set (PR text, no note, small fix) dealt in full, and the left-out tasks as reserve |
 
 ## Facts the docs assume
 

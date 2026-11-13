@@ -1,0 +1,231 @@
+<!-- docs/train_set_relevant.md contract
+WHAT: a proposal for a smaller RL train set made of the training tasks that look most like Kaggle's, to be dealt in
+full in one run and grown later from the tasks left out. Asked for by the user on 2026-11-13 (filter by difficulty,
+task type and maybe similarity; train on all of it; add from the left-out ones if needed). Proposal only until a line
+says "built". Numbers come from analysis/task_sampler/relevant_evidence.py and relevant_set.py (commands in section 9).
+Update in place and date the change. Related: docs/task_sampler.md (the deck), and the similarity pool idea parked
+on 2026-11-06 (docs/kaggle_sim_pool.md, the main session's page, local and not committed as of 2026-11-13).
+-->
+# A Kaggle-shaped train set for the next RL run
+
+Last updated 2026-11-13. Status: **proposal, nothing built, no pool file written.**
+
+## Words
+
+- **Deal**: the trainer runs 8 tries of one task (a **group**). A **mixed** group has both solved and failed tries;
+  only mixed groups train the model.
+- **Note**: the short "Requirements:" block we add to a task text when the hidden tests ask for something the text
+  does not say. Kaggle shows no note.
+- **PR text / issue text**: the same task can be shown as the pull request's title and body (what Kaggle shows) or as
+  the bug report. `tasks/train_v3.csv` has both rows for most tasks.
+
+## 1. The idea
+
+Today the RL pool is 4,885 issue-text tasks and a run reaches about 1,000 of them in a fixed shuffle. The idea: pick
+the tasks that look most like Kaggle's, deal **all** of them in one run, and add more from the left-out ones when
+needed.
+
+## 2. What "like Kaggle" means, measured
+
+### 2.1 Kaggle's tasks next to what the long run trained on
+
+| | Kaggle (119 test tasks) | `e4b_long1` trained groups |
+|---|---|---|
+| task text | PR text | issue text |
+| note shown | none | 37% of groups |
+| difficulty 1 / 2 / 3-5 | 13 / 26 / 61 | 64 / 36 / 0 |
+| task type: bug fix / feature / other | 68 / 22 / 10 | 63 / 33 / 5 |
+| place of the bug not given | 63% | 24% |
+| vague fix spec | 45% | 1% |
+| words in the text (median) | 59 | 94 |
+| text has a code block | 15% | 61% of issue rows |
+| fix of 200 tokens or less | 68% | 79% |
+
+Task type was never the gap. The gaps are the **text** (PR, short, no note, place of the bug not given) and the
+**difficulty**. Our PR rows already read like Kaggle's: median 32 words, 8% with a code block.
+
+### 2.2 What E4B solves today, by difficulty
+
+This decides how much of Kaggle's difficulty mix can go into training: a task E4B never solves gives an all-fail
+group, which trains nothing.
+
+| difficulty | share of Kaggle | Kaggle tasks shown without a note: solved per try | same, fastapi and rich only | our PR rows (59 dev tasks): solved per try |
+|---|---|---|---|---|
+| 1 | 13% | 61% | 56% | 37% (25% without a note) |
+| 2 | 26% | 19% | 9% | 5% (4% without a note) |
+| 3 | 26% | 6% | 1% | 0 of 144 tries |
+| 4-5 | 34% | 2% | 2% | 0 of 16 tries |
+
+- Tries: sub09 and the long run's checkpoints on the Kaggle tasks (14 a task); 8 prompt variants x 2 tries on the dev
+  tasks. "fastapi and rich only" leaves out `psf/requests`, where E4B solves 61% of tries (a very well known repo;
+  the hidden test uses private repos).
+- Our local copy of 35 of the 119 Kaggle tasks carries a note; Kaggle itself shows none. So the columns "without a
+  note" (84 tasks) are the ones that count here.
+- **Chance that a first group of 8 comes back mixed**: difficulty 1 43-63%, difficulty 2 20-42%, difficulty 3 0-6%,
+  difficulty 4-5 13% (low end: our PR rows without a note, which hold only 3 tasks at difficulty 3 and none above;
+  high end: Kaggle tasks without a note, fastapi and rich).
+- **Size of the fix matters as much as the label**: fixes of 200 tokens or less are solved 27.5% of the time on
+  Kaggle tasks and 23% on our PR rows; larger fixes 3.2% and 1.0%.
+- **A note changes hard tasks a lot**: Kaggle difficulty 3 is solved 6% without a note and 21% with one.
+- The dev set's difficulty 3-4 tasks are 10, and 8 of them have a fix above 200 tokens. So difficulty 3 with a small
+  fix is almost unmeasured on our PR rows.
+- Even 31B (same prompt, one run) solves 6 of 44 tries at difficulty 3 and 1 of 38 at difficulty 4-5 on the Kaggle
+  tasks without a note.
+
+On these numbers E4B gets mixed groups at difficulty 1 and 2, and few beyond. Check against the leaderboard:
+Kaggle's mix times the "fastapi and rich" column gives about 11%; sub09 scored 0.06.
+
+### 2.3 Similarity to the Kaggle tasks
+
+Score: a training task's 3 highest cosines to the 119 Kaggle test tasks, averaged (Qwen3-Embedding-8B, PR text).
+
+| fifth of the score (1 = least like Kaggle) | bug fix | place not given | vague | fix of 200 tokens or less | difficulty 3-5 | median words |
+|---|---|---|---|---|---|---|
+| 1 | 49% | 33% | 8% | 52% | 25% | 40 |
+| 3 | 67% | 44% | 14% | 70% | 19% | 29 |
+| 5 | 75% | 52% | 20% | 76% | 18% | 22 |
+
+- **What it knows is mostly in the labels already**: more bug fixes, shorter texts, smaller fixes, place not given.
+  It says nothing about difficulty.
+- **The top of the ranking depends on the repo compared with**: the score against fastapi tasks and the score against
+  rich tasks have a rank correlation of 0.43. The hidden test is from private repos, so the topic of fastapi or rich
+  is not the thing to copy; the shape of the task is.
+- **No measured link between closeness and gain.** In `e4b_long1`, the change on a test task (steps 30-60 minus
+  sub09) for the half closest to the trained tasks against the far half: Kaggle half -1.6 points [-9.2, +4.8],
+  outside half +7.4 [-2.8, +14.4], both +0.3 [-5.5, +5.1]. The intervals are wide; this neither proves nor rules out
+  an effect.
+- **It makes our local test softer.** Tasks picked for being close to the 119 Kaggle test tasks tune training toward
+  those exact tasks, and block B of test_v4 was picked with the same score. Local tests are our main judge.
+
+## 3. The proposed set
+
+**Filters** (every task must pass; counts are tasks left):
+
+| filter | tasks left | difficulty 1 / 2 / 3 |
+|---|---|---|
+| PR text | 8,106 | 2,776 / 3,743 / 1,359 |
+| no note | 5,142 | 1,922 / 2,438 / 695 |
+| fix of 200 tokens or less | 3,966 | 1,805 / 1,846 / 300 |
+| difficulty 1-3 | 3,951 | 1,805 / 1,846 / 300 |
+| not a relative of a test repo (starlette, textual, responses, uvicorn, urllib3, httpcore) | 3,892 | 1,772 / 1,821 / 299 |
+| not failed 16 or more times by E4B on the easier issue text | 3,709 | 1,722 / 1,700 / 287 |
+
+**Then take 1,000** of the 3,709:
+
+- difficulty 1 / 2 / 3 at **30 / 55 / 15**: close to Kaggle's 1-to-2 ratio between difficulty 1 and 2, plus a
+  difficulty-3 slice that is a measurement more than training (section 6);
+- task type at Kaggle's **68 / 22 / 10**;
+- at most **5 tasks per repo**, so no repo dominates (sqlglot alone has 198 no-note PR rows at difficulty 1-3);
+- inside a class, a fixed random pick. Similarity is not used (section 2.3; options in section 8).
+
+**The set next to Kaggle:**
+
+| | Kaggle | long run trained | proposed set |
+|---|---|---|---|
+| tasks | 119 | 479 | 1,000 |
+| text / note | PR / none | issue / 37% | PR / none |
+| difficulty 1 / 2 / 3-5 | 13 / 26 / 61 | 64 / 36 / 0 | 30 / 55 / 15 |
+| bug fix / feature / other | 68 / 22 / 10 | 63 / 33 / 5 | 70 / 22 / 8 |
+| place of the bug not given | 63% | 24% | 58% |
+| vague fix spec | 45% | 1% | 26% |
+| words in the text (median) | 59 | 94 | 28 |
+| fix of 200 tokens or less | 68% | 79% | 100% |
+| repos | 4 public (hidden: private) | 349 | 664 |
+
+- "other" ends at 8%: only 47 difficulty-2 and 7 difficulty-3 tasks of that type pass the filters. The missing
+  ones go to bug fixes.
+- 272 of the 1,000 are SWE-rebench V2 tasks. No pool file in `training/rl/pools/` holds a PR row or a V2 task, so
+  the RL sandbox path has run neither yet: smoke-test 5 of each first. 109 of the 1,000 have past E4B tries on their
+  issue row.
+- The script also drops rows whose labels have low confidence; none is left by that point.
+- All 3,709 pass the train-only guard (`sampler.check_outside_train_only`), and none is a Kaggle test task.
+
+## 4. How a run uses it
+
+1. **Pass 1**: deal all 1,000 once, in a fixed shuffled order.
+2. **Then the mixed tasks again**, in the same order, under the three repeat rules the user kept on 2026-11-13
+   (`docs/task_sampler.md` section 8): only a task whose last group was mixed; at least 10 steps between two deals
+   of a task; at most 3 deals a task.
+3. No scores and no counters: the set fixes the mix.
+
+Expected for a 60-step run (8 trained groups a step = 480):
+
+| | first pass: mixed of 1,000 | trained difficulty 1 / 2 / 3 | deals for 480 trained groups |
+|---|---|---|---|
+| proposed set, low case | 239 | 54 / 46 / 0 | about 1,310 (2.7 each) |
+| proposed set, high case | 429 | 44 / 54 / 2 | about 1,065 (2.2 each) |
+| same size at Kaggle's own 13 / 26 / 61, low case | 108 | 52 / 48 / 0 | run not filled: 258 trained groups |
+| same size at Kaggle's own 13 / 26 / 61, high case | 228 | 36 / 48 / 16 | about 1,320 (2.8 each) |
+| `e4b_long1`, measured | 485 of 999 | 64 / 36 / 0 | 999 (2.06 each) |
+
+- Low and high are the two ends of the mixed chances in section 2.2. A task that was mixed comes back mixed 78% of
+  the time (measured between older E4B runs and `e4b_long1`, issue text).
+- **Cost**: about 50-59 h against 47.8 h for the long run, if a deal costs what it did there (36.2 h of generation
+  for 999 deals, plus 11.4 h of training for 60 steps), and more if tries on harder texts run longer. The price of
+  relevance is fewer mixed groups per deal.
+- Every task of the set is dealt in both cases; the repeats fill the rest of the run.
+- **After 10 steps** the run shows its own mixed rate per difficulty. Below the low case, switch the remaining deals
+  to the difficulty 1-2 part of the reserve.
+
+## 5. Growing the set from the left-out tasks
+
+In this order, each step a little less like Kaggle:
+
+| reserve | tasks | when |
+|---|---|---|
+| same filters, not picked | 2,709 (1,422 / 1,150 / 137) | first choice: more of the same |
+| PR text with a note, fix of 200 tokens or less | 1,386 | when harder tasks need the note to be solvable (section 6) |
+| PR text, fix above 200 tokens | 2,510 | when the model starts solving them (1-3% today) |
+| difficulty 4-5 | 227 | same |
+| issue-text rows (today's pool) | 4,885 | last: not what Kaggle shows |
+
+## 6. What the set does not fix: difficulty 3-5
+
+61% of Kaggle is difficulty 3-5, and E4B solves 1-6% of those tries without a note. A set at Kaggle's own mix would
+spend most deals on all-fail groups (table in section 4). Picking tasks cannot close this gap alone. What could, each
+needing its own go:
+
+1. **The 15% slice in this set** gives the first real number for difficulty 3 with a small fix on our PR rows (150
+   tasks; the run is about 2-3 h longer than with a 35 / 65 / 0 set).
+2. **Notes as a bridge**: deal difficulty-3 tasks with their note. On Kaggle tasks with a fix of 200 tokens or less,
+   a note lifts difficulty 3-5 from 6% solved (25 tasks) to 44% (12 tasks), and the chance of a mixed group from
+   19% to 72%. Stock: 116 difficulty-3 PR rows with a note and a small fix.
+3. **Partial credit** for groups where every try fails (a reward change, not a set change).
+4. **A bigger model for the hard part**: 31B solves 14% at difficulty 3 on the same tasks; its leaderboard score is
+   0.10 against 0.06 for E4B.
+
+## 7. Risks
+
+- **Mixed rates are from small samples**: 33 dev tasks at difficulty 1-2 without a note, 84 Kaggle tasks. The first
+  10 steps replace them.
+- **Harder text, fewer mixed groups**: 2.2-2.7 deals per trained group against 2.06, so a longer run.
+- **Everything is a small fix.** Kaggle has 32% of fixes above 200 tokens; the set has none, because E4B solves 1-3%
+  of them.
+- **Labels are a model's reading of each task.** Difficulty, place and spec use the same fields on both sides, which
+  lets the sets be compared, but a label is not exact.
+- **Repeats can memorise a task.** Rules 1-3 hold it to 3 deals; compare the solve rate of repeated and fresh tasks
+  per 10 steps.
+
+## 8. Decisions for the user
+
+1. **Difficulty-3 share**: 15% (recommended, as a measurement), 0% (a run about 2-3 h shorter; vague specs drop
+   from 26% to 20% of the set), or more.
+2. **Similarity**: not used (recommended). Mild option: drop the fifth least like Kaggle (565 of the 3,709). Strong
+   option: most similar first inside each class (moves place-not-given 58% to 64% and vague 26% to 33%), as its own
+   run. For that run the score should be computed against test_v4 block T only (77 Kaggle tasks that some models
+   have already seen) and the run judged on block A (42 Kaggle holdout tasks) and the outside tasks.
+3. **Size**: 1,000 (recommended; fills 60 steps with repeats) or 800 (shorter run).
+4. **Relatives of the test repos**: left out here (59 tasks). Say if they should stay in.
+5. **Go to build**: the pool file from `relevant_set.py`, and the deck change that deals the mixed tasks again.
+
+## 9. Rebuild the numbers
+
+```
+uv run --no-project --with numpy python analysis/task_sampler/relevant_evidence.py   # section 2
+uv run --no-project --with numpy python analysis/task_sampler/relevant_set.py        # sections 3-5
+```
+
+Options of `relevant_set.py`: `--n`, `--cap`, `--mix 30,55,15`, `--drop-far-fifth`, `--prefer-similar`. Inputs:
+`tasks/train_v3.csv`, `results/task_map/labels.jsonl`, `tasks/test_v4.csv`, the test and long-run ledgers under
+`runs/rl/`, the vectors in `runs/task_similarity_qwen8b_pr_test` and `runs/analysis/task_sampler/posterior.json`
+(`runs/` is local only). The picked ids land in `runs/analysis/train_relevant/` (local only).
