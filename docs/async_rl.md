@@ -1625,6 +1625,22 @@ Blocks A to F run on this machine; G is the rented box.
     and clock cuts. Monitor only: the run continues unchanged to step 60 as agreed; the final adapter gets the same
     test (after.sh). Six bare "Traceback (most recent call last):" lines in the outside log's first chunk, with no
     body; every try was scored.
+  - Checks from published RL-debugging guidance (2026-11-13; sources: verl rollout-correction docs, DAPO, DeepSWE,
+    ScaleRL, Arctic-SWE, Hugging Face TITO), on this run's metrics and tries through step 58:
+    - Trainer/vLLM mismatch and staleness: rollout_corr kl ~0.0004-0.001 a step (verl: look if > 0.1), ESS 0.999
+      (verl: warn below 0.3-0.5), lag 0-1, TIS cap share 0; grad norm flat 0.04-0.06. Nothing to fix here.
+    - Token-in token-out: rows are built from vLLM's returned prompt and sampled ids (proxy.py), a segment breaks
+      where the re-rendered template stops extending what was sampled (Gemma drops past thinking), and the join
+      tokens are masked (risk 14). Already covered.
+    - Not logged: policy entropy (the usual early sign of collapse). Next run: log it.
+    - Turns per try 40 -> 62 (5-step means, steps 1-5 vs 56-58), tool calls 15.5 -> 25 on train tries and 28 on
+      the step-50 test: the length drift the sources warn about, and the step-50 test drop. Options for the next
+      run, on the user's go: a cost per tool call past a budget, or a turn budget that opens up over training; a
+      pool nearer test difficulty; pick or stop by the probes.
+    - Weak tests: of 2,072 solved train tries (511 tasks), 0 have an empty patch, 0 touch only test files, 0 are
+      under 200 chars. 563 of the 934 dealt tasks check a single FAIL_TO_PASS test, and they solve most (31% vs
+      24 / 20 / 17% for 2-3 / 4-10 / >10 tests): either easier tasks or weaker checks (Arctic-SWE found ~1/3 of
+      SWE tasks accept a wrong patch). Not separable from these logs; a held-out-test recheck would tell.
 
 ## 10. Open questions (recommended default first)
 
