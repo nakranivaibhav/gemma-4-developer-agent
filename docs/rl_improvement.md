@@ -72,7 +72,9 @@ Pool mix (934 tasks with 8 tries, through step 56). A group trains only when its
 | 1 | 413 | 293 (71%) | 74 | 46 |
 | 2 | 521 | 166 (32%) | 348 | 7 |
 
-So 475 of 934 tasks dealt gave no training signal, which is why a step waited ~24 of ~34 minutes for mixed groups.
+So 475 of 934 tasks dealt gave no training signal. A step took 47.8 minutes on average, 36.2 of them generation
+(waiting for mixed groups) and 11.4 the update (`metrics_*.jsonl`, all 60 steps; corrected 2026-11-13, an earlier
+line here said ~24 of ~34).
 
 ## 3. Diagnostics still to run
 
@@ -88,9 +90,11 @@ So 475 of 934 tasks dealt gave no training signal, which is why a step waited ~2
 |---|---|---|---|
 | 1 | 32 task groups a step instead of 8 (8 tries each) | 8 groups is a noisy update; the drift may be noise followed for 60 steps | proposed, user's call |
 | 2 | A cost on tool calls | the drift is more calls | dropped to "only if needed" after the user's objection (2026-11-13); the narrow option is a small cost on exact repeated calls |
-| 3 | Pool: keep difficulty 1 and 2, drop the 475 tasks known all-pass or all-fail, favour the 166 difficulty-2 tasks known mixed | less waiting for mixed groups, tasks nearer test difficulty | proposed, user's call (the pool on file, `training/verl_ext/pools/outside_train_v3_d1.txt`, is difficulty 1 only) |
-| 4 | A ~60-task dev set carved out of training, scored on a cadence, used to pick the checkpoint; log policy entropy | the run had no held-out signal; test_v4 stays a monitor | agreed by the user (2026-11-13), not built |
+| 3 | Pool: keep difficulty 1 and 2, drop the 475 tasks known all-pass or all-fail, favour the 166 difficulty-2 tasks known mixed | less waiting for mixed groups, tasks nearer test difficulty | proposed, user's call (the pool on file, `training/verl_ext/pools/outside_train_v3_d1.txt`, is difficulty 1 only). The sampler study (2026-11-13) finds dropping the uniform tasks alone saves ~7%; dealing known-mixed tasks first saves ~45%: see `docs/task_sampler.md` |
+| 4 | A ~60-task dev set carved out of training, scored on a cadence, used to pick the checkpoint; log policy entropy | the run had no held-out signal; test_v4 stays a monitor | agreed by the user (2026-11-13); on hold, not to be built for now (user, 2026-11-13) |
 | 5 | Graded-at-cut reward (`ext.reward.outcome: at_cut`) | Kaggle tests the patch on disk when a task times out; our strict rule scored every cut try 0 | user's go 2026-11-13; built and tested (section 5) |
+
+Task sampler: the class-mix idea and the other sampler changes are in `docs/task_sampler.md` (proposals, 2026-11-13).
 
 Smaller open items:
 - Thinking-cap values: the run used run 9's (0.2 at 4,096 tokens, ramp from 3,280, try max 0.5). v9h's harsher ones

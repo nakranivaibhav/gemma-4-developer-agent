@@ -30,6 +30,7 @@ Focus now: training only (curate SWE data, then RL). Kaggle submissions are park
 | [Kaggle Task Texts](https://claude.ai/artifact/9NfRz33Z9EcA2LWzFHSWvC) | artifact: all 129 Kaggle problem statements exactly as the agent reads them, words beyond the title vs our train texts, by repo, what the harness sends; page built by `analysis/kaggle_texts_page.py` (2026-11-02) |
 | [autopilot/](autopilot/README.md) | The Claude Code autopilot that drives the work: playbook, design, decision cards |
 | [rl_improvement.md](rl_improvement.md) | Improving and debugging the RL runs, from the E4B long run e4b_long1 (2026-11-13): what the run showed, checks done, changes proposed for the next run with their status, the graded-at-cut reward |
+| [task_sampler.md](task_sampler.md) | The next RL task sampler (2026-11-13, proposals): the class-mix idea weighed on e4b_long1's data, other ideas ranked, the first version to build; full study in [task_sampler_study.md](task_sampler_study.md) |
 
 ## Facts the docs assume
 
