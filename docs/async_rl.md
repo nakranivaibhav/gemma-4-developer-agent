@@ -1599,6 +1599,27 @@ Blocks A to F run on this machine; G is the rented box.
     sha256, unpacks it with mtimes kept (so rsync skips those files) and deletes both copies. The minder relays each
     new actor and the finished tries folders every round, and the log plus the last 3 steps' tries at the end.
     Actors 49-53 came this way (step 52: saved on the box 22:32Z, here and checked 22:41Z).
+  - Step 50 probe (2026-11-12T20:54Z-2026-11-13T01:29Z, Kaggle 2.7 h + outside 1.8 h, 0 excluded, 0 pulls failed,
+    all 81 pulled images removed): Kaggle 41/238 (17.2%), outside 23/162 (14.2%), both 64/400 (16.0%), the lowest
+    since step 10. Paired vs sub09: Kaggle -5.9 pts [-10.1, -1.7] P 0.01 (8 tasks better, 20 worse), outside -1.2
+    [-6.2, +3.1], both -4.0 [-7.2, -1.0] P(step 50 > sub09) = 0.01. Vs step 40: both -3.8 [-7.2, -0.5] P 0.02
+    (outside -4.9, Kaggle -2.9). Vs step 30: both -3.8 [-7.0, -0.5] P 0.02. Vs step 10: both -0.5 [-3.5, +2.5].
+    Not the clock alone: resolved at any time equals resolved in clock (41 Kaggle, 23 outside). What moved is how
+    long the tries run. Test tries per probe:
+
+    | probe | tool calls / try (Kaggle, outside) | mean Kaggle-s (Kaggle, outside) | clock cuts (Kaggle, outside) |
+    |---|---|---|---|
+    | sub09 | 15.3, 15.0 | 120, 121 | 8, 2 |
+    | step 30 | 22.9, - | 152, - | 25, - |
+    | step 40 | 27.2, 25.2 | 161, 150 | 26, 12 |
+    | step 50 | 27.8, 29.4 | 155, 170 | 25, 19 |
+
+    The training tries do not show the drop: solved (in clock) per 5 steps 23 / 28 / 27 / 32 / 32 / 28 / 29 / 22 /
+    32 / 28% (steps 1-50; 29% on steps 51-54), clock cuts 3-8%, tool calls 15.5 -> 25.0 a try. So the policy learned
+    to take more tool calls; on the train pool (difficulty 1-2) that costs little, on the test tasks it costs solves
+    and clock cuts. Monitor only: the run continues unchanged to step 60 as agreed; the final adapter gets the same
+    test (after.sh). Six bare "Traceback (most recent call last):" lines in the outside log's first chunk, with no
+    body; every try was scored.
 
 ## 10. Open questions (recommended default first)
 
