@@ -1641,6 +1641,19 @@ Blocks A to F run on this machine; G is the rented box.
       under 200 chars. 563 of the 934 dealt tasks check a single FAIL_TO_PASS test, and they solve most (31% vs
       24 / 20 / 17% for 2-3 / 4-10 / >10 tests): either easier tasks or weaker checks (Arctic-SWE found ~1/3 of
       SWE tasks accept a wrong patch). Not separable from these logs; a held-out-test recheck would tell.
+  - What the extra tool calls are (2026-11-13, traces of the test probes, 400 tries each, both halves; per try):
+
+    | probe | tool calls | read_file | run_command (of which grep) | edit_file | first edit at call | calls after it | tool errors | repeated calls | thinking chars |
+    |---|---|---|---|---|---|---|---|---|---|
+    | sub09 | 16.5 | 6.9 | 5.0 (1.9) | 3.3 | 7.8 | 8.8 | 2.7 | 1.3 | 24,324 |
+    | step 30 | 24.7 | 11.1 | 9.2 | 3.1 | 12.9 | 11.7 | 3.7 | 2.2 | 22,534 |
+    | step 40 | 28.1 | 12.5 | 10.7 | 3.3 | 14.1 | 13.8 | 4.3 | 3.5 | 19,856 |
+    | step 50 | 29.9 | 13.7 | 11.2 (6.3) | 3.7 | 14.9 | 14.7 | 4.7 | 4.2 | 18,636 |
+
+    The growth is searching and reading (grep 1.9 -> 6.3 a try, read_file x2), not editing (3.3 -> 3.7) and barely
+    test runs (0.8 -> 1.5). The first edit comes twice as late (call 7.8 -> 14.9), the same call repeated 3x as
+    often, thinking a quarter shorter. Solved tries 11.6 -> 19.4 calls, unsolved 17.7 -> 31.9. Tries ended by the
+    clock: 10 -> 32.
 
 ## 10. Open questions (recommended default first)
 
