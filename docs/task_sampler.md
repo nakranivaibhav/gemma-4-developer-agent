@@ -159,7 +159,9 @@ Said by the user on 2026-11-13:
   to be closed, not left for later. The supply is in section 7; what E4B solves at each difficulty, and what could
   close the gap, is in `docs/train_set_relevant.md` sections 2.2 and 6.
 - **Repeats**: "we could do repeats but we need a good schedule to not over do it." Then, on the six-rule draft:
-  "we need a simpler schedule its too much maybe 1., 2. and 3. is enough." Section 8 holds the three rules.
+  "we need a simpler schedule its too much maybe 1., 2. and 3. is enough." Then, on dealing only the mixed tasks
+  again: "if we do not do the mixed filter we will have the probe on learning and also the task set growth
+  naturally." Section 8 holds the result: no rules, start again from the beginning.
 - **A relevant train set**: filter the train set to what is most like Kaggle (difficulty, task type, maybe
   similarity), train on all of it, add from the left-out tasks if needed. Proposal: `docs/train_set_relevant.md`.
 
@@ -214,25 +216,26 @@ pool tasks (35%) carry one (median 36 words).
   168, 23.2%), so the local Kaggle number may read a little higher than the leaderboard would. Paired comparisons
   between our own models are not affected (both sides see the same text).
 
-## 8. The schedule for repeats (agreed 2026-11-13: three rules)
+## 8. The schedule for repeats (2026-11-13: no rules, start again from the beginning)
 
-1. **Who may repeat**: only a task whose last group came back mixed.
-2. **Gap**: at least 10 steps between two deals of one task.
-3. **Cap per task**: at most 3 deals in a run.
+When the list ends, the deck starts again from the beginning: same order, every task, no filter.
 
-The first draft had three more rules (a cap on repeats per step, an explicit retire rule, a memorising check); the
-user cut them as too much. Rule 1 already retires a task that comes back all-pass or all-fail. The memorising check
-stays as something to read from the ledgers after a run, not as a rule of the deck.
+How it got there, all on 2026-11-13: a first draft had six rules; the user cut it to three (only mixed tasks
+repeat, 10 steps between two deals, at most 3 deals a task); then the user dropped the filter too, for two reasons:
 
-- **Simplest way to run it** (`docs/train_set_relevant.md` section 4): deal the whole set once, then the tasks that
-  came back mixed, in the same order, then those mixed again. Rules 1 and 3 hold by construction. The gap between
-  two deals of a task is at least the length of the later pass, so rule 2 holds when that pass is 10 steps or
-  longer; the deck still checks the gap and holds a task back until it is up.
-- Rule 1 depends on a result known only during the run, so the deck has to read the run's own results at the end of
-  a pass; a fixed order file written before the run cannot do it.
-- `read_pool` refuses an id listed twice today; repeats need that check relaxed for the new deck mode.
-- With today's issue-text pool a 60-step run at 8 groups a step needs no repeats: it trains 480 groups and about 500
-  tasks are known mixed. With the PR-text set of `docs/train_set_relevant.md` the first pass is expected to give
-  234-419 mixed groups of 1,000 deals, so there the repeats fill the run.
-- A task that was mixed comes back mixed 78-81% of the time (older E4B runs against `e4b_long1`, issue text), so a
-  repeat deal is about twice as likely to train as a first deal.
+- **A probe on learning.** An all-fail task gave no update, so the model was never trained on it. If it comes back
+  mixed in the second pass, that is learning, not memorising. Baseline with no training in between: 12-21%.
+- **The trained set grows by itself**, as tasks the model could not solve start to come back mixed.
+
+What it costs and what still holds:
+
+- A task dealt again comes back mixed 74-81% of the time if it was mixed, 66% if all-pass, 12-21% if all-fail
+  (older E4B runs against `e4b_long1`, issue text). So most of a second pass is all-fail tasks with a low chance.
+- For the set of `docs/train_set_relevant.md` (first pass expected at 234-419 mixed groups of 1,000 deals), a 60-step
+  run needs about 1,135-1,770 deals; skipping the all-fail tasks would need about 1,080-1,320. The probe costs 2-16 h
+  of a 52-76 h run.
+- The gap and the cap need no check: two deals of a task are a whole pass apart (1,000 deals, 30 steps or more), and a 60-step run
+  ends inside the second pass.
+- `read_pool` still refuses an id listed twice; nothing changes there, the deck only wraps around.
+- With today's issue-text pool a 60-step run at 8 groups a step never reaches the end of the list (4,885 tasks,
+  about 1,000 dealt), so this only matters for a small set.

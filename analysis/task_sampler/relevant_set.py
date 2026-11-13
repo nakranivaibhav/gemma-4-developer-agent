@@ -26,7 +26,10 @@ TYPE_SHARE = {"bug_fix": 0.68, "feature": 0.22, "other": 0.10}   # Kaggle's task
 # Chance that a first group of 8 comes back mixed, per difficulty: low = PR training rows without a note (59 dev
 # tasks), high = Kaggle test tasks without a note from fastapi and rich (relevant_evidence.py parts 1 and 2).
 MIXED = {"low": {"1": 0.43, "2": 0.20, "3": 0.00}, "high": {"1": 0.63, "2": 0.42, "3": 0.06}}
-REPEAT_MIXED = 0.78   # a task mixed in an older E4B run came back mixed in e4b_long1 78-81% of the time (issue text)
+ALL_PASS = {"low": {"1": 0.09, "2": 0.0, "3": 0.0}, "high": {"1": 0.24, "2": 0.0, "3": 0.0}}   # same sources as MIXED
+# Chance that a task dealt again comes back mixed, by its last result: older E4B runs against e4b_long1, issue text
+# (docs/task_sampler_study.md: mixed 74-81%, all 8 solved 66%, all-fail 12-21%).
+AGAIN = {"mixed": 0.78, "all_pass": 0.66, "all_fail": 0.16}
 LARGER = 0.57         # mixed chance of a 201-1k fix against a small one: dev rows at difficulty 2, 13% against 23%
 
 
@@ -117,9 +120,26 @@ def kaggle_rows():
     return rows, words
 
 
-def yield_model(taken, steps=60, per_step=8, max_deals=3):
-    """Mixed groups to expect: every task dealt once, then only the mixed ones again, at most `max_deals` per task."""
-    print(f"== expected mixed groups: every task once, then the mixed ones again (at most {max_deals} deals per task)")
+def deals_for(n, mixed, passed, need, skip_fail, passes=3):
+    """(deals, trained groups) when the set is dealt in passes until `need` groups are trained. Pass 1 gives `mixed`
+    mixed and `passed` all-pass tasks out of n; a later pass deals every task again, or all but the all-fail ones."""
+    if mixed >= need:
+        return n * need / mixed, need
+    deals, trained, failed = n, mixed, n - mixed - passed
+    for _ in range(passes - 1):
+        dealt = mixed + passed + (0 if skip_fail else failed)
+        again = AGAIN["mixed"] * mixed + AGAIN["all_pass"] * passed + (0 if skip_fail else AGAIN["all_fail"] * failed)
+        take = min(1.0, (need - trained) / again)            # stop inside the pass that fills the run
+        deals, trained = deals + take * dealt, trained + take * again
+        if take < 1:
+            break
+        mixed, passed, failed = again, 0.0, n - again        # kept simple: after a second deal a task is mixed or not
+    return deals, trained
+
+
+def yield_model(taken, steps=60, per_step=8):
+    """Mixed groups to expect from pass 1, and the deals a 60-step run needs with and without the all-fail tasks."""
+    print("== expected mixed groups: every task once, then again from the start (all tasks | all-fail tasks skipped)")
     n, need = len(taken), steps * per_step
     by = collections.Counter()
     for r in taken:
@@ -128,19 +148,16 @@ def yield_model(taken, steps=60, per_step=8, max_deals=3):
              ("same size at Kaggle's own mix 13/26/61", {"1": 0.13 * n, "2": 0.26 * n, "3": 0.61 * n}),
              ("same size at difficulty 1-2 only, 50/50", {"1": 0.5 * n, "2": 0.5 * n, "3": 0})]
     for name, tasks_at in mixes:
-        for case, rate in MIXED.items():
-            first = {d: tasks_at[d] * rate[d] for d in "123"}
-            dealt, mixed, deals, trained = n, sum(first.values()), 0, 0
-            for _ in range(max_deals):                       # one pass per loop: deal `dealt`, `mixed` come back mixed
-                take = min(1.0, (need - trained) / mixed)    # stop inside the pass that fills the run
-                deals, trained = deals + take * dealt, trained + take * mixed
-                if take < 1:
-                    break
-                dealt, mixed = mixed, mixed * REPEAT_MIXED
-            end = (f"{need} trained groups after about {deals:.0f} deals ({deals / trained:.2f} each)" if trained >= need - 1
-                   else f"only {trained:.0f} trained groups ({trained / per_step:.0f} steps) after {deals:.0f} deals")
-            print(f"{name:40s} {case:4s} first pass {sum(first.values()):4.0f} mixed of {n}, trained difficulty 1/2/3 ="
-                  f" {'/'.join(f'{100 * first[d] / sum(first.values()):.0f}' for d in '123')}; {end}")
+        for case in MIXED:
+            first = {d: tasks_at[d] * MIXED[case][d] for d in "123"}
+            mixed, passed = sum(first.values()), sum(tasks_at[d] * ALL_PASS[case][d] for d in "123")
+            ends = []
+            for skip_fail in (False, True):
+                deals, trained = deals_for(n, mixed, passed, need, skip_fail)
+                ends.append(f"{deals:.0f} deals" if trained >= need - 1 else f"only {trained:.0f} groups in {deals:.0f} deals")
+            print(f"{name:40s} {case:4s} first pass {mixed:4.0f} mixed, {passed:3.0f} all-pass of {n}, trained difficulty"
+                  f" 1/2/3 = {'/'.join(f'{100 * first[d] / mixed:.0f}' for d in '123')}; {need} trained groups after"
+                  f" {ends[0]} | {ends[1]}")
 
 
 def main():

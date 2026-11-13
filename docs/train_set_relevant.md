@@ -13,7 +13,8 @@ Last updated 2026-11-13. Status: **proposal, nothing built, no pool file written
 Changed later on 2026-11-13, after the user asked why the set cut every task at 200 tokens: fix size is now split by
 difficulty (section 2.2). The first version said the size of the fix matters as much as the difficulty label; split
 by difficulty, that does not hold. The proposed set now follows Kaggle's share of mid-size fixes at difficulty 2
-(55 of the 1,000 tasks), and sections 3-5, 7 and 8 carry that set's numbers.
+(55 of the 1,000 tasks), and sections 3-5, 7 and 8 carry that set's numbers. Also that day the user dropped the
+repeat rules: after the first pass the run starts again from the beginning with no filter (section 4).
 
 ## Words
 
@@ -177,30 +178,40 @@ Fixes above 1k tokens are left out.
 ## 4. How a run uses it
 
 1. **Pass 1**: deal all 1,000 once, in a fixed shuffled order.
-2. **Then the mixed tasks again**, in the same order, under the three repeat rules the user kept on 2026-11-13
-   (`docs/task_sampler.md` section 8): only a task whose last group was mixed; at least 10 steps between two deals
-   of a task; at most 3 deals a task.
-3. No scores and no counters: the set fixes the mix.
+2. **Then start again from the beginning**, same order, every task, no filter (the user's call on 2026-11-13;
+   `docs/task_sampler.md` section 8).
+3. No scores, no counters and no repeat rules: the set fixes the mix.
+
+Why no filter on the second pass:
+
+- **It is a probe on learning.** A task that came back all-fail gave no update, so the model was never trained on
+  it. If it comes back mixed in pass 2, that is learning carried over from other tasks, not memorising. The
+  baseline to beat is 12-21%: how often an all-fail task comes back mixed between two runs with no training in
+  between (issue text).
+- **The trained set grows by itself.** Tasks the model could not solve in pass 1 join the training as soon as it
+  solves them sometimes.
 
 Expected for a 60-step run (8 trained groups a step = 480):
 
-| | first pass: mixed of 1,000 | trained difficulty 1 / 2 / 3 | deals for 480 trained groups |
-|---|---|---|---|
-| proposed set, low case | 234 | 55 / 45 / 0 | about 1,315 (2.7 each) |
-| proposed set, high case | 419 | 45 / 53 / 2 | about 1,080 (2.2 each) |
-| same size at Kaggle's own 13 / 26 / 61, low case | 108 | 52 / 48 / 0 | run not filled: 258 trained groups |
-| same size at Kaggle's own 13 / 26 / 61, high case | 228 | 36 / 48 / 16 | about 1,320 (2.8 each) |
-| `e4b_long1`, measured | 485 of 999 | 64 / 36 / 0 | 999 (2.06 each) |
+| | first pass: mixed of 1,000 | trained difficulty 1 / 2 / 3 | deals for 480 trained groups | if all-fail tasks were skipped in pass 2 |
+|---|---|---|---|---|
+| proposed set, low case | 234 | 55 / 45 / 0 | about 1,770 | about 1,320 |
+| proposed set, high case | 419 | 45 / 53 / 2 | about 1,135 | about 1,080 |
+| same size at Kaggle's own 13 / 26 / 61, low case | 108 | 52 / 48 / 0 | about 2,460 | run not filled: 271 trained groups |
+| same size at Kaggle's own 13 / 26 / 61, high case | 228 | 36 / 48 / 16 | about 1,800 | about 1,330 |
+| `e4b_long1`, measured | 485 of 999 | 64 / 36 / 0 | 999 (no second pass) | |
 
 - Low and high are the two ends of the mixed chances in section 2.2. A mid-size fix is counted at 0.57 of a small
-  fix's chance (dev rows at difficulty 2: 13% mixed against 23%, 6 and 15 tasks). A task that was mixed comes back
-  mixed 78% of the time (measured between older E4B runs and `e4b_long1`, issue text).
-- **Cost**: about 50-59 h against 47.8 h for the long run, if a deal costs what it did there (36.2 h of generation
-  for 999 deals, plus 11.4 h of training for 60 steps), and more if tries on harder texts run longer. The price of
-  relevance is fewer mixed groups per deal.
-- Every task of the set is dealt in both cases; the repeats fill the rest of the run.
-- **After 10 steps** the run shows its own mixed rate per difficulty. Below the low case, switch the remaining deals
-  to the difficulty 1-2 part of the reserve.
+  fix's chance (dev rows at difficulty 2: 13% mixed against 23%, 6 and 15 tasks).
+- Pass 2 uses the chance that a task dealt again comes back mixed, by its last result: mixed 78%, all-pass 66%,
+  all-fail 16% (older E4B runs against `e4b_long1`, issue text). These hold the model fixed; if it learns, pass 2
+  gives more.
+- **Cost**: about 52-76 h against 47.8 h for the long run, if a deal costs what it did there (36.2 h of generation
+  for 999 deals, plus 11.4 h of training for 60 steps). Skipping the all-fail tasks in pass 2 would make it 50-59 h:
+  the probe costs 2-16 h.
+- The run ends inside pass 2 in both cases, so no task is dealt a third time in 60 steps.
+- **After pass 1** the run shows its own mixed rate per difficulty. Below the low case, switch the second pass to
+  the difficulty 1-2 part of the reserve.
 
 ## 5. Growing the set from the left-out tasks
 
@@ -234,13 +245,14 @@ needing its own go:
 
 - **Mixed rates are from small samples**: 33 dev tasks at difficulty 1-2 without a note, 84 Kaggle tasks, and 6 dev
   tasks for the mid-size factor. The first 10 steps replace them.
-- **Harder text, fewer mixed groups**: 2.2-2.7 deals per trained group against 2.06, so a longer run.
+- **Harder text, fewer mixed groups**: 2.4-3.7 deals per trained group against 2.06, so a longer run.
 - **Nearly everything is a small fix**: 94% of the set against 68% of Kaggle. Kaggle's larger fixes sit mostly at
   difficulty 3-5 (35 of 38), which the set holds back because E4B solves so few of them.
 - **Labels are a model's reading of each task.** Difficulty, place and spec use the same fields on both sides, which
   lets the sets be compared, but a label is not exact.
-- **Repeats can memorise a task.** Rules 1-3 hold it to 3 deals; compare the solve rate of repeated and fresh tasks
-  per 10 steps.
+- **A second deal can memorise a task.** A 60-step run deals no task more than twice. Read pass 2 in two groups:
+  tasks that were mixed in pass 1 (trained on, so a gain may be memorising) and tasks that were all-fail (not trained
+  on, so a gain is learning).
 
 ## 8. Decisions for the user
 
@@ -254,9 +266,10 @@ needing its own go:
    option: most similar first inside each class (moves place-not-given 57% to 63% and vague 26% to 32%), as its own
    run. For that run the score should be computed against test_v4 block T only (77 Kaggle tasks that some models
    have already seen) and the run judged on block A (42 Kaggle holdout tasks) and the outside tasks.
-4. **Size**: 1,000 (recommended; fills 60 steps with repeats) or 800 (shorter run).
+4. **Size**: 1,000 (recommended; a 60-step run ends inside the second pass) or 800.
 5. **Relatives of the test repos**: left out here (59 tasks). Say if they should stay in.
-6. **Go to build**: the pool file from `relevant_set.py`, and the deck change that deals the mixed tasks again.
+6. **Go to build**: the pool file from `relevant_set.py`, and the deck change that starts again from the beginning
+   when the list ends.
 
 ## 9. Rebuild the numbers
 
