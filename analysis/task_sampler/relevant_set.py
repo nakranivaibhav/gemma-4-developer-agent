@@ -6,8 +6,9 @@ mixed groups, and what is left over for later runs. The picked ids go to runs/an
 
 Needs sim.json and words.json from relevant_evidence.py and posterior.json from posterior.py (past E4B tries).
 usage: uv run --no-project --with numpy python analysis/task_sampler/relevant_set.py [--n 1000] [--cap 5]
-       [--mix 30,55,15] [--mid 0,0,0] [--drop-far-fifth] [--prefer-similar]
---mid: percent of each difficulty taken from fixes of 201-1k tokens (Kaggle has 0, 10 and 23); default none.
+       [--mix 30,55,15] [--mid 0,10,0] [--drop-far-fifth] [--prefer-similar]
+--mid: percent of each difficulty taken from fixes of 201-1k tokens. Kaggle has 0, 10 and 23; the default follows it
+at difficulty 2 only, because no difficulty-3 task with such a fix was ever solved by E4B (relevant_evidence.py).
 """
 import argparse, collections, csv, json, random
 
@@ -147,7 +148,7 @@ def main():
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--cap", type=int, default=5)
     ap.add_argument("--mix", default="30,55,15")
-    ap.add_argument("--mid", default="0,0,0", help="percent of each difficulty taken from fixes of 201-1k tokens")
+    ap.add_argument("--mid", default="0,10,0", help="percent of each difficulty taken from fixes of 201-1k tokens")
     ap.add_argument("--drop-far-fifth", action="store_true")
     ap.add_argument("--prefer-similar", action="store_true", help="inside a class, most Kaggle-similar first")
     a = ap.parse_args()
@@ -159,12 +160,13 @@ def main():
     passed = funnel(list(m.values()), sim, past, a.drop_far_fifth)
     order, per_repo = sim if a.prefer_similar else None, collections.Counter()
     taken = pick(passed, a.n, [s * (1 - k) for s, k in zip(mix, mid)], a.cap, per_repo, order)
-    if any(mid):
-        larger = funnel(list(m.values()), sim, past, a.drop_far_fifth, sizes=("201-1k",), show=False)
-        taken += pick(larger, a.n, [s * k for s, k in zip(mix, mid)], a.cap, per_repo, order)
-        by = collections.Counter(r["difficulty"] for r in taken if r["size_bin"] not in SMALL)
-        print(f"fixes of 201-1k tokens that pass the other filters: {len(larger)}; taken at difficulty 1/2/3:"
-              f" {by['1']}/{by['2']}/{by['3']}")
+    larger = funnel(list(m.values()), sim, past, a.drop_far_fifth, sizes=("201-1k",), show=False)
+    mid_taken = pick(larger, a.n, [s * k for s, k in zip(mix, mid)], a.cap, per_repo, order)
+    taken += mid_taken
+    by = collections.Counter(r["difficulty"] for r in larger)
+    got = collections.Counter(r["difficulty"] for r in mid_taken)
+    print(f"the same filters with a fix of 201-1k tokens   {len(larger):5d} tasks   difficulty 1/2/3:"
+          f" {by['1']}/{by['2']}/{by['3']}; taken: {got['1']}/{got['2']}/{got['3']}")
 
     print("== the set next to Kaggle (difficulty 3 = 3-5 for Kaggle)")
     print(f"{'':30s} tasks  PR    note  diff 1/2/3  bug/feat/other  fix<=200  loc not given  vague  words  repos  similarity")
@@ -184,11 +186,15 @@ def main():
     ids = {r["id"] for r in taken}
     rest = [r for r in passed if r["id"] not in ids]
     by = collections.Counter(r["difficulty"] for r in rest)
-    print(f"same filters, not picked: {len(rest)} (difficulty 1/2/3: {by['1']}/{by['2']}/{by['3']})")
+    print(f"same filters, fix <= 200 tokens, not picked: {len(rest)} (difficulty 1/2/3: {by['1']}/{by['2']}/{by['3']})")
+    mid_rest = [r for r in larger if r["id"] not in ids]
+    by = collections.Counter(r["difficulty"] for r in mid_rest)
+    print(f"same filters, fix of 201-1k tokens, not picked: {len(mid_rest)} (difficulty 1/2/3: {by['1']}/{by['2']}/{by['3']})")
     pr = [r for r in m.values() if r["text_form"] == "pr" and r["repo"] not in RELATIVES]
     note = [r for r in pr if r["note"] != "none" and r["size_bin"] in SMALL and r["difficulty"] in "123"]
-    big = [r for r in pr if r["size_bin"] not in SMALL and r["difficulty"] in "123" and r["id"] not in ids]
-    print(f"PR text with a note, fix <= 200 tokens: {len(note)}; PR text, fix above 200 tokens: {len(big)};"
+    seen = ids | {r["id"] for r in larger}
+    big = [r for r in pr if r["size_bin"] not in SMALL and r["difficulty"] in "123" and r["id"] not in seen]
+    print(f"PR text with a note, fix <= 200 tokens: {len(note)}; other PR rows with a fix above 200 tokens: {len(big)};"
           f" difficulty 4-5: {sum(r['difficulty'] in '45' for r in pr)}")
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "proposed_set.txt").write_text("\n".join(r["id"] for r in taken) + "\n")

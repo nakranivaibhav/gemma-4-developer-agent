@@ -166,7 +166,8 @@ Said by the user on 2026-11-13:
 Still open:
 
 1. The next pool: the decisions of `docs/train_set_relevant.md` section 8 (difficulty-3 share, similarity, size, go
-   to build). That proposal is PR text, no note, fix of 200 tokens or less, difficulty 1 / 2 / 3 at 30 / 55 / 15.
+   to build). That proposal is PR text, no note, difficulty 1 / 2 / 3 at 30 / 55 / 15, fixes of 200 tokens or less
+   plus Kaggle's 10% of mid-size fixes at difficulty 2.
 2. Relatives of the test repos are in the pool today: encode/starlette 21 tasks (fastapi is built on it),
    Textualize/textual 34 (same organisation as rich), getsentry/responses 11, uvicorn 4, urllib3 3, httpcore 2.
    long1 trained on 5 groups from them. They pass the train-only guard as written; whether they count as
@@ -232,6 +233,6 @@ stays as something to read from the ledgers after a run, not as a rule of the de
 - `read_pool` refuses an id listed twice today; repeats need that check relaxed for the new deck mode.
 - With today's issue-text pool a 60-step run at 8 groups a step needs no repeats: it trains 480 groups and about 500
   tasks are known mixed. With the PR-text set of `docs/train_set_relevant.md` the first pass is expected to give
-  239-429 mixed groups of 1,000 deals, so there the repeats fill the run.
+  234-419 mixed groups of 1,000 deals, so there the repeats fill the run.
 - A task that was mixed comes back mixed 78-81% of the time (older E4B runs against `e4b_long1`, issue text), so a
   repeat deal is about twice as likely to train as a first deal.
