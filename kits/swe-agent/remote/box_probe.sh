@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Test checks during an RL run, ON the rented GPU box, on the one GPU the run leaves free (user, 2026-11-14: the home
 # GPU is not available; the 8-GPU box trains on 7 and tests on the 8th). For each step in STEPS:
-#   - as soon as runs/rl/<exp>/global_step_<N>/actor is whole, export its LoRA (the run keeps only its newest few
-#     checkpoints, and a test takes longer than a step); step 0 = the start agent's own adapter, no export;
+#   - as soon as runs/rl/<exp>/global_step_<N>/actor is whole, export its LoRA (a loop of its own, every 60 s: the run
+#     keeps only its newest 3 checkpoints, and a test takes longer than that); step 0 = the start agent's own adapter;
 #   - one test at a time: a vLLM server for that adapter on the probe GPU (serve_fast.sh, plain decoding as the evals),
 #     then kits/swe-agent/remote/box_eval.py (test_v4, both lanes, sandboxes on the run's Docker host), then the
 #     server stops. Results: runs/rl/test_v4_<exp>_s<NNNN>/eval_p0000/eval.json, a marker <adapter>.scored.
@@ -14,7 +14,7 @@ set -uo pipefail
 EXP=$1; AGENT=$2; MODEL=$3; GPU=$4; shift 4; STEPS="$*"
 cd "$(dirname "$0")/../../.."
 DOCK=${DOCK:-gm-dock}; PORT=${SERVE_PORT:-8200}; RUN_MARKER=${RUN_MARKER:-/tmp/$EXP.done}
-export CONC=${CONC:-32}
+export CONC=${CONC:-32} OUTSIDE_NO_GRAPH=1     # the agents here have no code-graph tools (outside.py stream_graph)
 OUT=runs/rl/${EXP}_probe; mkdir -p "$OUT" runs/logs
 SOCK=/tmp/${EXP}_probe_docker.sock
 say() { echo "PROBE $(date -u +%FT%H:%MZ) $*"; }
@@ -32,7 +32,6 @@ stop_server() {
   for _ in $(seq 30); do kill -0 -- -"$SRV" 2>/dev/null || break; sleep 2; done
   kill -KILL -- -"$SRV" 2>/dev/null; SRV=
 }
-trap 'stop_server; [ -n "$TUN" ] && kill $TUN 2>/dev/null; rm -f "$SOCK"' EXIT
 
 ad_of() { printf '%s/adapter_s%04d' "$OUT" "$1"; }
 export_new() {
@@ -43,16 +42,20 @@ export_new() {
       mkdir -p "$ad" && cp "$AGENT/adapters/main_lora/"* "$ad/" && say "step 0 = the start adapter"
       continue
     fi
-    actor=runs/rl/$EXP/global_step_$n/actor
-    [ -f "$actor/fsdp_config.json" ] || continue
+    actor=runs/rl/$EXP/global_step_$n/actor        # whole once verl's latest_checkpointed_iteration.txt reaches n
+    [ -d "$actor" ] && [ "$(cat runs/rl/$EXP/latest_checkpointed_iteration.txt 2>/dev/null || echo 0)" -ge "$n" ] || continue
     say "export step $n"
     envs/verl/bin/python -m training.verl_ext.export "$actor" "$ad" --like "$AGENT/adapters/main_lora" \
       || { say "export step $n failed"; rm -rf "$ad"; }
   done
 }
 
+# the run keeps only its newest 3 checkpoints and a test takes longer than 3 steps: export in a loop of its own
+( while :; do export_new; sleep 60; done ) > "$OUT/export.log" 2>&1 &
+EXP_LOOP=$!
+trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && kill $TUN 2>/dev/null; rm -f "$SOCK"' EXIT
+
 while :; do
-  export_new
   next=
   for n in $STEPS; do
     ad=$(ad_of "$n")
@@ -84,7 +87,8 @@ publish.make_agent(Path('$AGENT').resolve(), Path('$ad').resolve(), Path('$agent
   fi
   last=${STEPS##* }
   [ -f "$(ad_of "$last").scored" ] && break
-  [ -f "$RUN_MARKER" ] && ! ls runs/rl/$EXP/global_step_*/actor/fsdp_config.json >/dev/null 2>&1 && break
+  [ -f "$RUN_MARKER" ] && { sleep 120; ls "$OUT"/adapter_s*/adapter_model.safetensors 2>/dev/null | while read -r f; do
+      [ -f "$(dirname "$f").scored" ] || echo x; done | grep -q x || break; }
   sleep 60
 done
 say "all probes done"

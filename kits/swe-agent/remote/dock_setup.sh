@@ -5,8 +5,8 @@
 #   1. code + a .env.box with the R2 and Docker Hub keys (push_code.sh docker), then box_setup.sh docker on the VM:
 #      Docker, the Docker Hub login (the login has no pull limit, anonymous pulls stop at 100 an hour), the sandbox
 #      image, the offline gemma-tarpit network.
-#   2. access: a throwaway key made on the GPU box, one line in the VM's authorized_keys limited to the GPU box's
-#      outbound IP and to port forwarding, and the alias gm-dock in the GPU box's ~/.ssh/config.
+#   2. access: a throwaway key made on the GPU box, one line in the VM's authorized_keys limited to the address the
+#      VM sees the GPU box at (and its /24) and to port forwarding, and the alias gm-dock in the GPU box's ~/.ssh/config.
 #   3. check: the GPU box reaches the VM's Docker through an ssh socket forward, as the run will.
 # Nothing to undo on the VM: it is destroyed after the run.
 # usage: bash kits/swe-agent/remote/dock_setup.sh <dock user@host> <dock port> <gpu user@host> <gpu port>
@@ -26,14 +26,21 @@ $D 'v=$(systemd-detect-virt 2>/dev/null || true); echo "virt $v, docker $(docker
 
 say "access for the GPU box"
 PUB=$($G 'test -f ~/.ssh/gm_dock || ssh-keygen -q -t ed25519 -N "" -C gm-dock -f ~/.ssh/gm_dock; cat ~/.ssh/gm_dock.pub')
-IP=$($G 'curl -s --max-time 15 https://api.ipify.org')       # the box's outbound address, not the one Vast lists
-[[ $IP =~ ^[0-9.]+$ ]] || { say "FAILED: no outbound IP from the GPU box"; exit 1; }
-$D "mkdir -p ~/.ssh && grep -qF '${PUB% *}' ~/.ssh/authorized_keys 2>/dev/null || \
-    echo 'from=\"$IP\",restrict,port-forwarding $PUB' >> ~/.ssh/authorized_keys"
 $G "grep -q '^Host gm-dock\$' ~/.ssh/config 2>/dev/null || printf 'Host gm-dock\n  HostName %s\n  Port %s\n  User root\n  IdentityFile ~/.ssh/gm_dock\n  StrictHostKeyChecking accept-new\n  ServerAliveInterval 30\n' '${DOCK#*@}' '$DPORT' >> ~/.ssh/config"
+# The address the VM sees: on 2026-11-14 the GPU box reached ipify from one address and the VM from another (a NAT
+# pool), so the key line allows what the VM's sshd sees while the GPU box tries to log in, plus that address's /24.
+( $G 'for i in 1 2 3; do timeout 6 ssh -o BatchMode=yes -o ConnectTimeout=5 -N gm-dock >/dev/null 2>&1; done' >/dev/null 2>&1 & )
+sleep 3
+IPS=$($D 'me=${SSH_CLIENT%% *}; for i in 1 2 3 4 5 6; do ss -tn state established "( sport = :22 )" | awk "NR>1{print \$4}"; sleep 1; done \
+          | sed -E "s/:[0-9]+\$//" | sort -u | grep -vxF "$me"')
+[ -n "$IPS" ] || { say "FAILED: the VM saw no connection from the GPU box"; exit 1; }
+FROM=$(for ip in $IPS; do echo "$ip,${ip%.*}.*"; done | paste -sd,)
+say "the VM sees the GPU box as: $(echo $IPS)"
+$D "mkdir -p ~/.ssh && sed -i '/ gm-dock\$/d' ~/.ssh/authorized_keys 2>/dev/null; \
+    echo 'from=\"$FROM\",restrict,port-forwarding $PUB' >> ~/.ssh/authorized_keys"
 
 say "check"
 $G 'S=/tmp/dock_check.sock; rm -f $S; ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L $S:/var/run/docker.sock gm-dock & p=$!
-    sleep 5; DOCKER_HOST=unix://$S docker version --format "the GPU box reaches Docker {{.Server.Version}} on gm-dock"; r=$?
+    sleep 5; curl -sf --unix-socket $S http://d/version | grep -o "\"Version\":\"[0-9.]*\"" | head -1 | sed "s/^/the GPU box reaches Docker on gm-dock: /"; r=${PIPESTATUS[0]}
     kill $p; rm -f $S; exit $r' || { say "FAILED: the GPU box cannot reach the VM's Docker"; exit 1; }
 say "DOCK_SETUP_DONE"
