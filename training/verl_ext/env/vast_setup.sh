@@ -13,6 +13,9 @@
 #      after the run (user, 2026-11-10). Use the box's outbound IP (curl api.ipify.org on the box): it can differ
 #      from the address Vast lists (2026-11-11).
 # usage: bash training/verl_ext/env/vast_setup.sh <user@host> <ssh port>        env SSH_KEY (default ~/.ssh/vast_rlbox)
+#   env POOL, ROWS: the run's pool files (space-separated) and task file, when it is not the l12 pool. The judged set
+#   (tasks=relevant_judged): POOL="$(ls training/verl_ext/pools/outside_train_v3_pr_{relevant_fair,similar,hard}.txt)"
+#   ROWS=data/outside/relevant_judged/relevant_judged.jsonl
 # Idempotent: every step skips what is already there. Launch it with a watchdog idle limit above ~1 h: the box
 # step writes runs/logs/blockg_setup.log, not stdout (a 1,800 s limit cut it, 2026-11-11).
 set -euo pipefail
@@ -20,8 +23,8 @@ HOST=$1; PORT=$2
 cd "$(dirname "$0")/../../.."
 KEY=${SSH_KEY:-$HOME/.ssh/vast_rlbox}
 SSH="ssh -i $KEY -p $PORT -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30"
-POOL=training/rl/pools/outside_train_v3_v1_l12.txt         # tasks/outside_v3_l12.yaml data.train_files
-ROWS=data/outside/train_v3/train_v3.jsonl                  # ... ext.tasks.outside_jsonl
+POOL=${POOL:-training/rl/pools/outside_train_v3_v1_l12.txt}   # tasks/outside_v3_l12.yaml data.train_files
+ROWS=${ROWS:-data/outside/train_v3/train_v3.jsonl}            # ... ext.tasks.outside_jsonl
 E4B_SHA=19d89d2a4b3e401a3eae75ec08ab112810421a036c91d8c8226b686be7fe0c5d   # model.safetensors, same on Hugging Face and here
 say() { echo "BLOCKG $* $(date -u +%H:%M:%SZ)"; }
 
@@ -38,7 +41,7 @@ rsync -aL --partial --mkpath --exclude model.safetensors --exclude .cache -e "$S
 rsync -aL --partial --mkpath -e "$SSH" agents/rl_start_e4b_pe05/adapters/main_lora/ \
   "$HOST:/root/gm/agents/rl_start_e4b_pe05/adapters/main_lora/"
 say "push outside rows"
-envs/harness/bin/python -I kits/swe-agent/remote/push_outside.py --jsonl "$ROWS" --graphs-only "$SSH" "$HOST" /root/gm "$POOL"
+envs/harness/bin/python -I kits/swe-agent/remote/push_outside.py --jsonl "$ROWS" --graphs-only "$SSH" "$HOST" /root/gm $POOL
 say "gpus"; $SSH "$HOST" "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader"
 say "docker client"
 $SSH "$HOST" "command -v docker >/dev/null || (curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-29.4.2.tgz \

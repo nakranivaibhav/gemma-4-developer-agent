@@ -2,6 +2,7 @@
 (docs/train_set_relevant.md section 11). Writes runs/judge/fair_match/inputs/<set>.jsonl, one line per task:
 
   similar  training tasks among the DEPTH nearest of any Kaggle anchor (the fastapi / requests / httpx tasks of test_v4)
+  similar2 the second round (2026-11-14): the MORE closest tasks that no anchor listed, by cosine to their nearest anchor
   hard     difficulty 3 with a fix over 200 tokens, and difficulty 4-5
   current  the current 1,000 (the audit)
   unfair   tasks that needed a "Requirements:" note, shown WITHOUT it: the judge should call these unfair
@@ -12,6 +13,8 @@ A Kaggle fix or test is never shown. Also writes known_fair.ids: tasks of the cu
 solved from this exact text (the judge should call these fair).
 
 usage: uv run --no-project --with numpy python analysis/task_sampler/second_block.py [--depth 50] [--unfair 100]
+           [--more 1000] [--only similar2]
+--only: write only these sets and leave every other file as it is (the judge's answers belong to the files as judged).
 """
 import argparse, collections, csv, json, random, re
 
@@ -96,10 +99,14 @@ def main(a):
         return [{"id": items[anchors[k]]["id"], "sim": round(float(s[k]), 3), "listed": k in lists,
                  "text": clip(kaggle_text[items[anchors[k]]["id"]], "kaggle")} for k in picked]
 
+    rest = [r for r in regular if r["id"] not in listed]        # the second round: no anchor listed these
+    top = (vec[anchors] @ vec[[at[r["base_id"]] for r in rest]].T).max(axis=0)
+    more = [rest[j] for j in np.argsort(-top, kind="stable")[:a.more]]
+
     unfair_pool = [r for r in rows if r["text_form"] == "pr" and r["note"] == "note" and r["difficulty"] in "123"
                    and r["repo"] not in RELATIVES and r["base_id"] in at]
     sets = {"similar": [r for r in regular if r["id"] in listed], "hard": hard,
-            "current": [by_id[i] for i in current_ids], "unfair": unfair_pool}
+            "current": [by_id[i] for i in current_ids], "unfair": unfair_pool, "similar2": more}
     want = {r["id"] for rs in sets.values() for r in rs}
     task = {}
     for l in open(ROOT / "data/outside/train_v3/train_v3.jsonl"):
@@ -117,6 +124,8 @@ def main(a):
 
     OUT.mkdir(parents=True, exist_ok=True)
     for name, rs in sets.items():
+        if a.only and name not in a.only:
+            continue
         with open(OUT / f"{name}.jsonl", "w") as f:
             for r in sorted(rs, key=lambda r: r["id"]):
                 t = task[r["id"]]
@@ -134,6 +143,8 @@ def main(a):
         issue_only = sum(r["text_form"] == "issue" for r in rs)
         print(f"{name:8s} {len(rs):5d} tasks  ({issue_only} shown as issue text)")
 
+    if a.only:
+        return
     solved = set()
     for l in open(ROOT / "results/teacher_traces.jsonl"):
         r = json.loads(l)
@@ -158,4 +169,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--depth", type=int, default=50)
     ap.add_argument("--unfair", type=int, default=100)
+    ap.add_argument("--more", type=int, default=1000)
+    ap.add_argument("--only", nargs="+")
     main(ap.parse_args())

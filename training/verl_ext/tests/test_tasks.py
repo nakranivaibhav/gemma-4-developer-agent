@@ -11,7 +11,7 @@ from training.verl_ext.tests.test_compose import OPTIONS, compose
 
 
 def pool_files(cfg) -> list[str]:
-    """data.train_files as a list: one pool file, or several dealt as blocks."""
+    """data.train_files as a list: one pool file, or several."""
     files = cfg.data.train_files
     return [files] if isinstance(files, str) else list(files)
 
@@ -204,67 +204,110 @@ def test_a_run_longer_than_the_list_starts_again_from_its_beginning(tmp_path):
     assert deal(again, 4) == d.tasks[2:] + d.tasks[:1]
 
 
-def test_the_epoch_guard_does_not_end_a_60_step_run():
+@pytest.mark.parametrize("tasks", ["tasks=relevant_pr_1000", "tasks=relevant_judged"])
+def test_the_epoch_guard_does_not_end_a_60_step_run(tasks):
     """verl stops at total_epochs, counted as steps // (tasks // train_batch_size): 8 groups a step over 1,000 tasks
     is 125 steps an epoch, so 60 steps stay in epoch 0 however often the list is dealt."""
-    cfg = compose([RELEVANT, "data.train_batch_size=8"])
-    steps_per_epoch = len(S.read_ids(ROOT / cfg.data.train_files)) // cfg.data.train_batch_size
-    assert steps_per_epoch * cfg.trainer.total_epochs >= cfg.trainer.total_training_steps == 60
+    cfg = compose([tasks, "data.train_batch_size=8"])
+    n = sum(len(S.read_ids(ROOT / f)) for f in pool_files(cfg))
+    assert n // cfg.data.train_batch_size * cfg.trainer.total_epochs >= cfg.trainer.total_training_steps == 60
 
 
-# ------------------------------------------------------ the set in blocks (docs/train_set_relevant.md section 11)
-BLOCKS, BLOCKS_HARD = "tasks=relevant_blocks", "tasks=relevant_blocks_hard"
+# ------------------------------------------- the judged set (docs/train_set_relevant.md sections 11 and 12)
+JUDGED = "tasks=relevant_judged"
 
 
-def test_block_pools_are_the_judged_set():
-    """The three pool files against the judge's table (results/second_block_judge.csv). Block 1 is the first 1,000
-    minus its unfair tasks, in the same order. The similar part is fair and the same kind of change as a Kaggle task;
-    the hard part is fair, and difficulty 3 with a fix over 200 tokens or difficulty 4-5. A new task is a PR-text row
-    without a note, is no task of block 1, has a task row with an image, and its repo gives at most 5 tasks to the
-    new block. Fair: the judge says so, or a teacher model solved the task from the same text."""
-    import collections
-    import csv
+def written_texts() -> dict:
+    """The written PR texts by row id (results/written_pr_texts.jsonl): {id, base_id, part, text}."""
     import json
 
-    cfg = compose([BLOCKS_HARD])
+    return {w["id"]: w for w in map(json.loads, open(ROOT / "results/written_pr_texts.jsonl"))}
+
+
+def test_judged_pools_are_the_judged_set():
+    """The three pool files against the judge's table (results/second_block_judge.csv). Block 1 is the first 1,000
+    minus its unfair tasks, in the same order. The similar part is fair and the same kind of change as a Kaggle task;
+    the hard part is fair, and difficulty 3 with a fix over 200 tokens or difficulty 4-5. A new task has a PR text
+    without a note: a PR row of train_v3, or a written text for a task that has an issue row only. It is no task of
+    block 1, and its repo gives at most 5 tasks to the new block. Fair: the judge says so, or a teacher model solved
+    the task from the same text."""
+    import collections
+    import csv
+
+    cfg = compose([JUDGED])
     first = S.read_ids(ROOT / compose([RELEVANT]).data.train_files)
     block1, similar, hard = (S.read_ids(ROOT / f) for f in pool_files(cfg))
-    assert pool_files(compose([BLOCKS])) == pool_files(cfg)[:2]             # the E4B set: the same without the hard file
     meta = {r["id"]: r for r in csv.DictReader(open(ROOT / "tasks/train_v3.csv"))}
-    judged = {(r["set"], r["id"]): r for r in csv.DictReader(open(ROOT / "results/second_block_judge.csv"))}
+    written = written_texts()
+    judged = list(csv.DictReader(open(ROOT / "results/second_block_judge.csv")))
+    kept = {r["id"]: r for r in judged if r["kept"]}
 
-    def fair(part, task):
-        return judged[part, task]["fair"] == "yes" or judged[part, task]["teacher_solved"] == "yes"
+    def fair(r):
+        return r["fair"] == "yes" or r["teacher_solved"] == "yes"
+
+    def row(t):                # a written text's task: its issue row's difficulty, repo and fix size
+        return meta[t] if t in meta else {**meta[written[t]["base_id"]], "text_form": "pr", "note": "none"}
 
     def is_hard(r):
         return r["difficulty"] in "45" or (r["difficulty"] == "3" and r["size_bin"] not in ("<=50", "51-200"))
 
-    assert block1 == [t for t in first if fair("current", t)]
-    assert (len(block1), len(similar), len(hard)) == (978, 285, 402)
-    assert all(fair("similar", t) and judged["similar", t]["same_kind_as"] for t in similar)
-    assert all(fair("hard", t) for t in hard)
+    assert len(kept) == sum(bool(r["kept"]) for r in judged)                 # a task is kept once
+    assert block1 == [t for t in first if fair(kept.get(t) or {"fair": "no", "teacher_solved": ""})]
+    assert (len(block1), len(similar), len(hard)) == (978, 362, 443)
     for part, ids in (("block1", block1), ("similar", similar), ("hard", hard)):
-        assert {r["id"] for r in judged.values() if r["kept"] == part} == set(ids)
-    new = [meta[t] for t in similar + hard]
+        assert {t for t, r in kept.items() if r["kept"] == part} == set(ids)
+    assert all(fair(kept[t]) for t in similar + hard) and all(kept[t]["same_kind_as"] for t in similar)
+    new = [row(t) for t in similar + hard]
     assert {r["text_form"] for r in new} == {"pr"} and {r["note"] for r in new} == {"none"}
-    assert not any(is_hard(meta[t]) for t in similar) and all(is_hard(meta[t]) for t in hard)
-    tasks = [meta[t]["base_id"] for t in block1 + similar + hard]
-    assert len(tasks) == len(set(tasks))                                    # one row a task over the three files
+    assert not any(is_hard(row(t)) for t in similar) and all(is_hard(row(t)) for t in hard)
+    tasks = [row(t)["base_id"] for t in block1 + similar + hard]
+    assert len(tasks) == len(set(tasks)) == 1783                             # one row a task over the three files
     assert max(collections.Counter(r["repo"] for r in new).values()) == 5
-    with open(ROOT / cfg.ext.tasks.outside_jsonl) as fh:
-        image = {r["instance_id"]: r.get("docker_image") for r in map(json.loads, fh)}
-    assert all(image.get(t) for t in similar + hard)
+    # the written texts: 61, all in the new block, each for a task whose only row in train_v3 is its issue row
+    assert set(written) <= set(similar + hard) and len(written) == 61
+    for t, w in written.items():
+        assert t == w["base_id"] + "_pr" and t not in meta and kept[t]["kept"] == w["part"]
+        assert meta[w["base_id"]]["text_form"] == "issue" and kept[t]["set"] == "written"
 
 
-def test_blocks_config_deals_block_1_first_and_as_alone():
-    """The blocks config through the deck: block 1 first, dealt exactly as a run on block 1 alone, then the similar
-    part, then the hard part; the config without the hard file deals the same tasks up to there."""
-    with_hard, cfg = deck([BLOCKS_HARD])
-    files = pool_files(cfg)
-    block1, similar, hard = (S.read_ids(ROOT / f) for f in files)
-    alone, _ = deck([BLOCKS], files=files[0])
-    e4b, _ = deck([BLOCKS])
-    n1, n2 = len(block1), len(block1) + len(similar)
-    assert with_hard.tasks[:n1] == alone.tasks and set(alone.tasks) == set(block1)
-    assert set(with_hard.tasks[n1:n2]) == set(similar) and set(with_hard.tasks[n2:]) == set(hard)
-    assert e4b.tasks == with_hard.tasks[:n2]
+def test_judged_rows_file_holds_every_task():
+    """The set's task file (analysis/task_sampler/relevant_rows.py): one row a task in the pool files' order, each
+    with an image. A train_v3 row is the same row; a written text's row is its task's issue row with the new id, the
+    written text, text_form pr and note written, and the text carries no "Requirements:" heading."""
+    import json
+
+    from training.verl_ext import sandbox
+
+    cfg = compose([JUDGED])
+    ids = [t for f in pool_files(cfg) for t in S.read_ids(ROOT / f)]
+    path = ROOT / cfg.ext.tasks.outside_jsonl
+    rows = {r["instance_id"]: r for r in map(json.loads, open(path))}
+    assert list(rows) == ids and all(r["docker_image"] for r in rows.values())
+    written = written_texts()
+    need = set(ids) | {w["base_id"] for w in written.values()}
+    with open(ROOT / "data/outside/train_v3/train_v3.jsonl") as fh:
+        big = {r["instance_id"]: r for r in map(json.loads, fh) if r["instance_id"] in need}
+    for t, r in rows.items():
+        if t not in written:
+            assert r == big[t]
+            continue
+        changed = {"instance_id": t, "problem_statement": written[t]["text"], "text_form": "pr", "note": "written",
+                   "repaired": True}
+        assert r == {**big[written[t]["base_id"]], **changed} and "Requirements:" not in r["problem_statement"]
+    assert sum(r["note"] == "written" for r in rows.values()) == len(written)
+    tr = sandbox.TaskRows(path)                       # what a try's harness is handed: the one row, by its id
+    assert all(json.loads(tr.line(t)) == rows[t] for t in list(written)[:5] + ids[:5])
+
+
+def test_judged_config_deals_the_three_files_as_one_list():
+    """One set for every model: the three files shuffled as one list, so the similar and the hard tasks are spread
+    over the deal. Order "blocks" stays an option: block 1 first and as alone, then the similar part, then the hard."""
+    from training.verl_ext.deck import deal_order
+
+    d, cfg = deck([JUDGED])
+    parts = [S.read_ids(ROOT / f) for f in pool_files(cfg)]
+    ids = [t for p in parts for t in p]
+    assert d.tasks == deal_order(ids) and sorted(d.tasks) == sorted(ids) and len(ids) == 1783
+    assert all(set(d.tasks[:200]) & set(p) for p in parts)
+    blocks, _ = deck([JUDGED, "ext.tasks.order=blocks"])
+    assert blocks.tasks == [t for p in parts for t in deal_order(p)]

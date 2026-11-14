@@ -1,0 +1,29 @@
+# @package _global_
+# The Kaggle-shaped set, judged (docs/train_set_relevant.md sections 11-12, built 2026-11-14): one set for every
+# model. File 1 is the first 1,000 minus the tasks an Opus judge called unfair. File 2 is the similar part: tasks the
+# judge called fair and the same kind of change as a Kaggle task. File 3 is the hard part: difficulty 3 with a fix
+# over 200 tokens and difficulty 4-5, judged fair. Every task has a PR text without a note: its real one, or one
+# written from the issue and its requirements when the task had an issue row only (results/written_pr_texts.jsonl).
+# Order "shuffle": the three files as one list, shuffled once. "blocks" deals the files one after the other instead.
+# The set has its own task file, since a written PR text is no row of train_v3. data/ is local only: build the file
+# with analysis/task_sampler/relevant_rows.py. Rebuild the pools: analysis/task_sampler/second_block_pick.py --write.
+# The other keys are tasks/relevant_pr_1000.yaml's.
+data:
+  train_files:                     # read by our deck dataset (D1)
+    - training/verl_ext/pools/outside_train_v3_pr_relevant_fair.txt
+    - training/verl_ext/pools/outside_train_v3_pr_similar.txt
+    - training/verl_ext/pools/outside_train_v3_pr_hard.txt
+  val_files: ${data.train_files}   # verl builds a val set at start even with validation off (v1 trainer_base.py:719)
+  custom_cls: {path: training/verl_ext/deck.py, name: TaskDeck}   # the task deck (D1)
+  shuffle: false                   # the deck owns the order
+  dataloader_num_workers: 0        # as tasks/outside_v3_l12.yaml
+  deck: ${ext.tasks}               # the deck reads its settings from the data config verl hands it
+ext:
+  tasks:
+    outside_jsonl: data/outside/relevant_judged/relevant_judged.jsonl
+    kaggle_frac: 0.0
+    retire_window: 3
+    retire_lanes: [kaggle]
+    order: shuffle
+    sort_seed: 0
+    max_groups_per_step: 80

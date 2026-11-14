@@ -3,15 +3,16 @@ WHAT: a proposal for a smaller RL train set made of the training tasks that look
 full in one run and grown later from the tasks left out. Asked for by the user on 2026-11-13 (filter by difficulty,
 task type and maybe similarity; train on all of it; add from the left-out ones if needed). The pool file and its
 config were built on 2026-11-13 on the user's go (section 10); no training run on it has been launched. Numbers come from analysis/task_sampler/relevant_evidence.py and relevant_set.py (commands in section 9).
-On 2026-11-14 an Opus judge audited the 1,000 and picked a second block (section 11: 978 + 285 similar + 402 hard;
-commands in 11.10).
+On 2026-11-14 an Opus judge audited the 1,000 and picked the rest of the set (section 11: 978 + 362 similar + 443
+hard = 1,783 tasks, one set for every model; commands in 11.10). 61 of them carry a PR text written for a task that
+had an issue row only (section 12).
 Update in place and date the change. Related: docs/task_sampler.md (the deck), and the similarity pool idea parked
 on 2026-11-06 (docs/kaggle_sim_pool.md, the main session's page, local and not committed as of 2026-11-13).
 -->
 # A Kaggle-shaped train set for the next RL run
 
-Last updated 2026-11-14. Status: **first 1,000 built (section 10); audited and extended by an Opus judge to 978 +
-285 similar + 402 hard tasks, in blocks (section 11); no training run launched.**
+Last updated 2026-11-14. Status: **first 1,000 built (section 10); audited and extended by an Opus judge to one
+set of 1,783 tasks: 978 + 362 similar + 443 hard (sections 11 and 12); no training run launched.**
 
 Changed later on 2026-11-13, after the user asked why the set cut every task at 200 tokens: fix size is now split by
 difficulty (section 2.2). The first version said the size of the fix matters as much as the difficulty label; split
@@ -328,25 +329,39 @@ One step of 2 mixed groups on the local GPU (`topology=colocate_2gpu`, one GPU),
   covered by the test through verl's own fetch only.
 
 
-## 11. The second block: an Opus judge picks it (2026-11-14, on the user's go)
+## 11. The judged set: an Opus judge audits the first 1,000 and picks the rest (2026-11-14, on the user's go)
 
 The user asked for another block of tasks close to Kaggle's, picked by an Opus judge for quality, with the harder
-tasks included for 31B runs, and an audit of the first 1,000. Result:
+tasks included, and an audit of the first 1,000. The same day the user took three follow-ups (a second round of
+judging, PR texts written for tasks that had an issue row only, every matching task kept) and asked for **one set
+for every model**, since the plan is on-policy distillation. Result:
 
 | file (under `training/verl_ext/pools/`) | tasks | repos | difficulty 1 / 2 / 3 / 4 / 5 | what it is |
 |---|---|---|---|---|
 | `outside_train_v3_pr_relevant_fair.txt` | 978 | 663 | 299 / 542 / 137 / 0 / 0 | block 1: the first 1,000 minus 22 unfair tasks |
-| `outside_train_v3_pr_similar.txt` | 285 | 218 | 151 / 129 / 5 / 0 / 0 | fair, and the same kind of change as a Kaggle task |
-| `outside_train_v3_pr_hard.txt` | 402 | 289 | 0 / 0 / 332 / 65 / 5 | fair; difficulty 3 with a fix over 200 tokens, and difficulty 4-5 |
+| `outside_train_v3_pr_similar.txt` | 362 | 271 | 195 / 161 / 6 / 0 / 0 | fair, and the same kind of change as a Kaggle task |
+| `outside_train_v3_pr_hard.txt` | 443 | 315 | 0 / 0 / 358 / 80 / 5 | fair; difficulty 3 with a fix over 200 tokens, and difficulty 4-5 |
+| all three (`tasks=relevant_judged`) | 1,783 | 957 | 494 / 703 / 501 / 80 / 5 | the set |
 
-- **E4B runs** take the first two files: 1,263 tasks (`tasks=relevant_blocks`). **31B runs** take all three: 1,665
-  tasks in 908 repos (`tasks=relevant_blocks_hard`). E4B has not solved a task of the hard kind (section 6).
-- **The similar part is 285, not the 600 planned.** About 1 candidate in 4 is the same kind of change as a Kaggle
-  task; nothing was padded. Section 11.7 says what more judging would add.
-- Every new task is a PR-text row without a note, is not in block 1, and its repo gives at most 5 tasks to the new
-  block (a repo can have 5 more in block 1).
+| | block 1 | similar | hard | all |
+|---|---|---|---|---|
+| fix of 50 tokens or less / 51-200 / 201-1k / over 1k | 384 / 539 / 55 / 0 | 156 / 149 / 54 / 3 | 0 / 12 / 360 / 71 | 540 / 700 / 469 / 74 |
+| bug fix / feature / enhancement / other | 679 / 124 / 86 / 89 | 276 / 28 / 40 / 18 | 272 / 118 / 35 / 18 | 1,227 / 270 / 161 / 125 |
+| the judge calls it the same kind as a Kaggle task | 119 | 362 | 35 | 516 |
+| PR text written for it (section 12) | 0 | 9 | 52 | 61 |
+| V1 / V2 tasks | 727 / 251 | 266 / 96 | 332 / 111 | 1,325 / 458 |
+
+- **One set.** A run takes all three files with `tasks=relevant_judged` (11.8). The first version of this section
+  had an E4B set without the hard file and a 31B set with it; the user dropped that on 2026-11-14.
+- **The similar part is 362**: 285 from the first round of judging, 68 from the second (11.7) and 9 with a written
+  PR text (section 12). The plan was 600. About 1 candidate in 4 near a Kaggle task is the same kind of change,
+  and far fewer further out; nothing was padded.
+- **Every task has a PR text without a note**: its real one (1,722 tasks), or one written from the issue and its
+  note when the task had an issue row only (61 tasks, section 12).
+- A new task is not in block 1, and its repo gives at most 5 tasks to the new block. A repo can have 5 more in
+  block 1, so 10 at most over the set.
 - One row per judged task, with the judge's answers and why a task was kept or left out:
-  `results/second_block_judge.csv` (2,788 rows).
+  `results/second_block_judge.csv` (3,861 rows).
 
 ### 11.1 Who was judged
 
@@ -355,13 +370,16 @@ tasks included for 31B runs, and an audit of the first 1,000. Result:
 | similar | 1,251 | among the 50 nearest tasks of any of the 77 Kaggle tasks compared with (cosine, section 2.3's vectors) |
 | hard | 537 | difficulty 3 with a fix over 200 tokens, and difficulty 4-5 |
 | current | 1,000 | the first 1,000 (the audit) |
+| similar2 | 1,000 | second round (11.7): the 1,000 closest of the 2,505 candidates that no Kaggle task listed |
+| written | 73 | PR texts written for tasks of the sets above that have an issue row only (section 12) |
 
 - **The 77 Kaggle tasks** are the fastapi (64), requests (12) and httpx (1) tasks of test_v4. The 42 rich tasks are
   test_v4's Kaggle holdout: they were not shown to the judge and nothing was picked for being close to them.
 - A candidate is not in the first 1,000, is not from a repo related to Kaggle's, has a triage confidence that is not
-  low, and is shown as its PR row without a note. A task without a PR row is shown as its issue row (105 tasks).
+  low, and is shown as its PR row without a note. A task without a PR row is shown as its issue row (105 tasks in
+  the first round, 36 in the second).
 - The similar candidates come from 3,756 such tasks that are not hard; 2,505 of them were on no Kaggle task's list
-  and were not judged.
+  and were not judged in the first round. The second round judged the 1,000 closest of them (11.7).
 
 ### 11.2 The judge
 
@@ -466,88 +484,104 @@ it finds a gap it cannot see filled. A teacher model had tried 1,042 of the judg
 
 ### 11.5 The pick (`analysis/task_sampler/second_block_pick.py`)
 
+Over the three judge runs (`prod1`, `prod2`, `prod_pr`):
+
 | part | judged | kept | left out |
 |---|---|---|---|
 | block 1 | 1,000 | 978 | unfair 22 |
-| similar | 1,251 | 285 | no match 946, unfair 13, no PR row 7 |
-| hard | 537 | 402 | no PR row 61, repo cap 47, unfair 27 |
+| similar | 2,263 | 362 | no match 1,864, unfair 24, issue text only 13 |
+| hard | 598 | 443 | repo cap 65, issue text only 61, unfair 29 |
 
+- The 74 tasks left out as "issue text only" got a written PR text (section 12). A written text is judged as a row
+  of its own and counted in its task's part: 12 rows in similar, 61 in hard (the text of one task failed its check,
+  12.4). So such a task is counted twice under "judged".
 - **Similar**: fair, and a match with at least one Kaggle task shown. The Kaggle tasks take turns, each taking its
-  closest matching task not yet taken; with fewer matches than the 600 planned, every matching task is kept and the
-  turns only decide which Kaggle task a task is filed under (`picked_for` in the csv).
-- **Hard**: fair. The repo cap counts the similar part first, then hard tasks that also match a Kaggle task (34
-  kept), then the rest in a seeded order.
-- **Spread over the Kaggle tasks is uneven.** 60 of the 77 have at least one kept similar task (fastapi 48 of 64,
-  requests 12 of 12, httpx 0 of 1); the median Kaggle task has 4. One has 33: requests_6629 (an exception that does
-  not survive pickling), because fixes to pickling and serialization round trips are common in Python repos. The 17
-  with none are mostly changes with no outside twin (`app.frontend(...)`, a docs fix, release automation, dropping
-  `pydantic.v1`).
-- **Tasks the judge calls the same kind as a Kaggle task, over the whole set: 438** (119 in block 1, 285 similar,
-  34 hard).
-- 218 of the new block's 463 repos already have tasks in block 1; 245 are new.
+  closest matching task not yet taken. Every matching task is kept, with no limit per Kaggle task (the user's call
+  on 2026-11-14), so the turns only decide which Kaggle task a task is filed under (`picked_for` in the csv).
+- **Hard**: fair. The repo cap counts the similar part first, then hard tasks that also match a Kaggle task (35
+  kept), then the rest in a seeded order over all hard candidates. Against the first pick of 402, the hard file
+  gained the 52 written texts and 4 other tasks and lost 15 to the repo cap.
+- "Fair" includes 11.4's teacher rule: a task the judge called unfair that a teacher solved from the same text. That
+  holds for 7 tasks of block 1, 3 similar and 4 hard.
+- **Spread over the Kaggle tasks is uneven.** 61 of the 77 have at least one kept similar task (fastapi 49 of 64,
+  requests 12 of 12, httpx 0 of 1); the median Kaggle task has 4. requests_6629 (an exception that does not survive
+  pickling) has 42, because fixes to pickling and serialization round trips are common in Python repos; next are
+  fastapi_14479 with 25 and fastapi_14786 with 23. The 16 with none are mostly changes with no outside twin
+  (`app.frontend(...)`, a docs fix, release automation, dropping `pydantic.v1`).
+- **Tasks the judge calls the same kind as a Kaggle task, over the whole set: 516** (119 in block 1, 362 similar,
+  35 hard).
+- The new block is 805 tasks in 529 repos: 235 of the repos already have tasks in block 1, 294 are new.
 
-### 11.6 Not in yet: 68 tasks without a PR row
+### 11.6 Tasks with an issue row only
 
-7 similar and 61 hard candidates pass the judge but exist only as issue text, which is not what Kaggle shows. Why
-they have no PR row (`data/outside/train_v2/decisions.tsv`):
+74 candidates pass the judge but exist only as issue text, which is not what Kaggle shows: 61 hard, 7 similar and 6
+from the second round. The first version of this section left them out. On the user's go (2026-11-14) a PR text
+was written for each: section 12. 61 of them are in the set.
 
-| reason | similar | hard |
-|---|---|---|
-| the real PR text was judged not solvable, and no note fixed it | 1 | 30 |
-| the real PR text gives the fix away | 0 | 15 |
-| the earlier judge ran out of turns on it | 2 | 4 |
-| no PR text on GitHub, or a V2 task without one | 3 | 11 |
-| an environment problem on the PR text | 1 | 1 |
+### 11.7 The second round of judging (`prod2`, 2026-11-14 07:34-07:36Z)
 
-A PR text would have to be written for them (the real one was rejected or is missing), judged again for fairness,
-and added as new rows next to the frozen `train_v3.jsonl`. Not done; it needs the user's go on how such a text is
-written.
+The first round judged the 1,251 tasks that some Kaggle task had among its 50 nearest. 2,505 candidates of the
+same pool (11.1: not hard, not in block 1) were on no such list. The second round judged the 1,000 closest of them,
+each shown its 3 nearest Kaggle tasks: same prompt, 96 calls in parallel, no failed call, $52.77.
 
-### 11.7 Getting more similar tasks
+| cosine to the nearest Kaggle task | tasks | fair and a match | the first round's rate in that band (table in 11.4) |
+|---|---|---|---|
+| 0.50-0.55 | 791 | 52 (7%) | 10% |
+| 0.55-0.60 | 206 | 21 (10%) | 16% |
+| 0.60 and up | 3 | 0 | |
+| all | 1,000 | 73 | |
 
-From the table in 11.4, applied to the 2,505 tasks of the same pool that were not judged (each would be shown its 3
-nearest Kaggle tasks):
-
-| judge, closest first | expected new similar tasks | cost at API prices |
-|---|---|---|
-| the 500 closest (cosine down to 0.53) | about 60 | $28 |
-| the 1,000 closest (down to 0.50) | about 110 | $55 |
-| all 2,505 | about 170 | $138 |
-
-- Even all of them would bring the similar part to about 455, under the 600 planned. This pool (PR text, no note,
-  not hard, not in block 1) does not hold 600 such tasks at the judge's bar.
+- **73 came out, against about 110 expected** from the first round's rates. Measured difference between the two
+  groups: at the same cosine, a first-round task was among some Kaggle task's 50 nearest, and a second-round task
+  was not.
+- Fair: 985 of 1,000 (98%). Of the 73, 6 are issue text (section 12) and 67 are in the set. One more is in by 11.4's
+  teacher rule (the judge called it unfair, a teacher had solved it from the same text, and it matches a Kaggle
+  task), so the round adds 68.
+- **Not judged: the 1,505 tasks further out** (cosine under 0.50). The first round found 2% under 0.45 and 4% at
+  0.45-0.50, and the second round came in at about two thirds of the first round's rates. That points to roughly 30
+  to 60 more similar tasks for about $80. An estimate, not a measurement.
 - Other sources, not measured: the 2,261 not-hard tasks whose PR row carries a note (a note is not what Kaggle
-  shows), and a second read of the 946 non-matching candidates (in calibration 5 of 43 matching tasks matched in
+  shows), and a second read of the 1,864 non-matching candidates (in calibration 5 of 43 matching tasks matched in
   only one of two reads).
 
-### 11.8 How a run uses the blocks
+### 11.8 How a run uses the set
 
-| config (`training/verl_ext/config/tasks/`) | files | tasks | for |
-|---|---|---|---|
-| `relevant_blocks.yaml` | block 1, similar | 1,263 | E4B |
-| `relevant_blocks_hard.yaml` | block 1, similar, hard | 1,665 | 31B |
+One config for every model: `training/verl_ext/config/tasks/relevant_judged.yaml`, taken with `tasks=relevant_judged`.
 
-- Order `blocks` (`training/verl_ext/deck.py`, `deck_order`): each file is shuffled on its own and the files are
-  dealt one after the other. Block 1 is dealt exactly as a run on block 1 alone, so the first 978 deals compare with
-  such a run; then come the similar tasks, then the hard ones. After the last task the list starts again from its
-  beginning (section 4).
-- **A 60-step E4B run reaches the similar part.** It needs 480 trained (mixed) groups. With section 4's chances,
-  block 1 gives 232 to 414 of them, so the similar part starts at about step 29 (low case) to 52 (high case). The
-  similar part gives 86 to 141 more: 30-50% of its tasks against 24-42% in block 1, because it has more
-  difficulty-1 tasks. Low case: all 1,263 tasks are dealt by step 40 and the list starts again from its beginning.
-  High case: the run ends about 132 tasks into the similar part.
-- **The hard part is in the 31B config only.** By the same chances it gives E4B 0 to 11 mixed groups of 402. No
-  31B mixed chance is measured on training tasks yet.
+| key | value | what it does |
+|---|---|---|
+| `data.train_files` | the three pool files | 1,783 tasks |
+| `ext.tasks.order` | `shuffle` | the three files as one list, shuffled once; after the last task the list starts again from its beginning (section 4) |
+| `ext.tasks.outside_jsonl` | `data/outside/relevant_judged/relevant_judged.jsonl` | the set's own task file (12.5) |
+
+- **Why one list.** With one set for every model there is no order of parts to keep: the similar and the hard tasks
+  are spread over the whole deal. `ext.tasks.order=blocks` on the command line deals block 1 first (exactly as a run
+  on block 1 alone), then the similar part, then the hard part.
+- **The user's reason for one set** (2026-11-14): the plan is on-policy distillation, where a stronger model's
+  token probabilities train the smaller one on every try, so a hard task is not a wasted deal. Not measured yet.
+- **Under plain RL, for E4B.** By section 4's chances the first pass over the 1,783 tasks gives 342 to 606 mixed
+  groups: block 1 232-414, similar 110-180, hard 0-12. A 60-step run needs 480. High case: reached at about deal
+  1,410, inside the first pass. Low case: the first pass gives 342 and the run fills a quarter of the way into the
+  second pass, at about deal 2,260. A quarter of the deals are hard tasks, which train E4B almost nothing this way.
+- **Run length under plain RL**: about 63-93 h for 60 steps at the long run's cost per deal (section 4), against
+  52-76 h for the first 1,000 alone. Not measured: what a deal of a hard task costs.
+- **Code graphs.** 161 V2 tasks of the set have no code graph on disk (47 in block 1, 4 similar, 110 hard). The
+  training agent (`agents/rl_start_e4b_pe05`) lists no code-graph tool, so a try runs the same with or without one
+  (12.7 ran such a task). An agent that lists the search tool would not get it on those tasks.
+- **A rented box** gets the set's files through `training/verl_ext/env/vast_setup.sh` with `POOL` (the three pool
+  files) and `ROWS` (the task file) set; its header has the line. Not run with these values yet.
 - `tasks=relevant_pr_1000` (section 10) is unchanged and still deals the first 1,000.
 
 ### 11.9 What to keep in mind
 
-- **The 77 Kaggle tasks of test_v4 are now a softer test** (section 2.3): 438 training tasks were picked or marked
+- **The 77 Kaggle tasks of test_v4 are now a softer test** (section 2.3): 516 training tasks were picked or marked
   for being the same kind of change as one of them. Their fixes and tests were never shown to the judge, and no
   task from their repos or related repos trains. The 42 rich tasks (holdout) and the 81 outside test tasks were not
   compared with, and are the cleaner read on a run trained on this set.
 - **One read per task.** In calibration 5 of 43 matching tasks matched in only one of two reads, so about 1 in 8 of
-  the 285 would not have matched on another read, and about as many non-matching candidates would have.
+  the 362 would not have matched on another read, and about as many non-matching candidates would have. Seen again
+  with the written texts: 3 of the 12 tasks from the similar parts lost their match when judged on the new text.
+  Each had matched one Kaggle task only.
 - **The judge has no repository.** A fair answer is a reading of the text, the fix and the tests. The teacher
   check in 11.4 is the measure of how far that goes.
 - **Not measured: whether training on tasks the judge calls similar raises the Kaggle score.** Section 2.3 found no
@@ -556,15 +590,204 @@ nearest Kaggle tasks):
 ### 11.10 Rebuild
 
 ```
-uv run --no-project --with numpy python analysis/task_sampler/second_block.py      # who is judged, what the judge sees
-envs/judge/bin/python training/judge/run_fair_match.py --run prod1 --concurrency 96 \
-    --inputs runs/judge/fair_match/inputs/similar.jsonl runs/judge/fair_match/inputs/hard.jsonl runs/judge/fair_match/inputs/current.jsonl
-python3 training/judge/score_fair_match.py --run prod1                            # rates, checks, the cosine table
-python3 analysis/task_sampler/second_block_pick.py --run prod1 --write            # the three pool files and the csv
+S=analysis/task_sampler; J=runs/judge/fair_match; RUN="envs/judge/bin/python training/judge"
+# round 1: who is judged and what the judge sees, the judge, the rates
+uv run --no-project --with numpy python $S/second_block.py
+$RUN/run_fair_match.py --run prod1 --concurrency 96 --inputs $J/inputs/similar.jsonl $J/inputs/hard.jsonl $J/inputs/current.jsonl
+python3 training/judge/score_fair_match.py --run prod1
+# round 2: the 1,000 closest tasks that no Kaggle task listed
+uv run --no-project --with numpy python $S/second_block.py --only similar2 --more 1000
+$RUN/run_fair_match.py --run prod2 --concurrency 96 --inputs $J/inputs/similar2.jsonl
+# section 12: PR texts for the tasks with an issue row only, checked, then judged like any candidate
+python3 $S/written_pr.py inputs --run prod1 prod2 --pr-texts <folder of fetched PR texts>
+$RUN/run_pr_text.py --run w1 --stage write && $RUN/run_pr_text.py --run w1 --stage check
+$RUN/run_pr_text.py --run w2 --stage write --keys-file <ids that failed> && $RUN/run_pr_text.py --run w2 --stage check --keys-file <same>
+python3 $S/written_pr.py judge --texts w1 w2
+$RUN/run_fair_match.py --run prod_pr --inputs $J/inputs/written.jsonl
+# the pick, the written texts it kept, the set's task file
+python3 $S/second_block_pick.py --run prod1 prod2 prod_pr --write
+python3 $S/written_pr.py freeze
+python3 $S/relevant_rows.py
 ```
 
 The judge's inputs and answers are under `runs/judge/fair_match/` (local only; calibration rounds `cal1`, `cal2`,
-`cal3` and their repeats, production `prod1`, each with the prompt it ran on). The teacher ledger
-(`results/teacher_traces.jsonl`) is local too; the csv's `teacher_solved` column carries what the pick used from it.
-Tests: `training/verl_ext/tests/test_tasks.py` (`test_block_pools_are_the_judged_set`,
-`test_blocks_config_deals_block_1_first_and_as_alone`, `test_blocks_order_deals_each_pool_file_in_turn`).
+`cal3` and their repeats, production `prod1`, `prod2`, `prod_pr`, each with the prompt it ran on). The writer's and
+the checker's are under `runs/judge/pr_text/`. The teacher ledger (`results/teacher_traces.jsonl`) is local too; the
+csv's `teacher_solved` column carries what the pick used from it. Tests: `training/verl_ext/tests/test_tasks.py`
+(`test_judged_pools_are_the_judged_set`, `test_judged_rows_file_holds_every_task`,
+`test_judged_config_deals_the_three_files_as_one_list`, `test_blocks_order_deals_each_pool_file_in_turn`). Full
+suite on 2026-11-14 (`training/verl_ext/tests`): 607 passed, 29 skipped. That is 72 tests fewer than the run before
+the change, because `test_compose.py` runs 73 cases per tasks config and two configs became one.
+
+### 11.11 Smoke run of the first pick (`blocks_smoke1`, 2026-11-14 07:16-07:28Z): passed
+
+One step of 2 mixed groups on the local GPU, task containers on revideo, 5 tasks of the three files in order
+`blocks`, on the config of the first pick (`relevant_blocks_hard`, since replaced by `relevant_judged`).
+
+| task | file | tries finished | solved | group |
+|---|---|---|---|---|
+| silx-kit__silx-4090 | block 1 | 8 | 4 | mixed, trained |
+| fsspec__gcsfs-571 | similar | 8 | 2 | mixed, trained |
+| daviddrysdale__python-phonenumbers-182_pr | similar | 8 | 0 | all fail |
+| cloudpipe__cloudpickle-189 | hard | 8 | 0 | all fail |
+| aio-libs__yarl-1026_pr | hard | 0 | | cut when the step closed |
+
+The step trained 2 groups (16 tries): grad norm 0.094, step time 691 s, checkpoint saved. After the run and its
+cleanup revideo had 561 GB free and no running container.
+
+
+## 12. PR texts written for tasks that had an issue row only (2026-11-14, on the user's go)
+
+Kaggle shows a pull request's title and description. 74 tasks that the judge called fair exist in `train_v3` only as
+issue text. An Opus writer wrote a PR text for each, a checker and the fair + match judge passed 71 of them, and
+61 are in the set (9 similar, 52 hard).
+
+### 12.1 Who, and why they had no PR row
+
+74 tasks: 61 hard candidates, 7 similar, 6 from the second round; 67 V1 and 7 V2. Why the earlier pipeline kept no
+PR row for them (`data/outside/train_v2/decisions.tsv`, `training/judge/train_v2_freeze.py`):
+
+| reason | tasks | in the set now |
+|---|---|---|
+| the real PR text was judged not solvable, and the fixer wrote no note for it | 22 | 18 |
+| a note was written for the real PR text, and the blind leak check said that note gives the implementation away | 16 | 16 |
+| no PR text on GitHub (the PR number returns 404) | 11 | 10 |
+| a note was written for the real PR text and did not make it solvable | 10 | 6 |
+| a V2 task that has issue text only | 7 | 6 |
+| the earlier judge ran out of turns on the real PR text | 6 | 3 |
+| an environment problem flagged on the real PR text | 2 | 2 |
+
+- **Corrected on 2026-11-14**: the first version of 11.6 said for the second row that "the real PR text gives the
+  fix away". The leak check was on the note written for the PR text, not on the PR text.
+- **Those leaking notes are not in the written texts.** The writer never saw them. It saw the issue row's own note,
+  a different note. The 16 leaking notes hold 156 backticked pieces (names, calls, strings); 80 of them are also in
+  the written texts, each one through the issue, the issue row's note or the real PR text, and none from anywhere
+  else.
+- **Every issue-row note the writer used had passed the leak check.** All 54 were traced to the fixer run that wrote
+  them (`fix2_all` 47, `v2_fix_issue` 6, `nohint_fix_gem38` 1); each has the Opus leak answer `no`.
+
+### 12.2 The writer
+
+One Opus call per task (`claude-opus-5-5`, effort medium, no tools), prompt `training/judge/pr_text_prompt.md`,
+runner `training/judge/run_pr_text.py --stage write`. It is given three things and writes a title and a body:
+
+- the issue, as its reporter wrote it;
+- the issue row's "Requirements:" note, when it has one (54 of the 74);
+- the real PR title and description from GitHub, when there is one (56 of the 74).
+
+It never sees the fix or the tests. Its rules:
+
+- Only facts from the three inputs. Nothing about how the change is implemented or why the old code failed, unless
+  an input says so.
+- **Every fact of the note goes in**, as part of what the change does, with the same names, signatures and exact
+  strings, and not softened. The judge called these tasks fair on issue text plus note: the note is what the hidden
+  tests need beyond the issue, so a text without it would not be fair.
+- It reads as the author's description of a change: no "Requirements" heading, nothing about what tests check, no
+  mention of the reporter.
+
+### 12.3 The checker, and how it was tested
+
+One Opus call per written text, prompt `training/judge/pr_text_check_prompt.md`, `run_pr_text.py --stage check`.
+Three yes/no questions, each with a line of evidence written first:
+
+| question | a text passes on |
+|---|---|
+| **added**: does the text state something about the code or the change that no source states or plainly implies? | no |
+| **lost**: is a fact of the note missing, changed or made weaker? | no |
+| **PR form**: does it read as its author's description of a change? | yes |
+
+- **Trial on 10 tasks, read by hand next to their sources.** All 10 texts carried every fact of their note. Two had
+  a slip: one gave a cause that no source gives, one spoke of "the reporter's example". The checker flagged both.
+  The writer's prompt got two rules from it (nothing about how the change is implemented unless an input says it;
+  no "the report"). The same 10 written again: 8 passed, 2 were flagged for an added fact. A third rule went in
+  before the full run (say what the change does, not how the code does it); in the full run all 10 passed.
+- **Planted errors.** A sentence about a made-up `strict` argument was put into every text: the checker answered
+  added = yes on 10 of 10 in the trial and on 74 of 74 in the full run. A made-up requirement line was put into
+  every note: lost = yes on 10 of 10 and on 74 of 74. Each time its evidence names the planted piece.
+- **The same text read three times.** The 74 first-draw texts got three reads of "added" (two full checks, and the
+  planted-requirement run, which leaves the text as it is): the same answer on 73. The one that changed (no, yes,
+  no) got a second draw. "Lost" was no on all 74 in both full checks. With the planted `strict` sentence in the
+  text, "lost" turned to yes on 4 texts, where that sentence makes a required behaviour optional.
+- **A second look at "lost" without a model.** The notes hold 488 backticked pieces (names, calls, messages). All
+  but 2 are in their text word for word. Both were read by hand: the same content in another form (a result shown
+  inside a code comment; a full SQL line where the note shortens it with `...`).
+- **One rule of the checker was changed after the first full check.** It failed 3 texts on PR form only for a line
+  like `Adds a regression test`. Real PR texts say that. The rule now allows an author's own line about adding
+  tests and still fails a text that says what tests check or rely on. All 74 were checked again with it: 70 passed,
+  and the 4 that failed were all on an added fact. The writer's rule got the same wording before the second draw.
+
+### 12.4 Result
+
+| step | tasks |
+|---|---|
+| tasks with an issue row only | 74 |
+| text written | 74 |
+| passed the checker's three questions | 73 (70 on the first draw, 3 of the other 4 on a second draw) |
+| judged by the fair + match judge, same prompt (`prod_pr`) | 73 |
+| fair | 71 |
+| in the set after the pick | 61: 9 similar, 52 hard |
+
+- **The one text that failed twice** added the same sentence both times: that the fix keeps working with older
+  scikit-learn versions, which no source says (`dirty-cat__dirty_cat-532`). That task stays out.
+- **The 2 unfair ones**: the hidden tests need behaviour that none of the three sources states
+  (`jackdewinter__pymarkdown-1246`, `movingpandas__movingpandas-447`).
+- **Left out by the pick**: 7 over the repo cap, 3 that no longer match a Kaggle task (11.9), the 2 unfair.
+- The 61 kept texts are 329 to 3,427 characters long, median 1,051.
+- Cost at API prices: writer and checker $12.77 (438 calls with the trials and the planted-error tests), the judge
+  $6.85 (73 calls).
+
+### 12.5 Where the texts live
+
+| what | where |
+|---|---|
+| the 61 texts (id, base_id, part, text) | `results/written_pr_texts.jsonl` |
+| the set's task file, 1,783 rows | `data/outside/relevant_judged/relevant_judged.jsonl` (local only; `analysis/task_sampler/relevant_rows.py` builds it, same bytes each time, sha256 `68fbacff6b653e9f...`) |
+| the judge's answers on them | `results/second_block_judge.csv`, set `written` |
+
+- A written text's row is its task's issue row with five fields changed: the id is `<task>_pr`, the text is the
+  written one, `text_form` is `pr`, `note` is `written`, `repaired` is true. The image, the fix and the tests are
+  the task's own.
+- **The frozen manifest is untouched.** The 61 rows are not in `tasks/train_v3.csv` or `train_v3.jsonl`; that is
+  why the set has its own task file. Their labels (difficulty, fix size, type) are their issue row's.
+- Every other row of the task file is `train_v3.jsonl`'s row, byte for byte.
+- **One stored text differs from the text the judge read, by one e-mail address.** The issue of
+  `pennersr__django-allauth-3447` shows an example sign-up link with a mail address in it, and the written text
+  kept it. `written_pr.py freeze` replaces a mail address with `user@example.com`, since the file is public. The
+  task's fix and tests do not use that address.
+
+### 12.6 What to keep in mind
+
+- **A written text says more than a typical real PR text.** It carries its note's facts (exact names, messages,
+  signatures), since the task is not fair without them. Kaggle's texts carry no note. 44 of the 61 have a note
+  folded in.
+- **Opus wrote them, not the PR's author.** They read more alike than real PR texts do. They are 61 of 1,783 tasks.
+- **The difficulty label is the issue row's**, set on issue text plus note. Other tasks' PR rows were labelled on
+  their PR text.
+- **No leak check was run on a written text as a whole.** Its parts are the issue, a note that passed the leak
+  check, and the author's own PR text, which can describe the implementation, as a Kaggle text can.
+- One draw and one check per text (two for 4). No teacher model has tried these texts.
+
+### 12.7 Smoke run of the judged set (`judged_smoke1`, 2026-11-14 07:54-08:11Z): passed
+
+One step of 2 mixed groups on the local GPU, task containers on revideo, `tasks=relevant_judged`, on a slice of 7
+tasks of the three files: three written texts, a second-round task, a V2 hard task without a code graph, two tasks
+of the earlier smoke run. Six were dealt before the step closed.
+
+| task | what it is | tries finished | solved | group |
+|---|---|---|---|---|
+| LLNL__hatchet-294_pr | written text, similar | 8 | 1 | mixed, trained |
+| cunybpl__isdparser-4_pr | written text, similar | 8 | 3 | mixed, trained |
+| dchevell__flask-executor-45_pr | written text, hard | 8 | 0 | all fail |
+| pytest-dev__pluggy-545 | V2 hard, no code graph | 8 | 0 | all fail |
+| adamchainz__pip-lock-208_pr | second round, similar | 7 | 7 | cut when the step closed |
+| silx-kit__silx-4090 | block 1 | 0 | | cut when the step closed |
+
+- The step trained the 2 mixed groups (16 tries): grad norm 0.080, step time 733 s, checkpoint saved. No error line
+  in the log.
+- **The agent saw the written text.** All 24 task files of the three written tasks hold the written text under the
+  id `<task>_pr`. The first model request of each of the three contains the text's title and its last line, and no
+  "Requirements:" heading.
+- E4B solved 2 of the 3 written tasks at least once (4 of 24 tries).
+- The task without a code graph ran its 8 tries like any other.
+- After the run revideo had 561 GB free, no running container and the same 6 images as before (the run removed its
+  9 containers and its 7 pulled images).

@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "runs/judge/fair_match"
-SETS = ("current", "similar", "hard", "unfair")
+SETS = ("current", "similar", "hard", "unfair", "similar2", "written")
 
 
 def load(run):
@@ -29,7 +29,8 @@ def load(run):
 
 
 def inputs():
-    return {r["key"]: r for s in SETS for r in map(json.loads, open(OUT / f"inputs/{s}.jsonl"))}
+    files = [f for f in (OUT / f"inputs/{s}.jsonl" for s in SETS) if f.exists()]
+    return {r["key"]: r for f in files for r in map(json.loads, open(f))}
 
 
 def fair(o):

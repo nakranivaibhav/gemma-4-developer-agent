@@ -3,6 +3,8 @@
 # note, difficulty 1 / 2 / 3 at 300 / 550 / 150, Kaggle's task types, 55 difficulty-2 fixes of 201-1k tokens, at most
 # 5 tasks a repo. Rebuild: analysis/task_sampler/relevant_set.py --out <train_files>. A run longer than the list
 # starts again from its beginning in the same order (verl re-reads its sequential dataloader), every task, no filter.
+# The judged version of this set (22 unfair tasks out, a similar part and a hard part added) is
+# tasks/relevant_judged.yaml (2026-11-14). This file still deals the first 1,000 as built.
 # The other keys are tasks/outside_v3_l12.yaml's.
 data:
   train_files: training/verl_ext/pools/outside_train_v3_pr_relevant_1000.txt   # read by our deck dataset (D1)
