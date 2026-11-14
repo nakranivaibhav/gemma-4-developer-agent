@@ -329,7 +329,12 @@ Plan:
   64 tries a step on 20 slots ~15-20 min a step, 40 steps ~10-13 h, ~$30-40 at $3.05/h. Credit $196.37 at 19:07Z.
 - **E4B OPD run launched** 19:08:13Z on the box: e4b_opd_v1 as committed plus the topology switch (40 steps x 64
   tasks, kept arm, T 1.0, at_cut, teacher scale 1), checkpoints every step to runs/rl/e4b_opd_v1, watchdog idle
-  2,700 s, marker /tmp/e4b_opd_v1.done. Fix: O1 patches the class Ray pickles (`actor_class` in
+  2,700 s, marker /tmp/e4b_opd_v1.done.
+- **E4B run, step 1** (19:45Z): distillation loss 1.107, grad norm 1.75, teacher k1 0.62, responses mean 4,219 /
+  max 15,775 tokens; step 2,193 s (rollout 1,225, update 960, sync 3.9); actor peak 18.3 GB allocated per trainer
+  GPU (nvidia-smi: trainers 21.4 / 23.7 GB, rollout and teacher ~31 GB). Step 1 runs rollout and update in turn;
+  after it separate_async overlaps them, so a step should take about the longer of the two (~16-20 min): 40 steps
+  ~12-13 h, ending ~08:00-09:00Z, ~$40. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
