@@ -76,9 +76,9 @@ publish.make_agent(Path('$AGENT').resolve(), Path('$ad').resolve(), Path('$agent
     for _ in $(seq 180); do curl -s -m 2 "127.0.0.1:$PORT/v1/models" >/dev/null && { up=1; break; }
       kill -0 "$SRV" 2>/dev/null || break; sleep 5; done
     if [ "$up" != 1 ]; then say "server for step $next did not start (runs/logs/serve_$NAME.log)"; stop_server; sleep 300; continue; fi
-    say "eval step $next ($NAME, log runs/logs/$NAME.log)"
+    say "eval step $next ($NAME, log runs/logs/$NAME.log)"   # quiet for long stretches (hist.sh logs per sample): 4 h idle limit
     DOCKER_HOST=unix://$SOCK DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL \
-      uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 2700 -- \
+      uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 14400 -- \
       uv run python kits/swe-agent/remote/box_eval.py "$agent_dir" "$MODEL" "$NAME" "$ad"
     say "eval step $next exit $? $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" | tail -1 | cut -c1-400)"
     stop_server
