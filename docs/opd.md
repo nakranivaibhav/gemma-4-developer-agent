@@ -366,7 +366,13 @@ Plan:
 - **Step 4** (22:06Z): loss 1.049, grad norm 1.33, k1 0.45, 45 of 64 tries, responses mean 4,914 / max 14,192,
   step 2,090 s (rollout 1,224, update 859), actor 18.9 GB. One vLLM context error (a 24,577-token prompt + 8,192
   output > 32,768), a single request the harness handles. **Resume 3** 22:07:40Z from step 4 with prefetch 16 and
-  keep 600 s; revideo 223 GB free, the record holds 90 images (evictable after 10 min), 23 leftover containers. Fix: O1 patches the class Ray pickles (`actor_class` in
+  keep 600 s; revideo 223 GB free, the record holds 90 images (evictable after 10 min), 23 leftover containers.
+- **Step 5** (22:38Z): loss 1.007, grad norm 1.03, k1 0.46 (one-token positions 0.02, multi-token 1.24), 44 tries,
+  421,921 trained tokens, responses mean 4,596 / max 19,971, step 1,840 s (waiting on rollout 922, update 908),
+  actor 19.1 GB, staleness k3 0.0004 / 0.002 (ESS 0.999 / 0.996). Disk fix holds: no pull refused, 62 images
+  evicted, revideo steady at 238 GB free. 44 of 64 tries with one `runner_crash` left out and no other drop logged:
+  the other 19 are unexplained (steps 1-2 had 64 and 63; maybe the first batch after a resume). Pace: rollout-bound
+  (one rollout GPU, 20 slots), ~31 min a step, 35 steps left -> ~18 h, ending ~16:45Z on 2026-11-15, ~$55 more. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
