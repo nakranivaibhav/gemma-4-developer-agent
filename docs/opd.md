@@ -347,7 +347,17 @@ Plan:
   its last use, so none could go. With one try per task a pass, an image is not needed again soon. Fix:
   `ext.sandbox.image_keep_s` (images.py from_config; default 7,200 s as before) set to 1,800 s in e4b_opd_v1.
   Stopped by PID at 21:06:29Z (checkpoint step 3), resumed 21:06:56Z from step 3; the first log moved to
-  runs/logs/e4b_opd_v1_part1.log. Earlier E4B RL runs dealt 8 tasks x 8 tries a step, so far fewer images in 2 h. Fix: O1 patches the class Ray pickles (`actor_class` in
+  runs/logs/e4b_opd_v1_part1.log. Earlier E4B RL runs dealt 8 tasks x 8 tries a step, so far fewer images in 2 h.
+- **Resume 1 crashed** (21:07-21:15Z): the pulls were still refused at 217 GB free, the step's tries were all left
+  out, and verl's partitioning of an empty batch over the two trainer GPUs failed ("number of items:[0] <
+  k_partitions:[2]", trainer_base.py fit). revideo's Docker events: no image pull at all 19:00-21:10Z, then 60
+  untags / 59 deletes 21:10-21:20Z (eviction ran with the 30-min keep), not enough to reach 240 GB before the
+  crash. The run's record (images.json) was empty afterwards, cause not settled. Cleared with the sanctioned
+  `remote_cleanup.sh revideo --keep-base`: 116 swerebench task images removed, no container running, 218 -> 487 GB
+  free (61 swerebenchv2 images kept). Open gap: a step whose tries are all left out crashes the run; guard it
+  before a long run on a tight disk.
+- **Resume 2** 21:24:13Z from step 3 (same config, image keep 30 min); logs of the earlier parts kept under
+  runs/logs/e4b_opd_v1_<HHMM>.log. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
