@@ -1,0 +1,20 @@
+# @package _global_
+# 4 GPUs for on-policy distillation (docs/opd.md): 1 generates all the time, 1 trains all the time, 2 hold the
+# teacher, one vLLM replica each. verl builds the teacher's GPU pool only with distillation on (v1 trainer_base.py:839);
+# without the distill group the two teacher GPUs stay unused.
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 1               # trainer GPUs
+  v1:
+    trainer_mode: separate_async
+    separate_async: {parameter_sync_step: 1, num_warmup_batches: 1}   # verl asserts 32 = 1 x 32
+actor_rollout_ref:
+  rollout:
+    nnodes: 1
+    n_gpus_per_node: 1             # rollout GPUs
+    tensor_model_parallel_size: 1
+    standalone_gpu_memory_utilization: 0.88   # the production server's value
+    checkpoint_engine: {backend: nccl}        # separate_async needs nccl, nixl or mooncake
+distillation:
+  nnodes: 1
+  n_gpus_per_node: 2               # teacher GPUs: replicas = 2 / the teacher's tensor_model_parallel_size

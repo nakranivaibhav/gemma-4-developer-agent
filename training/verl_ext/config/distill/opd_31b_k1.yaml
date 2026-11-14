@@ -1,0 +1,38 @@
+# @package _global_
+# On-policy distillation from Gemma 4 31B (docs/opd.md). The student samples its tries as in RL; a frozen teacher
+# scores every token of every row (patch O1); the loss is verl's pure OPD setting, as its own test runs it
+# (tests/special_e2e/run_v1_separate_async_opd.sh): per trained token, advantage = -(log pi_student - log pi_teacher)
+# (the k1 estimate of the reverse KL, clamped to +-10), trained with verl's vanilla policy-gradient loss
+# (distillation/losses.py). The task reward is computed and logged, not trained: T8 refuses use_task_rewards, since
+# verl would then train the task part without our score centering.
+# The two log-probs differ in what they score: the student's is at the rollout temperature over its kept set (T4);
+# the teacher's is at temperature 1 over the whole vocabulary, since vLLM 0.19.1 applies no temperature to prompt
+# log-probs (gpu_model_runner._get_prompt_logprobs_dict). docs/opd.md section 4 has the consequence.
+algorithm:
+  filter_groups: {enable: false}   # every group trains: the teacher's signal needs no group with mixed outcomes
+  rollout_correction: {score_centering: false}   # verl refuses it with distillation (utils/config.py:118); it
+                                                 # corrects the task loss, which is not trained here
+distillation:
+  enabled: true
+  distillation_loss:
+    loss_mode: k1
+    use_task_rewards: false
+    use_policy_gradient: true      # verl refuses k1 as a direct loss (DistillationLossConfig)
+    loss_max_clamp: 10.0
+  teacher_models:
+    teacher_model:
+      model_path: data/external/models/gemma-4-31B-it-qat-w4a16-ct   # int4 QAT, compressed-tensors, 23.3 GB
+      inference:
+        tensor_model_parallel_size: 1          # one replica per teacher GPU (topology: distillation.n_gpus_per_node)
+        gpu_memory_utilization: 0.90           # 32 GB card: ~21.7 GiB of weights, the rest KV and activations
+        max_num_batched_tokens: 1024           # prompt log-probs build [tokens, 262144] fp32 log-softmax per chunk
+                                               # (~1 GiB per 1024 tokens), which vLLM's start-up profile does not count
+        max_num_seqs: 4                        # scoring is prefill only: a few rows at once keep the GPU busy
+        temperature: 1.0                       # what verl sends whatever is set here (teacher_manager.py:45), with a
+                                               # warning per row when it is not 1.0; verl's default copies the rollout's
+        # A row is scored as one prompt (its prompt + response, as the rollout served it, up to 32,768 tokens) plus
+        # one generated token; verl then folds response_length into prompt_length (DistillationTeacherModelConfig.
+        # validate_and_prepare_for_distillation).
+        prompt_length: 32768
+        response_length: 0
+        max_model_len: 32769

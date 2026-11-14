@@ -16,8 +16,12 @@
 #   env POOL, ROWS: the run's pool files (space-separated) and task file, when it is not the l12 pool. The judged set
 #   (tasks=relevant_judged): POOL="$(ls training/verl_ext/pools/outside_train_v3_pr_{relevant_fair,similar,hard}.txt)"
 #   ROWS=data/outside/relevant_judged/relevant_judged.jsonl
+#   env OPD=1: the OPD run (docs/opd.md) instead of the E4B one: the box downloads the 31B teacher from Hugging Face
+#   (23.3 GB, sha256 checked) and copies the E2B start agent's adapter from the zero adapter box_setup.sh fetched
+#   (the same file, sha 760298aa); no E4B weights
+#   env SETUP_LOG: where the box step's output goes (default runs/logs/blockg_setup.log)
 # Idempotent: every step skips what is already there. Launch it with a watchdog idle limit above ~1 h: the box
-# step writes runs/logs/blockg_setup.log, not stdout (a 1,800 s limit cut it, 2026-11-11).
+# step writes SETUP_LOG, not stdout (a 1,800 s limit cut it, 2026-11-11).
 set -euo pipefail
 HOST=$1; PORT=$2
 cd "$(dirname "$0")/../../.."
@@ -26,20 +30,33 @@ SSH="ssh -i $KEY -p $PORT -o StrictHostKeyChecking=accept-new -o ServerAliveInte
 POOL=${POOL:-training/rl/pools/outside_train_v3_v1_l12.txt}   # tasks/outside_v3_l12.yaml data.train_files
 ROWS=${ROWS:-data/outside/train_v3/train_v3.jsonl}            # ... ext.tasks.outside_jsonl
 E4B_SHA=19d89d2a4b3e401a3eae75ec08ab112810421a036c91d8c8226b686be7fe0c5d   # model.safetensors, same on Hugging Face and here
+T31_SHA=1b9b1d622a93f02c0d33f98e502f233b5d707443af6ddc464ed0bf5498506c20   # the 31B teacher's model.safetensors (Hugging Face)
+ZERO_SHA=760298aaeb24c2d3163365f46d18bb78823072645f0a2c9e6a6b80b7367a9e3b  # the zero-init E2B adapter
+SETUP_LOG=${SETUP_LOG:-runs/logs/blockg_setup.log}
 say() { echo "BLOCKG $* $(date -u +%H:%M:%SZ)"; }
 
 say "push code"; bash kits/swe-agent/remote/push_code.sh "$HOST" "$PORT" gpu
 say "box setup + envs/verl"
 $SSH "$HOST" "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh gpu && bash training/verl_ext/env/build_env.sh \
   && envs/harness/bin/python -I kits/swe-agent/sandbox/build_hook.py" \
-  > runs/logs/blockg_setup.log 2>&1 || { say "FAILED on the box: runs/logs/blockg_setup.log"; exit 1; }
-say "E4B weights (the box downloads the 11.5 GB file from Hugging Face) + start adapter"
-E4B=data/external/models/gemma-4-e4b-it-qat-w4a16-ct
-$SSH "$HOST" "cd /root/gm && envs/verl/bin/hf download google/gemma-4-E4B-it-qat-w4a16-ct model.safetensors \
-  --local-dir $E4B >/dev/null && echo '$E4B_SHA  $E4B/model.safetensors' | sha256sum -c --quiet"
-rsync -aL --partial --mkpath --exclude model.safetensors --exclude .cache -e "$SSH" "$E4B/" "$HOST:/root/gm/$E4B/"
-rsync -aL --partial --mkpath -e "$SSH" agents/rl_start_e4b_pe05/adapters/main_lora/ \
-  "$HOST:/root/gm/agents/rl_start_e4b_pe05/adapters/main_lora/"
+  > "$SETUP_LOG" 2>&1 || { say "FAILED on the box: $SETUP_LOG"; exit 1; }
+if [ "${OPD:-0}" = 1 ]; then
+  say "31B teacher (the box downloads the 23.3 GB repo from Hugging Face) + E2B start adapter"
+  T31=data/external/models/gemma-4-31B-it-qat-w4a16-ct
+  A=agents/rl_start_e2b_pe05/adapters/main_lora
+  $SSH "$HOST" "cd /root/gm && envs/verl/bin/hf download google/gemma-4-31B-it-qat-w4a16-ct --local-dir $T31 >/dev/null \
+    && echo '$T31_SHA  $T31/model.safetensors' | sha256sum -c --quiet \
+    && cp agents/rl_start_e2b_zero/adapters/main_lora/adapter_model.safetensors $A/ \
+    && echo '$ZERO_SHA  $A/adapter_model.safetensors' | sha256sum -c --quiet"
+else
+  say "E4B weights (the box downloads the 11.5 GB file from Hugging Face) + start adapter"
+  E4B=data/external/models/gemma-4-e4b-it-qat-w4a16-ct
+  $SSH "$HOST" "cd /root/gm && envs/verl/bin/hf download google/gemma-4-E4B-it-qat-w4a16-ct model.safetensors \
+    --local-dir $E4B >/dev/null && echo '$E4B_SHA  $E4B/model.safetensors' | sha256sum -c --quiet"
+  rsync -aL --partial --mkpath --exclude model.safetensors --exclude .cache -e "$SSH" "$E4B/" "$HOST:/root/gm/$E4B/"
+  rsync -aL --partial --mkpath -e "$SSH" agents/rl_start_e4b_pe05/adapters/main_lora/ \
+    "$HOST:/root/gm/agents/rl_start_e4b_pe05/adapters/main_lora/"
+fi
 say "push outside rows"
 envs/harness/bin/python -I kits/swe-agent/remote/push_outside.py --jsonl "$ROWS" --graphs-only "$SSH" "$HOST" /root/gm $POOL
 say "gpus"; $SSH "$HOST" "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader"

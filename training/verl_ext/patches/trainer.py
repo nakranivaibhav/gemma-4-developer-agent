@@ -122,7 +122,8 @@ def check_try_rloo(config) -> None:
     verl would accept each of these and train something else: a KL term (in the reward or the loss), the old-log-prob
     pass and PPO's clip outside bypass mode, PPO-clip on vLLM's log-probs when loss_mode is not bypass_mode, more than
     one pass over the batch or update per push, another loss aggregation (its divisor is not the tries), a rejection-sampling veto on
-    tokens."""
+    tokens. With distillation on (docs/opd.md): only verl's per-token estimator, as the advantage, without the task
+    loss."""
     algo, actor = config.algorithm, config.actor_rollout_ref.actor
     rc = algo.get("rollout_correction", None) or {}
     mode = config.trainer.v1.trainer_mode
@@ -139,6 +140,21 @@ def check_try_rloo(config) -> None:
         f"trainer.v1.{mode}.parameter_sync_step": (config.trainer.v1.get(mode, {}).get("parameter_sync_step", 1), 1),
         "actor.loss_agg_mode": (actor.loss_agg_mode, "seq-mean-token-sum-norm"),
     }
+    distill = config.get("distillation") or {}
+    if distill.get("enabled", False):
+        # On-policy distillation (docs/opd.md): verl's per-token estimator as the advantage, with the same divisor.
+        # Not its top-k losses (they need the full logits, which T4 never builds), not the estimator as a direct
+        # loss, not the task loss alongside (verl trains it with ppo_loss: no score centering, which it refuses
+        # with distillation anyway).
+        from verl.trainer.distillation.losses import get_distillation_loss_settings
+
+        loss = distill.distillation_loss
+        wrong.update({
+            "distillation.distillation_loss.loss_mode estimator": (
+                get_distillation_loss_settings(loss.loss_mode).use_estimator, True),
+            "distillation.distillation_loss.use_policy_gradient": (loss.use_policy_gradient, True),
+            "distillation.distillation_loss.use_task_rewards": (loss.use_task_rewards, False),
+        })
     wrong = {k: got for k, (got, want) in wrong.items() if got != want}
     if wrong:
         raise ValueError(f"verl_ext T7/T8: try_rloo gives run 9's step only with run 9's loss; these differ: {wrong}")
@@ -157,7 +173,8 @@ def advantage_per_try() -> None:
     (ops/advantage.py: RLOO with min_group_size, the outcome-mixed rule when the thinking cap is on, T20's turn floor
     from each row's `turn_floor`). verl's GRPO is exact only for groups of 8 and gives a lone try its reward (block D
     review). Refuses any setting under which T7 and T8 would not give run 9's step (check_try_rloo). Counts the tokens
-    with a nonzero advantage (verl_ext/signal_tokens), which T8 reads. Appends the step's groups (verl's uids) to
+    with a nonzero advantage (verl_ext/signal_tokens) and the trained tokens (verl_ext/trained_tokens), which T8
+    reads. Appends the step's groups (verl's uids) to
     <default_local_dir>/trained.jsonl, so a run's files show what each step took for training (test_resume.py; a
     step with no signal or killed before its update has a line too). The file is on the trainer's node: the
     driver's on one box. The name is registered with verl's estimators so
@@ -211,6 +228,7 @@ def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
         outcome_mixed_only=reward.think_cap_penalty > 0 or reward.mask_forced_think_close)
     out = mod.response_to_nested(adv, nested_mask)
     metrics.update({f"verl_ext/{k}": v for k, v in counts.items()})
+    metrics["verl_ext/trained_tokens"] = int(td["response_mask"][real].sum())    # what a distillation step trains
     groups = sorted({try_of(batch.keys[i])[0] for i in real})
     with open(Path(trainer.config.trainer.default_local_dir) / "trained.jsonl", "a") as f:
         f.write(json.dumps({"step": int(trainer.global_steps), "groups": groups, "tries": counts["tries"]}) + "\n")
@@ -236,6 +254,12 @@ def one_step_per_batch() -> None:
     per-bucket sums it reports become verl_ext/staleness/s<b>/* here (ops/staleness.py). A step that trains tokens
     and gets no sums raises: the rows' token_versions (H4) did not reach T4, which then reports nothing (block F
     review). Our agent loop gives every row token_versions. Test: test_staleness.py (the numbers), test_advantage.py.
+    With distillation on (docs/opd.md, config group distill): the same step with verl's distillation loss, which its
+    engine picks in place of the task loss (engine_workers.py:679); check_try_rloo admits only the per-token estimator
+    as the advantage. Every trained token has the teacher's signal, so a step is skipped only when it trains no token
+    (T7's trained_tokens 0). M2: the teacher's numbers over the trained tokens (ops/teacher_stats.py) become
+    verl_ext/teacher/*; a distillation step without them raises (its rows had no teacher log-probs, O1). Test:
+    test_opd.py.
     """
     def apply(mod: ModuleType) -> None:
         cls = mod.PPOTrainer
@@ -249,20 +273,20 @@ def one_step_per_batch() -> None:
             return dp_size
 
         def _update_actor(self, batch, metrics):
-            from training.verl_ext.ops import staleness
+            from training.verl_ext.ops import staleness, teacher_stats
 
             if self.config.algorithm.adv_estimator != TRY_RLOO:
                 return orig_update(self, batch, metrics)
             ar = self.config.actor_rollout_ref
-            if mod.is_distillation_enabled(self.config.get("distillation")):
-                raise ValueError("verl_ext T8: no distillation with try_rloo")
-            signal = metrics.get("verl_ext/signal_tokens")
+            distill = mod.is_distillation_enabled(self.config.get("distillation"))
+            key = "verl_ext/trained_tokens" if distill else "verl_ext/signal_tokens"
+            signal = metrics.get(key)
             if signal is None:
-                raise RuntimeError("verl_ext T8: no verl_ext/signal_tokens from T7 in this step's metrics")
+                raise RuntimeError(f"verl_ext T8: no {key} from T7 in this step's metrics")
             metrics["verl_ext/skipped_no_signal"] = int(signal == 0)
             if signal == 0:
-                log.warning("verl_ext T8: step %s has no token with a nonzero advantage: no update",
-                            getattr(self, "global_steps", "?"))
+                log.warning("verl_ext T8: step %s has no %s: no update", getattr(self, "global_steps", "?"),
+                            "trained token" if distill else "token with a nonzero advantage")
                 return batch
             batch.extra_info.update({
                 "calculate_entropy": bool(ar.actor.calculate_entropy or ar.actor.entropy_coeff != 0.0),
@@ -288,6 +312,11 @@ def one_step_per_batch() -> None:
                 raise RuntimeError("verl_ext T8/M1: the step trained tokens and the actor sent no per-staleness sums: "
                                    "the rows' token_versions (H4) did not reach T4")
             metrics.update(m1)
+            m2 = teacher_stats.finish(output)
+            if distill and not m2:
+                raise RuntimeError("verl_ext T8/M2: a distillation step trained tokens and the actor sent no teacher "
+                                   "sums: the rows have no teacher_logprobs (O1)")
+            metrics.update(m2)
             output["perf/mfu/actor"] = output.pop("actor/mfu")
             metrics.update(mod.reduce_metrics(output))
             return batch

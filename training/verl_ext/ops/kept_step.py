@@ -10,7 +10,9 @@ tensors with one row:
 - back (L,) (T6): token i is predicted from position i - 1 - back[i]. Required: T9 lifts it onto every row and T19
   onto padding rows; a missing one would score channel-shift rows from the wrong position (block D review);
 - token_versions (R,) (H4, optional): the policy version that sampled each trained token; with T8's step it gives
-  M1's per-staleness sums (ops/staleness.py), from the same log-probs verl's loss compares.
+  M1's per-staleness sums (ops/staleness.py), from the same log-probs verl's loss compares;
+- teacher_logprobs (L,) or (L, 1) (distillation, patch O1): the teacher's log-prob of token j + 1 at entry j, which
+  verl's k1 loss compares with log_probs; M2 sums what it says about the trained tokens (ops/teacher_stats.py).
 Trained positions are j = P - 1 + r with response_mask[r] = 1; their target ids[j + 1] must be in S exactly once.
 verl reads model outputs over the full row, position j scoring token j + 1 (losses.py no_padding_2_padding), so
 log_probs and the sc_* terms are (L,), zero off the trained positions.
@@ -147,6 +149,26 @@ def m1_metrics(mb, log_probs: torch.Tensor, cap: float) -> dict:
     return {k: Metric(AggregationType.SUM, v) for k, v in sums.items()}
 
 
+def m2_metrics(mb, row: Row, log_probs: torch.Tensor, loss_function) -> dict:
+    """M2: sums over the row's trained tokens of what the teacher says about them (ops/teacher_stats.py), when verl's
+    loss is the distillation loss and the row has the teacher's log-probs (patch O1 scores every row).
+    teacher_logprobs (L,) or (L, 1): entry j = the teacher's log p(token j + 1), the same layout as log_probs here."""
+    from verl.utils.metric.utils import AggregationType, Metric
+
+    from training.verl_ext.ops import teacher_stats
+
+    dc = loss_function.keywords.get("distillation_config") if isinstance(loss_function, partial) else None
+    if dc is None or "teacher_logprobs" not in mb.keys():
+        return {}
+    teacher = mb["teacher_logprobs"].values()
+    if teacher.numel() != row.ids.numel():
+        raise ValueError(f"verl_ext M2: {teacher.numel()} teacher log-probs for a row of {row.ids.numel()} tokens "
+                         "(k1 scores one log-prob per token)")
+    sums = teacher_stats.sums(log_probs, teacher.reshape(-1)[row.t], row.in_s.sum(1), row.src != row.t,
+                              dc.distillation_loss.loss_max_clamp, temperature_of(mb))
+    return {k: Metric(AggregationType.SUM, v) for k, v in sums.items()}
+
+
 def forward_step(engine, mb, loss_function, forward_only: bool):
     """FSDPEngineWithLMHead.forward_step for training passes: -> (loss, {"model_output", "loss", "metrics"})."""
     from training import gemma_lora
@@ -187,6 +209,7 @@ def forward_step(engine, mb, loss_function, forward_only: bool):
     if row.t.numel():
         loss, metrics = loss_function(model_output=model_output, data=mb, dp_group=engine.get_data_parallel_group())
         metrics.update(m1_metrics(mb, out["log_probs"], rc.get("rollout_is_threshold", 2.0)))
+        metrics.update(m2_metrics(mb, row, out["log_probs"], loss_function))
     else:   # nothing to train (module docstring)
         loss, metrics = h.float().sum() * 0.0, {}
     return loss, {"model_output": detach_tree(model_output), "loss": loss.detach().item(), "metrics": metrics}
