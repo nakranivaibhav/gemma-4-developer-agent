@@ -213,7 +213,7 @@ def test_the_epoch_guard_does_not_end_a_60_step_run(tasks):
     assert n // cfg.data.train_batch_size * cfg.trainer.total_epochs >= cfg.trainer.total_training_steps == 60
 
 
-# ------------------------------------------- the judged set (docs/train_set_relevant.md sections 11 and 12)
+# ------------------------------------------- the judged set (docs/train_set_relevant.md sections 11 to 13)
 JUDGED = "tasks=relevant_judged"
 
 
@@ -224,13 +224,21 @@ def written_texts() -> dict:
     return {w["id"]: w for w in map(json.loads, open(ROOT / "results/written_pr_texts.jsonl"))}
 
 
+def folded_texts() -> dict:
+    """The PR texts with the note worked in, by row id (results/folded_pr_texts.jsonl): {id, base_id, set, text}."""
+    import json
+
+    return {w["id"]: w for w in map(json.loads, open(ROOT / "results/folded_pr_texts.jsonl"))}
+
+
 def test_judged_pools_are_the_judged_set():
     """The three pool files against the judge's table (results/second_block_judge.csv). Block 1 is the first 1,000
     minus its unfair tasks, in the same order. The similar part is fair and the same kind of change as a Kaggle task;
     the hard part is fair, and difficulty 3 with a fix over 200 tokens or difficulty 4-5. A new task has a PR text
-    without a note: a PR row of train_v3, or a written text for a task that has an issue row only. It is no task of
-    block 1, and its repo gives at most 5 tasks to the new block. Fair: the judge says so, or a teacher model solved
-    the task from the same text."""
+    without a "Requirements:" list: a PR row of train_v3 without a note, a PR row whose note was worked into its text
+    (it was judged with the note), or a written text for a task that has an issue row only. It is no task of block 1,
+    and its repo gives at most 5 tasks to the new block. Fair: the judge says so, or a teacher model solved the task
+    from the same text."""
     import collections
     import csv
 
@@ -238,7 +246,7 @@ def test_judged_pools_are_the_judged_set():
     first = S.read_ids(ROOT / compose([RELEVANT]).data.train_files)
     block1, similar, hard = (S.read_ids(ROOT / f) for f in pool_files(cfg))
     meta = {r["id"]: r for r in csv.DictReader(open(ROOT / "tasks/train_v3.csv"))}
-    written = written_texts()
+    written, folded = written_texts(), folded_texts()
     judged = list(csv.DictReader(open(ROOT / "results/second_block_judge.csv")))
     kept = {r["id"]: r for r in judged if r["kept"]}
 
@@ -253,18 +261,22 @@ def test_judged_pools_are_the_judged_set():
 
     assert len(kept) == sum(bool(r["kept"]) for r in judged)                 # a task is kept once
     assert block1 == [t for t in first if fair(kept.get(t) or {"fair": "no", "teacher_solved": ""})]
-    assert (len(block1), len(similar), len(hard)) == (978, 362, 443)
+    assert (len(block1), len(similar), len(hard)) == (978, 690, 889)
     for part, ids in (("block1", block1), ("similar", similar), ("hard", hard)):
         assert {t for t, r in kept.items() if r["kept"] == part} == set(ids)
     assert all(fair(kept[t]) for t in similar + hard) and all(kept[t]["same_kind_as"] for t in similar)
     new = [row(t) for t in similar + hard]
-    assert {r["text_form"] for r in new} == {"pr"} and {r["note"] for r in new} == {"none"}
+    assert {r["text_form"] for r in new} == {"pr"}
+    noted = [t for t in similar + hard if row(t)["note"] != "none"]         # the rows that had a note: 761, all folded
+    assert len(noted) == 761 and set(noted) <= set(folded)
+    assert {t for t in similar + hard if kept[t]["set"] in ("noted", "noted_hard")} == set(noted)
+    assert not any(row(t)["note"] != "none" for t in block1)
     assert not any(is_hard(row(t)) for t in similar) and all(is_hard(row(t)) for t in hard)
     tasks = [row(t)["base_id"] for t in block1 + similar + hard]
-    assert len(tasks) == len(set(tasks)) == 1783                             # one row a task over the three files
+    assert len(tasks) == len(set(tasks)) == 2557                             # one row a task over the three files
     assert max(collections.Counter(r["repo"] for r in new).values()) == 5
-    # the written texts: 61, all in the new block, each for a task whose only row in train_v3 is its issue row
-    assert set(written) <= set(similar + hard) and len(written) == 61
+    # the written texts: 57, all in the new block, each for a task whose only row in train_v3 is its issue row
+    assert set(written) <= set(similar + hard) and len(written) == 57
     for t, w in written.items():
         assert t == w["base_id"] + "_pr" and t not in meta and kept[t]["kept"] == w["part"]
         assert meta[w["base_id"]]["text_form"] == "issue" and kept[t]["set"] == "written"
@@ -272,9 +284,11 @@ def test_judged_pools_are_the_judged_set():
 
 def test_judged_rows_file_holds_every_task():
     """The set's task file (analysis/task_sampler/relevant_rows.py): one row a task in the pool files' order, each
-    with an image. A train_v3 row is the same row; a written text's row is its task's issue row with the new id, the
-    written text, text_form pr and note written, and the text carries no "Requirements:" heading."""
+    with an image. A train_v3 row without a note is the same row; a row with a note is the same row with the text that
+    has the note worked in, and note folded; a written text's row is its task's issue row with the new id, the written
+    text, text_form pr and note written. No changed text has a line that is a "Requirements" heading."""
     import json
+    import re
 
     from training.verl_ext import sandbox
 
@@ -283,18 +297,25 @@ def test_judged_rows_file_holds_every_task():
     path = ROOT / cfg.ext.tasks.outside_jsonl
     rows = {r["instance_id"]: r for r in map(json.loads, open(path))}
     assert list(rows) == ids and all(r["docker_image"] for r in rows.values())
-    written = written_texts()
+    written, folded = written_texts(), folded_texts()
     need = set(ids) | {w["base_id"] for w in written.values()}
     with open(ROOT / "data/outside/train_v3/train_v3.jsonl") as fh:
         big = {r["instance_id"]: r for r in map(json.loads, fh) if r["instance_id"] in need}
     for t, r in rows.items():
-        if t not in written:
+        if t not in written and big[t]["note"] == "none":
             assert r == big[t]
+            continue
+        if t not in written:
+            assert "\nRequirements:" in big[t]["problem_statement"]
+            assert r == {**big[t], "problem_statement": folded[t]["text"], "note": "folded"}
+            assert not re.search(r"^[\s#*_>-]*requirements?[\s:*_]*$", r["problem_statement"], re.I | re.M)
             continue
         changed = {"instance_id": t, "problem_statement": written[t]["text"], "text_form": "pr", "note": "written",
                    "repaired": True}
         assert r == {**big[written[t]["base_id"]], **changed} and "Requirements:" not in r["problem_statement"]
     assert sum(r["note"] == "written" for r in rows.values()) == len(written)
+    assert sum(r["note"] == "folded" for r in rows.values()) == 761
+    assert not any(r["note"] in ("note", "full_note") for r in rows.values())
     tr = sandbox.TaskRows(path)                       # what a try's harness is handed: the one row, by its id
     assert all(json.loads(tr.line(t)) == rows[t] for t in list(written)[:5] + ids[:5])
 
@@ -307,7 +328,7 @@ def test_judged_config_deals_the_three_files_as_one_list():
     d, cfg = deck([JUDGED])
     parts = [S.read_ids(ROOT / f) for f in pool_files(cfg)]
     ids = [t for p in parts for t in p]
-    assert d.tasks == deal_order(ids) and sorted(d.tasks) == sorted(ids) and len(ids) == 1783
+    assert d.tasks == deal_order(ids) and sorted(d.tasks) == sorted(ids) and len(ids) == 2557
     assert all(set(d.tasks[:200]) & set(p) for p in parts)
     blocks, _ = deck([JUDGED, "ext.tasks.order=blocks"])
     assert blocks.tasks == [t for p in parts for t in deal_order(p)]

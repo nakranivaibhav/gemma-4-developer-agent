@@ -6,13 +6,17 @@ config were built on 2026-11-13 on the user's go (section 10); no training run o
 On 2026-11-14 an Opus judge audited the 1,000 and picked the rest of the set (section 11: 978 + 362 similar + 443
 hard = 1,783 tasks, one set for every model; commands in 11.10). 61 of them carry a PR text written for a task that
 had an issue row only (section 12).
+Later on 2026-11-14 a third round judged every task left in the pool, with and without a "Requirements:" note, and
+the notes were worked into the PR texts (section 13). The set is now 978 + 690 similar + 889 hard = 2,557 tasks.
+Sections 11 and 12 are the record of the first two rounds; their set numbers are the 1,783-task set of that time.
 Update in place and date the change. Related: docs/task_sampler.md (the deck), and the similarity pool idea parked
 on 2026-11-06 (docs/kaggle_sim_pool.md, the main session's page, local and not committed as of 2026-11-13).
 -->
 # A Kaggle-shaped train set for the next RL run
 
 Last updated 2026-11-14. Status: **first 1,000 built (section 10); audited and extended by an Opus judge to one
-set of 1,783 tasks: 978 + 362 similar + 443 hard (sections 11 and 12); no training run launched.**
+set of 2,557 tasks: 978 + 690 similar + 889 hard (sections 11 to 13; the set was 1,783 before the third round);
+no training run launched.**
 
 Changed later on 2026-11-13, after the user asked why the set cut every task at 200 tokens: fix size is now split by
 difficulty (section 2.2). The first version said the size of the fix matters as much as the difficulty label; split
@@ -791,3 +795,213 @@ of the earlier smoke run. Six were dealt before the step closed.
 - The task without a code graph ran its 8 tries like any other.
 - After the run revideo had 561 GB free, no running container and the same 6 images as before (the run removed its
   9 containers and its 7 pulled images).
+
+## 13. The third round: every task left in the pool, and the notes worked into the PR texts (2026-11-14, on the user's go)
+
+The user asked to judge what was left, to take in the tasks whose PR text needs its "Requirements:" note (hard
+ones too), and to have each note worked into the PR text so that it reads as part of the description and not as a
+list in a fixed place. The reason given: the competition staff say every Kaggle test task can be solved from its PR
+text with no ambiguity. A training PR text that needs a note to be solvable is, with the note in it, that kind of text.
+
+**This section replaces the set numbers of sections 11 and 12.** The set is 978 + 690 similar + 889 hard = 2,557.
+
+### 13.1 Who was judged (`prod3`, 2026-11-14 08:41-08:56Z, 4,446 calls, 96 at a time, no limit pause, no retry)
+
+| set | what | judged | fair | fair and same kind as a Kaggle task | cost |
+|---|---|---|---|---|---|
+| `similar3` | the tasks of the no-note pool left after round two (all under cosine 0.55 to their nearest Kaggle task) | 1,505 | 1,482 | 72 | $80.78 |
+| `noted` | not-hard tasks whose PR row has a note, shown with the note | 2,261 | 2,243 | 284 | $149.31 |
+| `noted_hard` | hard tasks whose PR row has a note, shown with the note | 680 | 651 | 45 | $66.50 |
+
+- Same judge, same prompt (`86a115f0f4c81589`), same model and effort as rounds one and two. All 4,446 answered.
+- Each Kaggle task lists its 50 nearest tasks of the `noted` pool, as it did for the first pool: 1,007 of the 2,261
+  are on a list and are shown with every Kaggle task that listed them (475 see more than three). The others, and
+  every `similar3` and `noted_hard` task, see their three nearest.
+- **Every task of train_v3 that can be a candidate is now judged once.** Not candidates, as before: tasks of a repo
+  related to Kaggle's, tasks with low triage confidence, tasks without a vector.
+- **The judge against the yardstick** (a teacher model solved the task from the same text): `noted` 539 of 540
+  called fair, `noted_hard` 146 of 148, `similar3` 359 of 364.
+- The far tasks matched at 4.8% (72 of 1,505). Section 11.7 expected 2-4%.
+- One `noted` task (`peterbe__hashin-74_pr`) has a text of 25,222 characters: the judge's input is cut at 20,000,
+  so the judge did not see its note.
+- 7 of the 72 `similar3` matches are tasks with an issue row only. Section 12's writer wrote a PR text for each
+  (run `w3`); all 7 passed the checker and were judged fair, 6 still match a Kaggle task. Cost $0.90.
+
+### 13.2 The note worked into the PR text
+
+A with-note PR row is the author's PR text, then `Requirements:` and a list. Half of the author's texts are very
+short: 1,503 of the 2,941 are under 200 characters (a title and `Fixes #12`); the median is 190.
+
+**Writer** (`training/judge/pr_fold_prompt.md`, sha `3c0628ff64253373`; `run_pr_text.py --task fold`): it is given
+the author's text and the note, never the fix or the tests. It keeps the author's title and text, and puts each
+fact of the note where the text talks about the same thing, in the author's voice, as something the change does. No
+block, no heading, no copied list. When the author's text is a line or two, it writes a few sentences of description.
+
+**Checker** (`pr_fold_check_prompt.md`, sha `b52438e562822453`), four yes/no questions, evidence before each answer:
+
+| question | a text passes with |
+|---|---|
+| `added`: does the text state a fact that neither source states | no |
+| `lost`: is a fact of the note missing, changed or weaker | no |
+| `kept`: is everything the author's text says still there | yes |
+| `woven`: are the note's facts part of the description (not a block or list that follows the note line by line) | yes |
+
+A text also fails when one of its lines is a "Requirements" heading (a script check; none had one).
+
+**The checker was tested with planted errors** on the 40 trial texts before the run:
+
+| planted | should answer | did, of 40 |
+|---|---|---|
+| a made-up sentence at the end of the text | `added` = yes | 40 |
+| a made-up line in the note | `lost` = yes | 40 |
+| the author's text with the note's list pasted under it | `woven` = no | 40 |
+
+**Result**, all 2,941 with-note rows (not only the ones the pick keeps):
+
+| draw | texts | passed | what failed |
+|---|---|---|---|
+| `f1` | 2,941 | 2,688 | `woven` 202, `added` 51, `kept` 9, `lost` 1 (a text can fail two) |
+| `f2`, the 253 that failed | 253 | 82 | `woven` 152 of the 171 left |
+| `f3`, the 171 left, with one more sentence in the request | 171 | 151 | |
+| | | **2,921** | 20 have no text: `added` 15, `woven` 4, `kept` 2 |
+
+- `f3`'s extra sentence (in its `run.json`): an earlier draft was turned down because the facts stood in a list
+  that followed the note line by line; write them as sentences of the description, with no bullet list of the facts.
+- In the 2,921 texts: the title is the author's in all; of the author's lines over 20 characters, the median text
+  keeps 100% word for word; the median text grew by 241 characters; no text holds the note copied line for line.
+- The notes hold 13,001 backticked pieces; 132 are not in their text word for word. For 106 every word of the piece
+  is in the text (a name written without its class, a string given in a code block). The checker passed all of them.
+- **A folded text is not judged again.** The judge read the author's text with the note; the checker says the
+  folded text says the same. Section 12's written texts were judged again because they were new texts.
+
+Example (`conan-io__conan-15185_pr`). The note:
+
+```
+- In `Profile.serialize()`, `tool_requires` must map each pattern to a list where each reference is converted using `repr(ref)`.
+- In `conan list --format=compact`, package options must be displayed with the label `options:` rather than `options(diff):` when packages do not share common options.
+```
+
+The folded text (the author's lines are the first three, "To check with the team ..." and "Closes #15183"):
+
+```
+Fix serialization of tool_requires in `conan profile show --format=json`
+
+Changelog: Bugfix: Fix serialization of tool_requires in `conan profile show --format=json`.
+Docs: Omit
+
+`Profile.serialize()` now maps each `tool_requires` pattern to a list of its references, with each reference converted using `repr(ref)`.
+
+To check with the team if we want to fully serialize the reference, or if printing its str representation would be enough
+
+Also, in `conan list --format=compact`, when packages do not share common options, their options are now shown under the label `options:` instead of `options(diff):`.
+
+Closes #15183
+```
+
+**Where the texts live**: `results/folded_pr_texts.jsonl`, 2,921 rows `{id, base_id, set, text}`, 2.4 MB. 761 are in
+the set; the other 2,160 are tasks the pick left out (no match, the repo limit, unfair), folded for later use.
+An e-mail address in a text is replaced by `user@example.com` in 33 texts (authors' sign-off lines); in 2 texts
+the address is test data that the task's note and tests use, and it stays.
+
+### 13.3 The set after the third round
+
+`second_block_pick.py --run prod1 prod2 prod_pr prod3 --write`. Same rules as 11.5. A with-note row is kept only with
+a folded text.
+
+| | block 1 | similar | hard | all |
+|---|---|---|---|---|
+| tasks | 978 | 690 | 889 | 2,557 |
+| repos | 663 | 463 | 551 | 1,178 |
+| difficulty 1 / 2 / 3 / 4 / 5 | 299 / 542 / 137 / 0 / 0 | 370 / 304 / 16 / 0 / 0 | 0 / 0 / 722 / 160 / 7 | 669 / 846 / 875 / 160 / 7 |
+| fix <=50 / 51-200 / 201-1k / over 1k tokens | 384 / 539 / 55 / 0 | 246 / 294 / 141 / 9 | 1 / 15 / 648 / 225 | 631 / 848 / 844 / 234 |
+| the judge says same kind as a Kaggle task | 119 | 690 | 73 | 882 |
+| text: PR text as it is / note folded in / written | 978 / 0 / 0 | 409 / 266 / 15 | 352 / 495 / 42 | 1,739 / 761 / 57 |
+| V1 / V2 | 727 / 251 | 492 / 198 | 544 / 345 | 1,763 / 794 |
+| V2 tasks without a code graph on disk | 47 | 12 | 337 | 396 |
+
+- **Where the new tasks came from.** Similar: first round 280, second round 67, far tasks 62, with-note 266,
+  written 15. Hard: no-note 352, with-note 495, written 42.
+- **Kaggle tasks with at least one similar task: 67 of 77** (fastapi 55 of 64, requests 12 of 12, httpx 0 of 1); it
+  was 61. The median Kaggle task has 7. The count is uneven: `fastapi_14479` has 106, `requests_6629` 50,
+  `fastapi_15588` 45.
+- **The repo limit** (5 new tasks a repo) leaves out 287 fair tasks: 26 similar and 261 hard. No repo gives more
+  than 10 tasks to the set.
+- **59 tasks of the 1,783-task set are no longer in the set** (6 similar, 53 hard), all by the repo limit: a repo's
+  five places go to its similar tasks first, and the hard part is drawn in a shuffled order, which more candidates
+  change. No training run used the earlier set. Block 1 is unchanged.
+- Written texts in the set: 57. It was 61: 10 gave their place to another task of their repo, and 6 of the 7 new ones are kept.
+- Left out for other reasons: unfair 137 over all rounds (22 of them in the first 1,000), no folded text 12,
+  no match 5,240.
+
+**Files.** The three pool files and `results/second_block_judge.csv` (8,314 rows, one per judged task and round)
+are rebuilt. `analysis/task_sampler/relevant_rows.py` writes the task file: a with-note row is its train_v3 row
+with the folded text as `problem_statement` and `note: "folded"`, under the same id. 2,557 rows, sha256
+`b1c61344082bd84e...`. `tasks=relevant_judged` is unchanged: it names the same three pool files.
+
+**Tests** (`training/verl_ext/tests/test_tasks.py`): the pool files against the judge's table with the new counts;
+every with-note row of the new block has a folded text; the task file holds the folded text and no row keeps
+`note: note`; no changed text has a line that is a "Requirements" heading.
+
+### 13.4 Cost
+
+| | calls | at API prices |
+|---|---|---|
+| judge, `prod3` | 4,446 | $296.59 |
+| fold-in: trial and the three checker tests | 200 | $4.43 |
+| fold-in: three draws, write and check | 6,730 | $115.11 |
+| 7 written texts, checked and judged | 21 | $0.90 |
+| **third round** | | **$417.03** |
+| all three rounds | | $657.07 |
+
+Through the local Claude Code login. Weekly usage read 29% before the round and 49% after (09:10Z), limit 92%.
+The quote before the round was about $220; the user then added the hard tasks and the fold-in of the tasks the pick
+leaves out, and a hard task's judge call costs about twice a regular one.
+
+### 13.5 What to keep in mind
+
+- **The Kaggle part of test_v4 is softer again**: 882 training tasks are now marked as the same kind of change as
+  one of its 77 tasks (it was 516). The 42 rich tasks and the 81 outside test tasks are the cleaner read.
+- **A folded text says more than Kaggle's would have to**: it carries exact names and messages that a note added
+  because the tests need them. That is the point of the note, and it is what "solvable from the text" asks for.
+- **The author's text is kept as it is**, with PR-template checklists and remarks to reviewers. The no-note rows
+  have those too.
+- **Under plain RL the hard part still trains E4B little** (section 11.9). It is in the set for distillation and
+  for larger models.
+- **Rebuild.**
+
+```
+S=analysis/task_sampler; J=runs/judge/fair_match; RUN="envs/judge/bin/python training/judge"
+uv run --no-project --with numpy python $S/second_block.py --only similar3 noted noted_hard
+$RUN/run_fair_match.py --run prod3 --concurrency 96 --inputs $J/inputs/noted.jsonl $J/inputs/noted_hard.jsonl $J/inputs/similar3.jsonl
+python3 $S/folded_pr.py inputs --run prod1 prod2 prod_pr prod3
+$RUN/run_pr_text.py --task fold --run f1 --stage write --concurrency 64     # then --stage check
+python3 $S/folded_pr.py texts --texts f1                                    # f2, f3: the failed keys, the same way
+python3 $S/folded_pr.py freeze --texts f1 f2 f3
+python3 $S/written_pr.py inputs --run prod1 prod2 prod3 --pr-texts <folder>  # the 7 new issue-only tasks: w3, then
+python3 $S/written_pr.py judge --texts w1 w2 w3                              # the judge on written.jsonl (prod_pr)
+python3 $S/second_block_pick.py --run prod1 prod2 prod_pr prod3 --write
+python3 $S/written_pr.py freeze && python3 $S/relevant_rows.py
+```
+
+### 13.6 Smoke run of the set after the third round (`folded_smoke1`, 2026-11-14 09:10-09:26Z): passed
+
+One step of 2 mixed groups on the local GPU, task containers on revideo, `tasks=relevant_judged`, on a slice of 7
+tasks: four similar tasks and one hard task with a folded note, a PR text written in the third round, a far task of
+the third round. Four were dealt before the step closed.
+
+| task | what it is | tries finished | solved | group |
+|---|---|---|---|---|
+| shapely__shapely-1516_pr | folded note, similar | 8 | 2 | mixed, trained |
+| Stewori__pytypes-37_pr | folded note, similar | 8 | 2 | mixed, trained |
+| pimutils__todoman-170 | folded note, similar | 8 | 0 | all fail |
+| Viatorus__quom-30_pr | folded note, hard | 5 | 0 | cut when the step closed |
+
+- The step trained the 2 mixed groups (16 tries): grad norm 0.155, step time 728 s, checkpoint saved. No error line
+  in the log.
+- **The agent saw the folded text.** All 32 task files hold the folded text with `note: folded`, and the first model
+  request of each try holds the text's last line and no `Requirements:` list.
+- The written text and the far task of the slice were not dealt, so this run says nothing about them. Section
+  12.7 ran written texts.
+- revideo after the run: no running container, the same 6 images, 561 GB free.
+- Full test suite after the rebuild (`training/verl_ext/tests`): 607 passed, 29 skipped.
+

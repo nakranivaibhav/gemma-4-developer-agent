@@ -3,7 +3,11 @@
 
   similar  training tasks among the DEPTH nearest of any Kaggle anchor (the fastapi / requests / httpx tasks of test_v4)
   similar2 the second round (2026-11-14): the MORE closest tasks that no anchor listed, by cosine to their nearest anchor
+  similar3 the third round (2026-11-14): every task of that pool still unjudged after similar2
   hard     difficulty 3 with a fix over 200 tokens, and difficulty 4-5
+  noted    not-hard tasks whose PR text needs its "Requirements:" note, shown WITH the note (third round). The pool has
+           its own lists: each anchor lists its DEPTH nearest tasks of this pool
+  noted_hard  the hard tasks whose PR text needs its note, shown with the note (third round)
   current  the current 1,000 (the audit)
   unfair   tasks that needed a "Requirements:" note, shown WITHOUT it: the judge should call these unfair
 
@@ -13,7 +17,7 @@ A Kaggle fix or test is never shown. Also writes known_fair.ids: tasks of the cu
 solved from this exact text (the judge should call these fair).
 
 usage: uv run --no-project --with numpy python analysis/task_sampler/second_block.py [--depth 50] [--unfair 100]
-           [--more 1000] [--only similar2]
+           [--more 1000] [--only similar3 noted noted_hard]
 --only: write only these sets and leave every other file as it is (the judge's answers belong to the files as judged).
 """
 import argparse, collections, csv, json, random, re
@@ -66,14 +70,16 @@ def main(a):
 
     # the two pools: tasks not in the current 1,000, shown as the PR row without a note, or as the issue row when
     # the task has no PR row (a PR text is written for those later)
-    regular, hard = [], []
+    # a PR row that needs its note goes to the with-note pools
+    regular, hard, noted, noted_hard = [], [], [], []
     for base, f in sorted(forms.items()):
         r = f.get("pr") or f["issue"]
         if base in current or base not in at or r["repo"] in RELATIVES or r["confidence"] == "low":
             continue
         if "pr" in f and r["note"] != "none":
-            continue
-        (hard if is_hard(r) else regular).append(r)
+            (noted_hard if is_hard(r) else noted).append(r)
+        else:
+            (hard if is_hard(r) else regular).append(r)
 
     test_v4 = {r["id"] for r in csv.DictReader(open(ROOT / "tasks/test_v4.csv"))}
     anchors = [i for i, it in enumerate(items) if it["group"] == "kaggle_tune" and it["id"] in test_v4]
@@ -82,13 +88,18 @@ def main(a):
         r = json.loads(l)
         kaggle_text[r["instance_id"]] = r["problem_statement"].split("\n" + NOTE)[0].strip()   # Kaggle shows no note
 
-    # each anchor lists its DEPTH nearest tasks of the regular pool
-    cols = [at[r["base_id"]] for r in regular]
-    near = np.argsort(-(vec[anchors] @ vec[cols].T), axis=1)[:, :a.depth]
-    listed = collections.defaultdict(list)                       # row id -> anchors that listed it
-    for k, js in enumerate(near):
-        for j in js:
-            listed[regular[j]["id"]].append(k)
+    def lists_of(pool):
+        """Row id -> the anchors that have it among their DEPTH nearest tasks of the pool."""
+        cols = [at[r["base_id"]] for r in pool]
+        near = np.argsort(-(vec[anchors] @ vec[cols].T), axis=1)[:, :a.depth]
+        out = collections.defaultdict(list)
+        for k, js in enumerate(near):
+            for j in js:
+                out[pool[j]["id"]].append(k)
+        return out
+
+    listed = lists_of(regular)                                   # each anchor lists its DEPTH nearest regular tasks
+    listed.update(lists_of(noted))                               # and its DEPTH nearest of the with-note pool
 
     def view(r):
         """Anchors the judge sees next to task r: its 3 nearest, then the others that listed it, closest first."""
@@ -101,12 +112,14 @@ def main(a):
 
     rest = [r for r in regular if r["id"] not in listed]        # the second round: no anchor listed these
     top = (vec[anchors] @ vec[[at[r["base_id"]] for r in rest]].T).max(axis=0)
-    more = [rest[j] for j in np.argsort(-top, kind="stable")[:a.more]]
+    by_top = [rest[j] for j in np.argsort(-top, kind="stable")]
+    more = by_top[:a.more]
 
     unfair_pool = [r for r in rows if r["text_form"] == "pr" and r["note"] == "note" and r["difficulty"] in "123"
                    and r["repo"] not in RELATIVES and r["base_id"] in at]
     sets = {"similar": [r for r in regular if r["id"] in listed], "hard": hard,
-            "current": [by_id[i] for i in current_ids], "unfair": unfair_pool, "similar2": more}
+            "current": [by_id[i] for i in current_ids], "unfair": unfair_pool, "similar2": more,
+            "similar3": by_top[a.more:], "noted": noted, "noted_hard": noted_hard}
     want = {r["id"] for rs in sets.values() for r in rs}
     task = {}
     for l in open(ROOT / "data/outside/train_v3/train_v3.jsonl"):

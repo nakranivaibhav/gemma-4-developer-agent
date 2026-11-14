@@ -3,8 +3,9 @@
 
   block 1   the current 1,000, minus the unfair tasks
   similar   candidates that are fair and the same kind of change as at least one Kaggle task they were shown with
-            (the sets `similar` and `similar2`: the first and the second round of judging)
+            (the sets `similar`, `similar2`, `similar3` and `noted`: the three rounds of judging)
   hard      hard candidates (difficulty 3 with a fix over 200 tokens, difficulty 4-5) that are fair
+            (the sets `hard` and `noted_hard`)
 
 Fair: the judge says so, or a teacher model solved the task from the same text (results/teacher_traces.jsonl): that
 is the yardstick the judge was calibrated against, and the judge, which has no repository, cannot see what the code
@@ -12,8 +13,10 @@ already settles. The Kaggle tasks take turns: each takes its closest matching ta
 A repo gives at most CAP tasks to the new block, the similar part first. Nothing is padded. A task shown as issue
 text has no PR row: its issue row is left out (why_not issue_text), and the PR text written for it
 (analysis/task_sampler/written_pr.py, the set `written`) is judged and picked like any other candidate of its part.
+A PR row that needs its "Requirements:" note (`noted`, `noted_hard`) is judged with the note, and is kept only when
+the note was worked into its text (analysis/task_sampler/folded_pr.py, results/folded_pr_texts.jsonl).
 
-usage: python3 analysis/task_sampler/second_block_pick.py --run prod1 prod2 prod_pr [--cap 5] [--write]
+usage: python3 analysis/task_sampler/second_block_pick.py --run prod1 prod2 prod_pr prod3 [--cap 5] [--write]
 --write: the three pool files in training/verl_ext/pools/ and results/second_block_judge.csv (one row per judged task)
 The judge's answers (runs/judge/fair_match/<run>/) and the teacher ledger are local files: the csv is the record.
 """
@@ -26,8 +29,11 @@ POOLS = ROOT / "training/verl_ext/pools"
 FIRST = POOLS / "outside_train_v3_pr_relevant_1000.txt"        # the current 1,000
 FILES = {"block1": "outside_train_v3_pr_relevant_fair.txt", "similar": "outside_train_v3_pr_similar.txt",
          "hard": "outside_train_v3_pr_hard.txt"}
-SETS = ("current", "similar", "hard", "similar2", "written")
-PART = {"current": "block1", "similar": "similar", "similar2": "similar", "hard": "hard"}
+FOLDED = ROOT / "results/folded_pr_texts.jsonl"
+SETS = ("current", "similar", "hard", "similar2", "written", "similar3", "noted", "noted_hard")
+NOTED = ("noted", "noted_hard")
+PART = {"current": "block1", "similar": "similar", "similar2": "similar", "hard": "hard", "similar3": "similar",
+        "noted": "similar", "noted_hard": "hard"}
 
 
 def load(runs):
@@ -59,8 +65,14 @@ def matched(r, a):
     return [(k["id"], k["sim"]) for k, m in zip(r["kaggle"], a["match"]) if m["same"] == "yes"]
 
 
-def pick(inp, got, solved, cap, seed=0):
-    """-> kept {key: part}, picked_for {key: Kaggle id}, why_not {key: reason} for every judged task."""
+def folded_ids():
+    """Ids of the with-note PR rows whose note was worked into the text."""
+    return {json.loads(l)["id"] for l in open(FOLDED)} if FOLDED.exists() else set()
+
+
+def pick(inp, got, solved, cap, seed=0, folded=None):
+    """-> kept {key: part}, picked_for {key: Kaggle id}, why_not {key: reason} for every judged task.
+    folded: ids of the with-note rows that have a text with the note worked in (None: do not ask for one)."""
     kept, picked_for, why_not = {}, {}, {}
     for k, r in inp.items():
         a = got.get(k)
@@ -72,6 +84,8 @@ def pick(inp, got, solved, cap, seed=0):
             why_not[k] = "no_match"
         elif r["part"] != "block1" and r["text_form"] == "issue":
             why_not[k] = "issue_text"
+        elif folded is not None and r["set"] in NOTED and r["id"] not in folded:
+            why_not[k] = "no_folded_text"
     for k, r in inp.items():                     # block 1: a current task goes only when it is judged unfair
         if r["part"] == "block1" and why_not.get(k) != "unfair":
             kept[k] = "block1"
@@ -174,7 +188,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     inp, got = load(a.run)
     solved = teacher_solved()
-    kept, picked_for, why_not = pick(inp, got, solved, a.cap)
+    kept, picked_for, why_not = pick(inp, got, solved, a.cap, folded=folded_ids())
     report(inp, got, solved, kept, picked_for, why_not)
     if a.write:
         write(inp, got, solved, kept, picked_for, why_not)

@@ -1,11 +1,12 @@
 # @package _global_
-# The Kaggle-shaped set, judged (docs/train_set_relevant.md sections 11-12, built 2026-11-14): one set for every
-# model. File 1 is the first 1,000 minus the tasks an Opus judge called unfair. File 2 is the similar part: tasks the
-# judge called fair and the same kind of change as a Kaggle task. File 3 is the hard part: difficulty 3 with a fix
-# over 200 tokens and difficulty 4-5, judged fair. Every task has a PR text without a note: its real one, or one
+# The Kaggle-shaped set, judged (docs/train_set_relevant.md sections 11-13, built 2026-11-14): one set for every
+# model, 978 + 690 + 889 = 2,557 tasks. File 1 is the first 1,000 minus the tasks an Opus judge called unfair. File 2
+# is the similar part: tasks the judge called fair and the same kind of change as a Kaggle task. File 3 is the hard
+# part: difficulty 3 with a fix over 200 tokens and difficulty 4-5, judged fair. Every task has a PR text without a
+# "Requirements:" list: its real one, its real one with the note worked in (results/folded_pr_texts.jsonl), or one
 # written from the issue and its requirements when the task had an issue row only (results/written_pr_texts.jsonl).
 # Order "shuffle": the three files as one list, shuffled once. "blocks" deals the files one after the other instead.
-# The set has its own task file, since a written PR text is no row of train_v3. data/ is local only: build the file
+# The set has its own task file, since a written or folded PR text is no row of train_v3. data/ is local only: build the file
 # with analysis/task_sampler/relevant_rows.py. Rebuild the pools: analysis/task_sampler/second_block_pick.py --write.
 # The other keys are tasks/relevant_pr_1000.yaml's.
 data:
