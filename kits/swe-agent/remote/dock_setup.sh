@@ -22,6 +22,11 @@ say() { echo "DOCK $* $(date -u +%H:%M:%SZ)"; }
 say "push code"; bash kits/swe-agent/remote/push_code.sh "$DOCK" "$DPORT" docker
 say "box setup (docker role)"
 $D "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh docker"
+# overlayfs directory renames: with redirect_dir off (the Ubuntu default), `mv` of a directory from an image layer
+# copies the whole tree. The harness moves each task's repo (/testbed -> /workspace) at the start of every try: on this
+# VM's virtual disk 124 such copies were stuck at once and an 786 MB repo took > 300 s; with redirect_dir on, 0.7 s
+# (e4b_m2, 2026-11-14). New containers only; the rename's result is the same.
+$D 'echo Y > /sys/module/overlay/parameters/redirect_dir; echo "options overlay redirect_dir=on" > /etc/modprobe.d/gm-overlay.conf'
 $D 'v=$(systemd-detect-virt 2>/dev/null || true); echo "virt $v, docker $(docker version --format "{{.Server.Version}}"), $(nproc) cores, $(df -BG --output=avail /var/lib/docker | tail -1) free"'
 
 say "access for the GPU box"
