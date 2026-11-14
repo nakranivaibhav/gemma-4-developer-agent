@@ -312,7 +312,24 @@ Plan:
   `check_teacher_fields` pulls the teacher tensors to the driver each step to test they exist (about 100 MB at
   full size; `kv_retrieve_meta` would read the field list instead) and reads a TransferQueue error as missing
   fields; O1's gather leaves sibling teacher requests running when one fails; nothing checks at run time that O2
-  reached the teacher's worker when T != 1. Fix: O1 patches the class Ray pickles (`actor_class` in
+  reached the teacher's worker when T != 1.
+- **E4B smoke result** (18:38-18:54Z, `separate_1p1_t2`, 3 steps x 8 tasks x 1 try): clean, checkpoint at step 3.
+
+  | step | distill loss | grad norm | teacher k1 | resp. mean / max | step s (gen / update / sync) |
+  |---|---|---|---|---|---|
+  | 1 | 0.935 | 1.67 | 0.68 | 4,461 / 10,057 | 438 (298 / 134 / 4.4) |
+  | 2 | 0.918 | 1.69 | 0.55 | 5,070 / 13,797 | 201 (104 / 92 / 4.4) |
+  | 3 | 1.104 | 3.33 | 0.69 | 4,471 / 12,180 | 298 (150 / 141 / 4.3) |
+
+  Actor peak 22.40 GB allocated (23.26 reserved) every step; nvidia-smi peaks 29.5-31.8 GB per GPU (the vLLM
+  GPUs hold their memory share). Micro-batches are one row each (`use_dynamic_bsz` false), so the peak follows the
+  longest row, and these rows stayed far below the 28,672-token cap: the smoke does not clear one trainer GPU
+  for the worst row. Decision (reversible, resumable from any step's checkpoint): the run takes
+  `separate_1p2_t1`, two trainer GPUs (FSDP shards the student) and one teacher replica. Cost rough from the smoke:
+  64 tries a step on 20 slots ~15-20 min a step, 40 steps ~10-13 h, ~$30-40 at $3.05/h. Credit $196.37 at 19:07Z.
+- **E4B OPD run launched** 19:08:13Z on the box: e4b_opd_v1 as committed plus the topology switch (40 steps x 64
+  tasks, kept arm, T 1.0, at_cut, teacher scale 1), checkpoints every step to runs/rl/e4b_opd_v1, watchdog idle
+  2,700 s, marker /tmp/e4b_opd_v1.done. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;

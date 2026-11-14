@@ -9,7 +9,7 @@ defaults:
   - ppo_trainer                # verl's base config, found through hydra.searchpath
   - recipe: sc_tis
   - model: e4b_qat_lora64
-  - topology: separate_1p1_t2
+  - topology: separate_1p2_t1     # 2 trainer GPUs: one 32 GB GPU left 0.01 GB at a 28,672-token row (docs/opd.md)
   - sandbox: revideo
   - tasks: relevant_judged
   - distill: opd_31b_k1

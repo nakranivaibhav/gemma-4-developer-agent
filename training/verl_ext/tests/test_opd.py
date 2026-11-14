@@ -356,12 +356,14 @@ def test_ab_arms_differ_in_the_support_only():
 
 E4B_DIFF = {"actor_rollout_ref.model.path", "actor_rollout_ref.rollout.prometheus.served_model_name",
             "actor_rollout_ref.model.lora_adapter_path", "ext.harness.base_agent",
-            "trainer.experiment_name", "trainer.default_local_dir", "actor_rollout_ref.rollout.trace.experiment_name"}
+            "trainer.experiment_name", "trainer.default_local_dir", "actor_rollout_ref.rollout.trace.experiment_name",
+            "trainer.n_gpus_per_node", "distillation.n_gpus_per_node"}   # separate_1p2_t1: 2 trainer GPUs, 1 teacher
 
 
 def test_e4b_run_is_the_kept_arm_on_e4b():
     """e4b_opd_v1.yaml (the real run, 2026-11-14) is the A/B's kept arm with the E4B student, its start agent at
-    temperature 1.0, the reward graded at the cut, and its own names; it passes verl's checks and check_try_rloo."""
+    temperature 1.0, the reward graded at the cut, two trainer GPUs and one teacher replica (E4B needs the
+    memory, 2026-11-14), and its own names; it passes verl's checks and check_try_rloo."""
     from verl.trainer.ppo.utils import need_critic, need_reference_policy
     from verl.utils.config import validate_config
 
