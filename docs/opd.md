@@ -362,7 +362,11 @@ Plan:
   update). At 1,800 s an image used in a try stays for 30 min and the 40 prefetched ones count as fresh, so 64
   tries a step (~3 GB an image) outrun eviction. Set prefetch 16 (~5 min of deck) and image_keep_s 600 (running and
   stopped containers are kept by in_use anyway): ~66 images, ~200 GB, inside the ~247 GB above the 240 GB need.
-  Applied by a restart right after step 4's checkpoint (reversible; step 5's rollouts so far are lost). Fix: O1 patches the class Ray pickles (`actor_class` in
+  Applied by a restart right after step 4's checkpoint (reversible; step 5's rollouts so far are lost).
+- **Step 4** (22:06Z): loss 1.049, grad norm 1.33, k1 0.45, 45 of 64 tries, responses mean 4,914 / max 14,192,
+  step 2,090 s (rollout 1,224, update 859), actor 18.9 GB. One vLLM context error (a 24,577-token prompt + 8,192
+  output > 32,768), a single request the harness handles. **Resume 3** 22:07:40Z from step 4 with prefetch 16 and
+  keep 600 s; revideo 223 GB free, the record holds 90 images (evictable after 10 min), 23 leftover containers. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
