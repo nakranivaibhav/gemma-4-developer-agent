@@ -53,9 +53,10 @@ distillation:
             hf_overrides: {text_config: {logit_scale: 1.0}}   # O2: 1 / T, the rollout temperature
 ext:
   sandbox:
-    image_keep_s: 1800           # one try per task a pass, so an image is not needed again soon; at the
-                                 # default 7,200 s the run's own 179 images filled revideo and none could go
-                                 # (2026-11-14 21:00Z, step 4 stalled; docs/opd.md)
+    prefetch: 16                 # images pulled ahead (~5 min of deck); at 40, prefetched images held revideo's disk
+    image_keep_s: 600            # after last use; containers in use are kept anyway (in_use). At 7,200 s the run's
+                                 # own images filled revideo; at 1,800 s 64 tries a step still outran eviction
+                                 # (2026-11-14, steps 4-5; docs/opd.md)
   harness:
     base_agent: agents/rl_start_e4b_pe05_t1   # pe05 (sub09's prompt, LB 0.06) at temperature 1.0, top-k 64, top-p 0.95
     kaggle_clock_cut_s: 330

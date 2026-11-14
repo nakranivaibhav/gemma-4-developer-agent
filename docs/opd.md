@@ -357,7 +357,12 @@ Plan:
   free (61 swerebenchv2 images kept). Open gap: a step whose tries are all left out crashes the run; guard it
   before a long run on a tight disk.
 - **Resume 2** 21:24:13Z from step 3 (same config, image keep 30 min); logs of the earlier parts kept under
-  runs/logs/e4b_opd_v1_<HHMM>.log. Fix: O1 patches the class Ray pickles (`actor_class` in
+  runs/logs/e4b_opd_v1_<HHMM>.log.
+- Tick 22:03Z: revideo 487 -> 242 GB free in 40 min, 22 pulls refused, 3 evictions; trainers at 100% (step 4's
+  update). At 1,800 s an image used in a try stays for 30 min and the 40 prefetched ones count as fresh, so 64
+  tries a step (~3 GB an image) outrun eviction. Set prefetch 16 (~5 min of deck) and image_keep_s 600 (running and
+  stopped containers are kept by in_use anyway): ~66 images, ~200 GB, inside the ~247 GB above the 240 GB need.
+  Applied by a restart right after step 4's checkpoint (reversible; step 5's rollouts so far are lost). Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
