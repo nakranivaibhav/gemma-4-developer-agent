@@ -1,0 +1,20 @@
+# @package _global_
+# OPD A/B (docs/opd.md 4.5), arm UN, on e2b_opd_v1.yaml: `--config-name e2b_opd_v1 +opd_ab=full`. Arm TR
+# (opd_ab/kept.yaml) with rollouts that keep every token (top_k -1, top_p 1.0): no head is captured
+# (topk_log_probs 0) and the student is scored over the whole vocabulary (ext.support.source full,
+# ops/full_scorer.py). test_opd.py checks nothing else differs.
+defaults:
+  - kept
+  - _self_
+trainer:
+  experiment_name: e2b_opd_ab_full
+  default_local_dir: runs/rl/e2b_opd_ab_full
+actor_rollout_ref:
+  rollout:
+    top_k: -1                               # vLLM 0.19.1: -1 = no top-k (SamplingParams._verify_args)
+    top_p: 1.0
+    topk_log_probs: 0                       # no head: nothing is cut, so there is no kept set to prove complete
+ext:
+  support: {source: full}
+  harness:
+    base_agent: agents/rl_start_e2b_pe05_full   # pe05 at temperature 1.0, top_k -1, top_p 1.0

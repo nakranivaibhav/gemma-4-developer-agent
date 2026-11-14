@@ -9,10 +9,21 @@ wrong statement gets a dated correction under it, never a silent edit. -->
   to ±10), trained with verl's policy-gradient loss. The task reward is logged, not trained.
 - **Library code:** the loss, the teacher pool and the teacher calls are verl's own (`verl/trainer/distillation/`,
   `teacher_manager.py`), set up as verl's CI recipe runs them (`tests/special_e2e/run_v1_separate_async_opd.sh`).
-  Our code only feeds it: one patch so the teacher scores every row of a try (O1), metrics (M2), and checks.
+  Our code only feeds it: one patch so the teacher scores every row of a try (O1), one so it scores at the
+  student's temperature (O2), metrics (M2), and checks.
 - **Status 2026-11-14:** built and CPU-tested (`training/verl_ext/tests/test_opd.py`, 13 tests). The live smoke test
   is running on a rented Vast box (section 7). No training run yet: a real run needs the user's go and two decisions
   (section 4).
+- **Update 2026-11-14 15:00Z:** the teacher now scores at the rollout temperature, exactly (patch O2, section
+  4.1); 16 CPU tests. One decision is left before a run (section 4.2), and top-k / top-p is measured before
+  anything is built for it (section 4.3).
+- **Update 2026-11-14 15:45Z:** online research on how others set the teacher's and student's temperature and
+  top-k / top-p (section 4.4): O2 matches the same-temperature rule; sampling at 1.0 untruncated is the
+  common default and a candidate A/B.
+- **Update 2026-11-14 17:00Z:** the teacher runs on the box (section 7: O2's scale measured at 1.4286, a 32,000-token
+  row in 15 s, after a vLLM admission gate that stalled long rows was turned off). The A/B of section 4.5 is built
+  and CPU-tested: arm TR samples with top-k 64 / top-p 0.95 and scores over the kept set, arm UN samples untruncated
+  and scores over the whole vocabulary (new `ops/full_scorer.py`). Its long runs wait on the user's go and credit.
 
 ## 2. Setup
 
@@ -27,6 +38,9 @@ wrong statement gets a dated correction under it, never a silent edit. -->
 | sandbox | Docker on revideo |
 | run file | `training/verl_ext/config/e2b_opd_v1.yaml` = the knobs of `e4b_async_v1.yaml` + model `e2b_qat_lora64` + topology `separate_1p1_t2` + `distill/opd_31b_k1.yaml` (the test checks the run knobs stay equal) |
 
+Correction 2026-11-14: teacher serving is `gpu_memory_utilization` 0.76 (0.90 ran out of memory allocating the KV
+cache) with `scheduler_reserve_full_isl: false` (section 7).
+
 Kaggle: the teacher is used in training only; the submission stays one Gemma 4 model + LoRA. The 31B is itself one of
 the four models allowed on Kaggle.
 
@@ -37,6 +51,7 @@ the four models allowed on Kaggle.
 | distill config | `config/distill/opd_31b_k1.yaml` | verl's pure OPD: `loss_mode k1`, `use_policy_gradient true`, `use_task_rewards false`, clamp 10; `filter_groups` off (the teacher's signal needs no mixed groups); score centering off (verl refuses it with distillation, `utils/config.py:118`) |
 | topology | `config/topology/separate_1p1_t2.yaml` | the 1 + 1 + 2 GPU split |
 | O1 | `patches/agent_loop.py` | verl's v1 worker asks the teacher for a try's **last** output only (`agent_loop_tq.py`, "TODO: Support output:list[AgentLoopOutput]"). A try gives one row per segment, so the other rows would reach the actor with no `teacher_logprobs`. O1 scores the other rows with verl's own per-row call, all at once, then runs verl's postprocess |
+| O2 | `patches/rollout.py` | Gemma 4's logits layer takes its `scale` from the text config's `logit_scale` (vLLM's Cohere model reads the same key); the OPD config sets it to 1 / 0.7 on the teacher only, so its log-probs are at the rollout temperature (section 4.1) |
 | M2 | `ops/teacher_stats.py`, `ops/kept_step.py` | the teacher metrics of section 5, summed per micro-batch in T4 and finished in T8 |
 | T8 | `patches/trainer.py` | distillation is allowed with the estimator losses only (k1 etc., not the top-k ones, which need logits our kept-set step does not build); the no-signal skip counts trained tokens, since the teacher gives every trained token an advantage |
 | checks | `check_try_rloo` | refuses a top-k loss, `use_task_rewards: true` (verl would train the task part without our score centering) and `use_policy_gradient: false` |
@@ -62,6 +77,16 @@ the 31B at temperature 1, which is flatter (more random) than the 31B at 0.7.
   verl's loss); not built.
 - **Recommendation:** B: the student then imitates the 31B as it would be served. M2 logs both versions on the same
   tokens (`k1` and `k1_tau`, `clamped_share` and `clamped_share_tau`), so the smoke gives numbers for the choice.
+- **Decided 2026-11-14: neither, the teacher at the rollout temperature exactly.** The user asked for the teacher to
+  match the student's temperature. vLLM's logits layer multiplies the soft-capped logits by its `scale`
+  (`layers/logits_processor.py`); Gemma 4's model leaves it at 1. Patch O2 (`patches/rollout.py`) makes it read the
+  text config's `logit_scale`, as vLLM's Cohere model does, and the OPD config sets `logit_scale = 1 / 0.7` on the
+  teacher only (`hf_overrides` in `config/distill/opd_31b_k1.yaml`; `check_try_rloo` refuses a value that is not
+  1 / the rollout temperature). Every teacher log-prob is then log_softmax(softcap(l) / 0.7) over the whole
+  vocabulary: the expected gradient is the reverse KL to the 31B sampled at 0.7 (before top-k / top-p), with no
+  extra variance (B's per-position term c is gone). verl still sends temperature 1, which now only sets how the one
+  discarded generated token is drawn. M2's `k1_tau` metrics are dropped (they divided by 0.7 a second time).
+  Checked on the box by `env/teacher_check.py` (section 7, L2).
 
 **4.2 One-token kept sets.** Where the sampler keeps one token (its top token already holds 95% at temperature 0.7),
 log pi_S = 0 whatever the weights, so the loss has no gradient there, whatever the teacher says. Those are the
@@ -69,6 +94,108 @@ student's most confident tokens; a teacher with p < 0.5 there marks a confident 
 train. M2 reports how many such tokens there are and how often the teacher disagrees. A fix (scoring distilled tokens
 over the whole vocabulary) would change T4's importance ratio, which assumes the sampler's support; decide on the
 smoke's numbers.
+
+**4.3 Top-k / top-p.** The student's log-prob is over its kept set S (top-k 64, then top-p 0.95, renormalised over
+S); the teacher's is over the whole vocabulary. For tokens inside S, the teacher's mass outside S only adds a
+per-position constant (zero expected gradient), so the student learns the teacher's preferences among the tokens
+it keeps. The difference is on a token the student keeps but the teacher's own top-k / top-p would drop: as
+built, it is pushed down by its small teacher probability; with the teacher truncated too, its log-prob is -inf and
+it gets the clamp (advantage -10). Not built yet: first measure how often the student samples such tokens. Since
+top-k is 64, the teacher's top-64 log-probs at 0.7 give its kept set exactly; a script over the smoke's rows can
+ask for them (vLLM `prompt_logprobs=64`) and count.
+
+**4.4 What others do (online research, 2026-11-14).** Two research passes, papers / reports and open-source code;
+the claims below marked (checked) were read at source by hand.
+
+Temperature:
+- **1.0 on both sides is the default wherever it is stated.** GKD (checked: "During training, the student's
+  temperature is kept at 1"), MiniLLM, DistillSpec, DistiLLM, tinker-cookbook (default 1.0), slime, AReaL,
+  Nemotron-Cascade 2 (1.0, top-p 1.0), NeMo-RL's `distillation_math.yaml` (1.0, no top-k, top-p 1.0; its
+  full-vocabulary multi-teacher path requires generation temperature 1.0). Offline sweeps (Minitron; Apple's
+  distillation scaling laws) find 1 best. Industry reports (Qwen3, MiMo-V2-Flash, DeepSeek-V4, Gemma) state none.
+- **Where both sides are stated, they share one temperature:** TRL's DistillationTrainer and GOLD (the sampling
+  temperature, "applied to both distributions"), NeMo-RL (teacher and student logits divided by their generation
+  temperature), MiniLLM, DistillKit (rescales saved teacher log-probs by T_gen / T_distill and renormalizes: O2's
+  arithmetic). TRL's GKD samples at 0.9 but scores both sides at 1.
+- **verl is the asymmetric case** (checked): the student's logits are divided by the rollout temperature
+  (`workers/engine/fsdp/transformer_impl.py`, `_scale_logits_by_temperature`), the teacher is sent 1.0
+  (`teacher_manager.py:40-56`: "Temperature has no effect on prompt_logprobs"; its distillation.yaml had copied the
+  rollout temperature). vLLM 0.19.1 computes prompt log-probs from the raw logits whatever `logprobs_mode` says
+  (`gpu_model_runner.py:5063-5071`, checked); a vLLM PR adding `prompt_logprobs_temperature` ("Needed for verl",
+  vllm-project/vllm#37082) was closed unreviewed by the stale bot on 2026-09-24 (checked). So with a rollout
+  temperature below 1, stock verl trains toward the teacher at 1: what O2 removes.
+- **One published test of a matched temperature below 1** (checked): Liu et al., "Your Teacher Can't Help You Here"
+  (arXiv 2605.30833, 2026-05-29; math and code, 1.5B-7B students) patched SGLang to temperature-scale the teacher's
+  prefill logits, as O2 does. Both at 0.8, and student 1.0 with teacher 0.2, "degraded performance" against both at
+  1.0 (AIME-24, their Figure 8; no numbers in the text); they explain the 0.8 loss partly through their own
+  method's confidence reward. GKD sets its teacher to 0.1 for students evaluated by sampling at 1 (App. A.3,
+  checked): the teacher's temperature is picked for how the student will be used.
+- Matching at any shared temperature has the same end point as matching at 1 (softmax(z_s / T) = softmax(z_t / T)
+  exactly when z_s = z_t + c); what differs is the rollout distribution (which states the student visits) and the
+  per-token weighting.
+
+Top-k / top-p:
+- **Most recipes sample untruncated** (top-k off, top-p 1.0). Exceptions: TRL GOLD (top-p 0.95), ROLL's OPD example
+  (0.99 / 100 / 0.99), Fu et al. 2026 (top-p).
+- **When the sampler truncates, the trainer is renormalized over the sampler's kept set:** DeepSeek-V3.2 §3.1 "Keep
+  Sampling Mask" (checked: "we preserve the truncation masks during sampling from πold and apply them to πθ ...
+  ensuring both policies share identical action subspaces"), vLLM's `sampling_mask`, slime's top-p replay, MiniLLM
+  (the generation mask on both sides). That is T4's kept-set scoring.
+- **Nobody cuts the teacher to the student's kept set.** Teacher top-K variants renormalize both sides over the
+  teacher's top K: NeMo-RL (K = 64), Fu et al. 2026 (arXiv 2603.25562, K = 32, checked: "Renormalization inside the
+  truncated support is essential, as removing it leads to rapid collapse"; their Table 3, AIME24 avg@32:
+  sampled-token OPD 20.4, with top-p rollouts 21.6, teacher top-K 17.7, with top-p 23.6; rollout temperature 1,
+  top-p left uncorrected in the loss).
+- Cutting the teacher's own distribution to its top tokens without a correction costs: Apple +0.11 nats at top-k
+  128, Minitron a drop at K <= 100.
+
+What it means here:
+- O2 follows the same-temperature rule; stock verl does not.
+- Our unusual choice is sampling at the deployment setting (0.7 / 64 / 0.95) instead of 1.0 untruncated. Two costs:
+  one-token kept sets train nothing (4.2; median kept-set size 1 over 99,183 trained tokens of an earlier verl run's
+  rows, `blocke_sync3`, same sampling), and the one published matched-low-temperature test was worse. The industry
+  default would be rollout temperature 1, no top-k, top-p 1.0 (O2's scale then 1), the student still evaluated at
+  0.7 / 64 / 0.95. T4's kept-set scoring needs a truncated sampler (a K = 65 head proves the set complete), so that
+  arm needs full-vocabulary log-probs on the student side; a candidate A/B for the first real run, not built.
+
+**4.5 The A/B: truncated vs untruncated rollouts (built 2026-11-14).** The user asked for an A/B of the two samplers
+with enough tries for a strong signal. Both arms are `e2b_opd_v1.yaml` plus one overlay
+(`--config-name e2b_opd_v1 +opd_ab=kept` or `+opd_ab=full`; a run file cannot include another, since hydra takes its
+search path from the primary config only):
+
+| | arm TR (`config/opd_ab/kept.yaml`) | arm UN (`config/opd_ab/full.yaml`) |
+|---|---|---|
+| rollout sampler | T 1.0, top-k 64, top-p 0.95 | T 1.0, top-k off (-1), top-p 1.0 |
+| head captured per token | K = 65 (proves the kept set complete) | none (`topk_log_probs: 0`) |
+| student log-prob | over the kept set S (T4, `ops/kept_scorer.py`) | over the whole vocabulary (`ops/full_scorer.py`) |
+| teacher log-prob | whole vocabulary at T 1.0 (O2 `logit_scale` 1) | the same |
+| start agent | `agents/rl_start_e2b_pe05_t1` | `agents/rl_start_e2b_pe05_full` (the same adapter bytes) |
+| size | 1 try per task (OPD needs no group), 64 tasks a step, 40 steps: 2,560 tries, about each of the 2,557 `relevant_judged` tasks once | the same |
+
+`test_opd.py test_ab_arms_differ_in_the_support_only` checks the two composed configs differ in these keys and the
+run names alone. Evaluation, the same for both: the final adapter on test_v4 (200 tasks) x 4 tries at 0.7 / 64 /
+0.95 under the 330 Kaggle-s cut, next to base E2B (`pe_05_gate_e2b`, 33/400, plus 400 more tries to match); paired
+bootstrap over tasks, UN preferred if P(UN > TR) >= 0.90.
+
+The full-vocabulary scorer: log p(y) = z_y / T - logsumexp(z / T) with z = 30 tanh(h W^T / 30) (Gemma 4's final
+soft-cap), in fp32, over 256-token chunks of the trained positions, each chunk under activation checkpointing so the
+backward keeps no [chunk, 262,144] logits (28,000 trained tokens would hold 29 GB of fp32 logits otherwise). verl's
+fused kernel (`utils/experimental/torch_functional.py`, `FusedLinearForPPOFunction`) has no soft-cap and works in
+bf16; Liger and Cut Cross-Entropy are not in envs/verl. It refuses TF32 matmuls. `test_full_scorer.py`: float64
+truth at T 1.0 and 0.7, two chunk sizes, bf16 gradients, the kept-set scorer's value over a full head, no saved
+logits.
+
+The wiring: `rows.py` (`Rules.full_vocab`) builds rows with no head, and masks a trained token whose sampled log-prob
+is NaN, infinite or vLLM's -9999 (`bad_logprob_masked`; nothing sampled has p = 0 when every token is kept); the
+proxy asks for the sampled log-probs only (K = 0, no V5 cut); T8 marks the batch `verl_ext_support: full`; T4
+(`ops/kept_step.py`) scores each trained token with the full scorer from the same final hidden states; M2's kept-set
+size is the vocabulary size (so no one-token sets); score centering is refused with it (no head to correct).
+CPU tests: `test_opd.py` (configs, refusals, one step against the loss by hand, with log-probs from the tiny model's
+own forward), `test_proxy.py` (K = 0), `test_agent_loop_replay.py` (run 9's step 14 built both ways).
+
+Known risk: at T 1.0 untruncated, rare tokens make more malformed tool calls. vLLM 0.19.1's Gemma 4 parser loops
+forever on some (V4 in docs/async_rl.md); the training env carries the patch (`GEMMA4_PARSER_STALL`), the Kaggle
+scorer does not, and the trained student is evaluated at 0.7 / 64 / 0.95 in both arms.
 
 ## 5. M2: the teacher metrics
 
@@ -82,7 +209,6 @@ Per step, over the trained tokens (`verl_ext/teacher/*`; definitions in `ops/tea
 | `one_token_share`, `one_token_teacher_below_half` | section 4.2 | |
 | `one_token_k1`, `multi_token_k1` | k1 split by kept-set size | |
 | `shifted_share` | share of tokens T6 scores from an earlier position (channel-shift joins): there the two log-probs have different contexts | small |
-| `k1_tau`, `clamped_share_tau` | option B's values (section 4.1) | |
 
 ## 6. Teacher cost and memory
 
@@ -103,3 +229,102 @@ Plan:
 
 - **L1** 13:46Z: Vast instance 60652964 (offer 44189816, South Korea, 64 CPUs, 236 GB RAM, $2.336/h with a 250 GB
   disk). The US offers in the plan ($2.24/h) were gone.
+- **L1, box swap** 14:40Z: that box's setup failed at 14:33Z (uv timed out on a PyPI wheel). Measured from the box:
+  0.4 MB/s per connection from Hugging Face, 2.3 MB/s with 16 (its offer said 246 Mbps): the 23 GB teacher would
+  have taken ~2.8 h. Destroyed. A California offer (instance 60658206, $2.29/h) never started (a host-side Docker
+  error); destroyed. Instance 60659046 (Norway, 4x RTX 5090, 128 CPUs, 503 GB RAM, $3.049/h with the 250 GB disk,
+  verified host) from 14:47Z: 77 MB/s per connection from Hugging Face, 300 MB/s with 16. Setup relaunched 14:50Z,
+  done 14:56Z (the 31B in 46 s, sha256 checked). Its last step failed: vast_setup.sh calls push_outside.py with
+  `--jsonl` / `--graphs-only`, flags that exist only in the main checkout's uncommitted copy; that step and the
+  two after it were run by hand with that copy. 15 of the 16 smoke tasks have a code graph
+  (`toblerity__shapely-895` has none, so its tries run without the code tools). The box reaches revideo's Docker.
+- **Chat templates** (14:57Z): the 31B repo's `chat_template.jinja` is a newer revision than our E2B copy (its
+  header: "Canonical Chat Template, 2026-07-09, fixed tool-calling loops, turn closures, and thinking
+  content-ordering"; 18,683 vs 16,804 bytes). No template is applied on the teacher's side (it gets token ids),
+  so it scores the rows exactly as E2B's template formatted them. Not measured whether the older format puts
+  either model off its training distribution.
+- **L2** (15:00-15:45Z, `teacher_check.py` on the box): the O2 ratio (teacher log-prob at logit_scale 1/T vs the
+  same call at T 1, then scaled) is 1.4286 = 1/0.7 in every run, as O2 says. Sampled vs scored log-prob of the
+  same tokens: max |diff| 0.0340 at tensor parallel 1, 0.1019 at tensor parallel 2. Memory: at
+  gpu_memory_utilization 0.85 the teacher ran out ("CUDA out of memory. Tried to allocate 1024.00 MiB"); two
+  configs stalled behind verl's admission gate until the watchdog (WATCHDOG_STALL), the cause of the gate fix and
+  `scheduler_reserve_full_isl: false`. Prefill seconds for one row of 4k / 16k / 32k tokens and 4 rows of 8k:
+  | config | KV | 4k | 16k | 32k | 4 x 8k | peak MiB |
+  |---|---|---|---|---|---|---|
+  | 0.80, max_num_batched_tokens 512 | 6,256 | 1.4 | 6.7 | 16.0 | 13.2 | 31,002 |
+  | 0.76, tensor parallel 1 (the run's) | 4,800 | 1.4 | 6.4 | 15.1 (2,117 tok/s) | 12.1 | 31,240 of 32,607 |
+  | 0.70, tensor parallel 2 | 24,768 | 1.7 | 7.3 | 16.0 | 15.0 | 28,424 |
+- **Smoke B, try 1** (15:56Z, E2B, kept-set arm at T 1.0): failed before step 1. The box's outbound connections to
+  port 22 are throttled by its host: 9 of 10 TCP connects to github.com:22 timed out at 16:17Z, and revideo's sshd
+  saw only 5 connections from the box in 15:50-16:14Z. The sandbox could not read revideo, the tries were left out
+  ("cannot list the host's images"), and verl stopped on an empty batch (`number of items:[0] < k_partitions:[1]`).
+  Workaround: a reverse tunnel from this machine carries the box's ssh to revideo (6 of 6 connects, ~3 s each;
+  Docker API ~0.6-0.8 s a call). Logs: `runs/logs/opd_smoke_t1_try1*.log` on the box.
+- **Smoke B, try 2** (16:15-16:40Z): the rollouts ran (the teacher got requests), and the first update failed:
+  `KeyError: 'teacher_logprobs'` in verl's reverse-KL estimator (`losses.py:464`), the actor's batch holding neither
+  `teacher_ids` nor `teacher_logprobs`. TransferQueue hands a step only the fields every one of its rows has
+  (`transfer_queue/controller.py` kv_retrieve_meta: "must fetch fields that the requested samples all have"), so
+  one row without the teacher's fields drops them for all rows. Not yet known which rows lacked them: O1 is applied
+  and a CPU probe keeps the fields through `as_dict` (T9). Added: O1 now raises if a row leaves it without
+  teacher log-probs and logs the first try per worker (rows, distillation on, validate); T7 checks every row of
+  the step holds them and names the rows that do not (`check_teacher_fields`, patches/trainer.py). Try 3 from
+  16:51Z.
+- **Smoke B, try 3** (16:51-17:17Z): T7's check stopped the first step: 65 of 66 rows held no teacher fields, last
+  rows of tries included, and O1's own check stayed silent. Ruled out on CPU: rows of different lengths keep the
+  fields through `as_dict` and `list_of_dict_to_tensordict` (a nested tensor), and a local TransferQueue stores and
+  returns them per row (`kv_batch_get`). No `verl_ext O1` log line reached the Ray logs. Try 4 (17:22Z) is a
+  probe: 1 task x 2 tries, 1 step, printing per try which rows hold teacher fields before and after verl's
+  postprocess, and whether the worker has distillation on (temporary `VERL_EXT_DEBUG` prints).
+- **Cause found** (17:40Z): the probe failed the same way (9 of 9 rows without teacher fields) and printed nothing:
+  O1 never ran. verl declares `AgentLoopWorkerTQ` with `@ray.remote`, so the module attribute O1 patched is Ray's
+  `ActorClass` wrapper; Ray builds each actor from `__ray_metadata__.modified_class`, a subclass it made at
+  decoration that holds its own copy of every method (`ray/actor.py` `_modify_class`). The test checked the
+  wrapper, so it passed. Not explained by this: with O1 dead, verl's own postprocess should still have scored each
+  try's last row, yet the last rows lacked the fields too (9 of 9 in the probe); the probe's print of the worker's
+  `distillation_enabled` is there to tell.
+- **Fixed, probe rerun** (17:43-18:00Z, E2B, 1 task x 2 tries, 1 step): O1 ran in the actor (distillation on,
+  teacher manager present). Before verl's postprocess every row but each try's last held the teacher's fields;
+  after it, all rows (4 + 7). The step trained: distillation loss 1.46 (abs 1.13, min -4.3, max 28.2), grad norm
+  5.8, clip fraction 0.0002, PPO KL 0.0014; teacher k1 0.80 (one-token positions 0.06, multi-token 1.57), clamped
+  share 0.012; actor peak 15.0 GB allocated; step 466 s (rollout 342 s, update 119 s), mean response 3,679 tokens.
+  Debug prints removed. Full suite with main's E4B agent folders linked in: see QA below. The open question above
+  (why the last rows lacked the fields) is not settled; with O1 running, every row reaches the step scored.
+- **E4B smoke** (18:38Z): e4b_opd_v1 as is on `separate_1p1_t2`, 3 steps x 8 tasks x 1 try.
+- Tick 18:41Z: the E4B smoke holds all 4 GPUs, so the E2B smoke B rerun waits (the 1-step probe above already
+  covers the fix live). The relay through the local machine is stopped (the revideo-side relay carries the runs).
+  QA: two reviewers running (code path; configs and tests).
+- **QA, configs and tests** (19:00Z): pool (the 2,557 judged tasks, test refused), reward `at_cut`, sampling (T 1.0,
+  top-k 64, top-p 0.95, same in the agent's sampling.yaml), teacher (logit_scale 1, scale x T = 1) and checkpoints
+  resolve as intended for e4b_opd_v1. Fixed: the E2B run and both A/B arms graded `strict`, now `at_cut` like
+  every RL run (the reward is logged, not trained, so the E2B smokes so far are unaffected); vast_setup.sh's
+  OPD branch never fetched E4B or the `_t1` start adapter (now it does both); a MiB/GB slip in the teacher config
+  comment. Open, decided by the smoke: `separate_1p1_t2` trains E4B on one 32 GB GPU, which left 0.01 GB spare
+  at a 28,672-token row before weight sync was added (docs/async_rl.md block G); `separate_1p2_t1` gives the
+  trainer two GPUs and the teacher one. Noted: 40 steps x 64 = 2,560 slots, but verl drops the last partial
+  batch, so one pass is 39 steps (2,496 tasks) and step 40 starts the deck again.
+- **QA, code path** (19:10Z): nothing serious. Checked and holding: teacher/student alignment (vLLM's prompt
+  log-probs shifted by verl so entry j scores token j+1; kept_step and M2 read the same index; tool tokens carry
+  mask 0), O1 on Ray's `modified_class` (the leaf class, survives a cloudpickle round trip; the other patch
+  targets are plain classes), O2's scale after the soft-cap (as the student's scorers), full_scorer.py against
+  float64 (forward 5e-6, gradient 3e-6). Fixed: teacher_support.py now refuses a full-arm (top_k -1) run instead
+  of crashing. Open, none touching tonight's run (teacher scale 1): O2 multiplies the teacher's logits in bf16, a
+  toy put the error at mean 0.04, max 0.17 nats over the top 64 at T 0.7 (opd_31b_k1 only; fix: scale in fp32);
+  `check_teacher_fields` pulls the teacher tensors to the driver each step to test they exist (about 100 MB at
+  full size; `kv_retrieve_meta` would read the field list instead) and reads a TransferQueue error as missing
+  fields; O1's gather leaves sibling teacher requests running when one fails; nothing checks at run time that O2
+  reached the teacher's worker when T != 1. Fix: O1 patches the class Ray pickles (`actor_class` in
+  patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
+  test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
+- **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
+  one multiplexed connection (ControlMaster) carried 10 sessions in 0.8 s and Docker pings in 0.07 s, but a
+  forward's ssh then exits at once, which `sandbox.Tunnel` reads as a dead tunnel. So the relay moved to revideo
+  itself (an always-on VM): `~/opd_box_relay.sh` there keeps `ssh -R 127.0.0.1:2223:127.0.0.1:22` to the box
+  (its key `~/.ssh/opd_box_relay`, on the box with `restrict,port-forwarding,permitlisten`), so the run does not
+  hang on this machine. 10 of 10 connects through it in 7 s. Teardown: kill the loop (`~/opd_box_relay.pid`),
+  remove that key, and the `127.0.0.1` added to the box key's `from=` on revideo.
+- **E4B run file** (17:00Z): `config/e4b_opd_v1.yaml` = the kept arm (`opd_ab/kept.yaml`) with model
+  `e4b_qat_lora64`, start agent `agents/rl_start_e4b_pe05_t1` (pe05's E4B adapter and prompt, sampling at T 1.0 /
+  top-k 64 / top-p 0.95) and `ext.reward.outcome: at_cut`; 40 steps x 64 tasks x 1 try. `test_opd.py`
+  checks it differs from the kept arm in those keys only. `topology/separate_1p2_t1.yaml` (1 rollout, 2 trainer,
+  1 teacher GPU) is there for E4B because one 32 GB GPU left 0.01 GB spare for the E4B actor at a 28,672-token row
+  (docs/async_rl.md block G).

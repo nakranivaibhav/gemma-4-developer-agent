@@ -3,9 +3,12 @@
 verl function and marks it (registry.mark)."""
 from __future__ import annotations
 
+import logging
 from types import ModuleType
 
 from training.verl_ext.patches.registry import mark, patch, when_imported
+
+log = logging.getLogger(__name__)
 
 
 @patch("T9")
@@ -73,9 +76,12 @@ def teacher_scores_every_row() -> None:
     "TODO: Support output:list[AgentLoopOutput]"), so the other rows would reach the actor with no teacher_logprobs.
     The wrapper scores the others with verl's own per-output call, all at once, then runs verl's postprocess, which
     scores the last. verl's call does nothing for validation or with distillation off. Test: test_opd.py.
+    verl declares the worker with @ray.remote, so the module's AgentLoopWorkerTQ is Ray's ActorClass wrapper and a
+    method set on it never reaches the actor (smoke B tries 2-4, 2026-11-14: the rows reached the actor with no
+    teacher log-probs). The wrapper goes on the class Ray builds the actor from (actor_class).
     """
     def apply(mod: ModuleType) -> None:
-        cls = mod.AgentLoopWorkerTQ
+        cls = actor_class(mod.AgentLoopWorkerTQ)
         orig = cls._agent_loop_postprocess
 
         async def _agent_loop_postprocess(self, output, validate, **kwargs):
@@ -87,11 +93,35 @@ def teacher_scores_every_row() -> None:
     when_imported("verl.trainer.ppo.v1.agent_loop_tq", apply)
 
 
+def actor_class(obj):
+    """The class Ray builds an actor from, or obj itself when it is a plain class. For a @ray.remote class that is
+    __ray_metadata__.modified_class: a subclass Ray makes at decoration, holding its own copy of every method
+    (ray/actor.py _modify_class), pickled to each actor's process. A patch on the original class never reaches it."""
+    from ray.actor import ActorClass
+
+    if not isinstance(obj, ActorClass):
+        return obj
+    return obj.__ray_metadata__.modified_class
+
+
 async def score_rows_but_last(worker, output, validate: bool, kwargs: dict) -> None:
     """O1: the teacher's log-probs for every output but the last, all requests at once, by verl's own call."""
     import asyncio
 
-    if isinstance(output, list) and len(output) > 1:
+    global _O1_SEEN
+    rows = output if isinstance(output, list) else [output]
+    if not _O1_SEEN:
+        _O1_SEEN = True
+        log.warning("verl_ext O1: first try in this worker: %d rows, distillation_enabled=%s, validate=%s",
+                    len(rows), getattr(worker, "distillation_enabled", None), validate)
+    if len(rows) > 1:
         await asyncio.gather(*(worker._compute_teacher_logprobs(
             o, prompt_ids=o.prompt_ids, response_ids=o.response_ids, validate=validate, sample_kwargs=kwargs)
-            for o in output[:-1]))
+            for o in rows[:-1]))
+        if getattr(worker, "distillation_enabled", False) and not validate:
+            bare = [i for i, o in enumerate(rows[:-1]) if o.extra_fields.get("teacher_logprobs") is None]
+            if bare:
+                raise RuntimeError(f"verl_ext O1: rows {bare} of {len(rows)} got no teacher log-probs")
+
+
+_O1_SEEN = False

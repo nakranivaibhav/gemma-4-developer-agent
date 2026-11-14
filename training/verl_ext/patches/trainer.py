@@ -123,7 +123,7 @@ def check_try_rloo(config) -> None:
     pass and PPO's clip outside bypass mode, PPO-clip on vLLM's log-probs when loss_mode is not bypass_mode, more than
     one pass over the batch or update per push, another loss aggregation (its divisor is not the tries), a rejection-sampling veto on
     tokens. With distillation on (docs/opd.md): only verl's per-token estimator, as the advantage, without the task
-    loss."""
+    loss, and every teacher at the rollout temperature (O2)."""
     algo, actor = config.algorithm, config.actor_rollout_ref.actor
     rc = algo.get("rollout_correction", None) or {}
     mode = config.trainer.v1.trainer_mode
@@ -155,9 +155,26 @@ def check_try_rloo(config) -> None:
             "distillation.distillation_loss.use_policy_gradient": (loss.use_policy_gradient, True),
             "distillation.distillation_loss.use_task_rewards": (loss.use_task_rewards, False),
         })
+        # O2: each teacher scores at the rollout temperature, its logits scaled by 1 / T through hf_overrides
+        temp = config.actor_rollout_ref.rollout.temperature
+        for name, teacher in distill.teacher_models.items():
+            kw = (teacher.inference.get("engine_kwargs") or {}).get("vllm") or {}
+            scale = ((kw.get("hf_overrides") or {}).get("text_config") or {}).get("logit_scale", 1.0)
+            wrong[f"distillation.teacher_models.{name} logit_scale x rollout temperature (O2)"] = (
+                round(scale * temp, 9), 1.0)
+    if support_source(config) == "full":
+        # the untruncated arm (docs/opd.md 4.5): no head, so nothing for score centering's support correction
+        wrong["algorithm.rollout_correction.score_centering with ext.support.source full"] = (
+            rc.get("score_centering", False), False)
     wrong = {k: got for k, (got, want) in wrong.items() if got != want}
     if wrong:
         raise ValueError(f"verl_ext T7/T8: try_rloo gives run 9's step only with run 9's loss; these differ: {wrong}")
+
+
+def support_source(config) -> str:
+    """ext.support.source: "sampler" (score over the sampler's kept set, T4) or "full" (no top-k / top-p, score over
+    the whole vocabulary; rows.Rules.from_verl_config checks the sampler)."""
+    return str(((config.get("ext") or {}).get("support") or {}).get("source", "sampler"))
 
 
 def tries_in(batch) -> int:
@@ -201,6 +218,29 @@ def advantage_per_try() -> None:
     when_imported("verl.trainer.ppo.v1.trainer_base", apply)
 
 
+TEACHER_FIELDS = ("teacher_ids", "teacher_logprobs")
+
+
+def check_teacher_fields(mod: ModuleType, batch) -> None:
+    """With distillation on, every row of the step must hold the teacher's fields (O1). TransferQueue hands the actor
+    only the fields all of a batch's rows have (controller.py kv_retrieve_meta, "must fetch fields that the
+    requested samples all have"), so one row without them drops them for every row, and the actor fails far away
+    with a KeyError (smoke B, 2026-11-14). Here the step fails at once and names the rows."""
+    def has(keys) -> bool:
+        try:
+            got = mod.tq.kv_batch_get(keys=keys, partition_id=batch.partition_id, select_fields=list(TEACHER_FIELDS))
+        except (ValueError, KeyError, RuntimeError):
+            return False
+        return all(f in got.keys() for f in TEACHER_FIELDS)
+
+    if has(list(batch.keys)):
+        return
+    missing = [key for key in batch.keys if not has([key])]
+    raise RuntimeError(f"verl_ext T7/O1: the step's rows do not all hold the teacher's log-probs: {len(missing)} of "
+                       f"{len(batch.keys)} rows lack them, e.g. {missing[:6]}; the teacher scores every row in the "
+                       "agent loop (O1)")
+
+
 def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
     """T7's _compute_advantage: advantages and returns (= advantages, as verl's GRPO path) written back per row."""
     import torch
@@ -210,6 +250,8 @@ def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
 
     reward = trainer.config.ext.reward
     check_try_rloo(trainer.config)
+    if mod.is_distillation_enabled(trainer.config.get("distillation")):
+        check_teacher_fields(mod, batch)
     real = [i for i, tag in enumerate(batch.tags) if not tag.get("is_padding", False)]
     data = mod.tq.kv_batch_get(keys=batch.keys, partition_id=batch.partition_id,
                                select_fields=["response_mask", "rm_scores", "turn_floor"])
@@ -301,6 +343,7 @@ def one_step_per_batch() -> None:
                 "dataloader_kwargs": {"shuffle": False},
                 "temperature": ar.rollout.temperature,
                 "verl_ext_step": int(self.global_steps),
+                "verl_ext_support": support_source(self.config),     # T4: the kept set or the whole vocabulary
             })
             output = self.actor_rollout_wg.update_actor(batch)
             output = mod.rename_dict(output["metrics"], "actor/")

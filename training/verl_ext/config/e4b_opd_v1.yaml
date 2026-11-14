@@ -1,0 +1,68 @@
+# On-policy distillation of Gemma 4 E4B from Gemma 4 31B (docs/opd.md), the real run the user signed off on
+# 2026-11-14. e2b_opd_v1.yaml with the E4B student and the kept-set arm of the truncation A/B (opd_ab/kept.yaml):
+# rollouts at temperature 1.0 that keep vLLM's top-k 64 / top-p 0.95 cut, the student scored over that kept set (T4),
+# the teacher at logit_scale 1 (O2 at T 1.0). One try per task, 64 tasks a step, 40 steps: 2,560 tries, about every
+# task of tasks/relevant_judged (2,557) once. Reward graded at the Kaggle cut (user, 2026-11-14); OPD's loss is the
+# teacher's, the reward is reported. (A run file cannot include another: hydra takes its search path from the
+# primary config only, so the knobs are repeated; test_opd.py checks they match e2b_opd_v1 + opd_ab/kept.)
+defaults:
+  - ppo_trainer                # verl's base config, found through hydra.searchpath
+  - recipe: sc_tis
+  - model: e4b_qat_lora64
+  - topology: separate_1p1_t2
+  - sandbox: revideo
+  - tasks: relevant_judged
+  - distill: opd_31b_k1
+  - _self_
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+  run:
+    dir: ${trainer.default_local_dir}/hydra
+trainer:
+  use_v1: true
+  project_name: gemma4_rl
+  experiment_name: e4b_opd_v1
+  total_training_steps: 40
+  save_freq: 1
+  max_actor_ckpt_to_keep: 3
+  val_before_train: false
+  test_freq: -1
+  resume_mode: auto
+  logger: [console, file]
+  default_local_dir: runs/rl/e4b_opd_v1
+reward:
+  num_workers: 1
+data:
+  train_batch_size: 64                      # tasks a step, one try each
+actor_rollout_ref:
+  actor:
+    checkpoint: {save_lora_only: true}
+    ppo_mini_batch_size: 64                 # one optimizer step over the step's 64 tries
+  rollout:
+    n: 1                                    # the teacher scores every token: OPD needs no group
+    temperature: 1.0
+    agent:
+      default_agent_loop: swe_agent
+      agent_loop_config_path: training/verl_ext/agent_loops.yaml
+distillation:
+  teacher_models:
+    teacher_model:
+      inference:
+        engine_kwargs:
+          vllm:
+            hf_overrides: {text_config: {logit_scale: 1.0}}   # O2: 1 / T, the rollout temperature
+ext:
+  harness:
+    base_agent: agents/rl_start_e4b_pe05_t1   # pe05 (sub09's prompt, LB 0.06) at temperature 1.0, top-k 64, top-p 0.95
+    kaggle_clock_cut_s: 330
+    search_similar_code: false
+    wall_guard_minutes: 30
+  reward:
+    outcome: at_cut
+    nudge_penalty: 0.5
+    nudge_mode: turn
+    think_cap_penalty: 0.2
+    think_cap_ramp_start: 3280
+    think_cap_budget: 4096
+    think_cap_try_max: 0.5
+    mask_forced_think_close: true

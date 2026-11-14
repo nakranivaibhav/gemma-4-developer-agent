@@ -27,8 +27,10 @@ REQUEST = {"model": "main_lora", "messages": [{"role": "user", "content": "hi"}]
 
 
 def reply(body: dict) -> dict:
+    """At most top_logprobs entries per token, as vLLM sends (none for top_logprobs 0)."""
+    n = body.get("top_logprobs", 65)
     content = [{"token": f"token_id:{t}", "logprob": top[0][1], "bytes": None,
-                "top_logprobs": [{"token": f"token_id:{i}", "logprob": lp, "bytes": None} for i, lp in top]}
+                "top_logprobs": [{"token": f"token_id:{i}", "logprob": lp, "bytes": None} for i, lp in top[:n]]}
                for t, top in zip(SAMPLED, TOPS)]
     return {"id": "x", "object": "chat.completion", "model": body["model"], "prompt_token_ids": PROMPT,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop",
@@ -110,6 +112,25 @@ def test_chat_call_captured(tmp_path):
     assert c["top_ids"] == [[i for i, _ in t] for t in TOPS] and c["top_logprobs"] == [[lp for _, lp in t] for t in TOPS]
     assert c["params"] == {"temperature": 0.7, "top_p": 0.95, "top_k": 64} and c["finish_reason"] == "stop"
     assert c["versions"] is None                           # no H4 upstream
+
+
+def test_full_vocab_call_asks_for_no_head(tmp_path):
+    """K = 0 (ext.support.source full, docs/opd.md 4.5): the sampled log-probs only, no top list, no V5 cut; the
+    capture holds empty top lists and the request's uncut sampling."""
+    body = {**REQUEST, "temperature": 1.0, "top_k": -1, "top_p": 1.0}
+
+    async def go():
+        async with Fake() as up, Proxy(up.url, tmp_path / "cap.jsonl.gz", 0, "r/t") as p:
+            return up, await harness_call(p.port, body)
+
+    up, (status, got) = asyncio.run(go())
+    sent, _ = up.seen[0]
+    assert status == 200 and sent == {**body, "logprobs": True, "top_logprobs": 0, "return_token_ids": True,
+                                      "return_tokens_as_token_ids": True}
+    calls, _ = rollouts.read_capture(tmp_path / "cap.jsonl.gz")
+    c = calls["r/t"][0]
+    assert c["top_ids"] == c["top_logprobs"] == [[], [], []] and c["logprobs"] == [-0.1, 0.0, -0.3]
+    assert c["params"] == {"temperature": 1.0, "top_p": 1.0, "top_k": -1} and c["completion_ids"] == SAMPLED
 
 
 def test_versions_recorded_not_sent_on(tmp_path):

@@ -55,7 +55,8 @@ KAGGLE_BATCHED_TOKENS = 2048    # run 9's unset max_num_batched_tokens as Kaggle
 # the trainer's worker group, and separate_async adds standalone ones on GPUs of their own (llm_server.py:490-501,
 # trainer_separate_async.py:157-169, which gives them standalone_gpu_memory_utilization).
 TOPOLOGY_MODES = {"sync_1gpu": ["HYBRID"], "sync_2gpu": ["HYBRID"], "sync_4gpu": ["HYBRID"], "colocate_2gpu": ["HYBRID"],
-                  "separate_1p1": ["HYBRID", "STANDALONE"], "separate_2p2": ["HYBRID", "STANDALONE"]}
+                  "separate_1p1": ["HYBRID", "STANDALONE"], "separate_2p2": ["HYBRID", "STANDALONE"],
+                  "separate_1p1_t2": ["HYBRID", "STANDALONE"], "separate_1p2_t1": ["HYBRID", "STANDALONE"]}
 # The differences left in vLLM's resolved engine config (the reasons above)
 CONFIG_DIFFERS = {
     "cache_config.gpu_memory_utilization", "instance_id", "model_config.enable_sleep_mode", "model_config.max_logprobs",

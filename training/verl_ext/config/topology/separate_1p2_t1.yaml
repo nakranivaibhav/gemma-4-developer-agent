@@ -1,0 +1,21 @@
+# @package _global_
+# 4 GPUs for on-policy distillation of E4B (docs/opd.md): 1 generates all the time, 2 train all the time (FSDP2 shards
+# the student across them), 1 holds the teacher (one vLLM replica at tensor parallel 1). On one 32 GB GPU the E4B actor
+# peaks at 30.25 of 31.3 GB at a 28,672-token row with no weight sync on (docs/async_rl.md, block G), so the E4B
+# trainer gets two GPUs here; separate_1p1_t2.yaml gives the teacher two instead.
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 2               # trainer GPUs
+  v1:
+    trainer_mode: separate_async
+    separate_async: {parameter_sync_step: 1, num_warmup_batches: 1}
+actor_rollout_ref:
+  rollout:
+    nnodes: 1
+    n_gpus_per_node: 1             # rollout GPUs
+    tensor_model_parallel_size: 1
+    standalone_gpu_memory_utilization: 0.88   # the production server's value
+    checkpoint_engine: {backend: nccl}        # separate_async needs nccl, nixl or mooncake
+distillation:
+  nnodes: 1
+  n_gpus_per_node: 1               # teacher GPUs: one replica at the teacher's tensor_model_parallel_size 1

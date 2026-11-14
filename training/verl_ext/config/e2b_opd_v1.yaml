@@ -44,7 +44,7 @@ ext:
     search_similar_code: false
     wall_guard_minutes: 30
   reward:
-    outcome: strict
+    outcome: at_cut                          # graded at the cut, as every RL run (standing order 2026-11-14)
     nudge_penalty: 0.5
     nudge_mode: turn
     think_cap_penalty: 0.2

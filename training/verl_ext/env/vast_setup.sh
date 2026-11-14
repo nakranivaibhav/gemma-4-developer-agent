@@ -48,14 +48,17 @@ if [ "${OPD:-0}" = 1 ]; then
     && echo '$T31_SHA  $T31/model.safetensors' | sha256sum -c --quiet \
     && cp agents/rl_start_e2b_zero/adapters/main_lora/adapter_model.safetensors $A/ \
     && echo '$ZERO_SHA  $A/adapter_model.safetensors' | sha256sum -c --quiet"
-else
-  say "E4B weights (the box downloads the 11.5 GB file from Hugging Face) + start adapter"
-  E4B=data/external/models/gemma-4-e4b-it-qat-w4a16-ct
-  $SSH "$HOST" "cd /root/gm && envs/verl/bin/hf download google/gemma-4-E4B-it-qat-w4a16-ct model.safetensors \
-    --local-dir $E4B >/dev/null && echo '$E4B_SHA  $E4B/model.safetensors' | sha256sum -c --quiet"
-  rsync -aL --partial --mkpath --exclude model.safetensors --exclude .cache -e "$SSH" "$E4B/" "$HOST:/root/gm/$E4B/"
+fi
+say "E4B weights (the box downloads the 11.5 GB file from Hugging Face) + start adapter"   # RL and the E4B OPD run
+E4B=data/external/models/gemma-4-e4b-it-qat-w4a16-ct
+$SSH "$HOST" "cd /root/gm && envs/verl/bin/hf download google/gemma-4-E4B-it-qat-w4a16-ct model.safetensors \
+  --local-dir $E4B >/dev/null && echo '$E4B_SHA  $E4B/model.safetensors' | sha256sum -c --quiet"
+rsync -aL --partial --mkpath --exclude model.safetensors --exclude .cache -e "$SSH" "$E4B/" "$HOST:/root/gm/$E4B/"
+rsync -aL --partial --mkpath -e "$SSH" agents/rl_start_e4b_pe05/adapters/main_lora/ \
+  "$HOST:/root/gm/agents/rl_start_e4b_pe05/adapters/main_lora/"
+if [ "${OPD:-0}" = 1 ]; then      # e4b_opd_v1's start agent: pe05 at temperature 1.0, the same adapter (gitignored)
   rsync -aL --partial --mkpath -e "$SSH" agents/rl_start_e4b_pe05/adapters/main_lora/ \
-    "$HOST:/root/gm/agents/rl_start_e4b_pe05/adapters/main_lora/"
+    "$HOST:/root/gm/agents/rl_start_e4b_pe05_t1/adapters/main_lora/"
 fi
 say "push outside rows"
 envs/harness/bin/python -I kits/swe-agent/remote/push_outside.py --jsonl "$ROWS" --graphs-only "$SSH" "$HOST" /root/gm $POOL
