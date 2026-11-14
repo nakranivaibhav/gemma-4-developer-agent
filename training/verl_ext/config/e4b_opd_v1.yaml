@@ -52,6 +52,10 @@ distillation:
           vllm:
             hf_overrides: {text_config: {logit_scale: 1.0}}   # O2: 1 / T, the rollout temperature
 ext:
+  sandbox:
+    image_keep_s: 1800           # one try per task a pass, so an image is not needed again soon; at the
+                                 # default 7,200 s the run's own 179 images filled revideo and none could go
+                                 # (2026-11-14 21:00Z, step 4 stalled; docs/opd.md)
   harness:
     base_agent: agents/rl_start_e4b_pe05_t1   # pe05 (sub09's prompt, LB 0.06) at temperature 1.0, top-k 64, top-p 0.95
     kaggle_clock_cut_s: 330

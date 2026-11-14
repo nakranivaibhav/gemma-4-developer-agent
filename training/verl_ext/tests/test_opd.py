@@ -357,7 +357,8 @@ def test_ab_arms_differ_in_the_support_only():
 E4B_DIFF = {"actor_rollout_ref.model.path", "actor_rollout_ref.rollout.prometheus.served_model_name",
             "actor_rollout_ref.model.lora_adapter_path", "ext.harness.base_agent",
             "trainer.experiment_name", "trainer.default_local_dir", "actor_rollout_ref.rollout.trace.experiment_name",
-            "trainer.n_gpus_per_node", "distillation.n_gpus_per_node"}   # separate_1p2_t1: 2 trainer GPUs, 1 teacher
+            "trainer.n_gpus_per_node", "distillation.n_gpus_per_node",
+            "ext.sandbox.image_keep_s"}   # separate_1p2_t1: 2 trainer GPUs, 1 teacher
 
 
 def test_e4b_run_is_the_kept_arm_on_e4b():

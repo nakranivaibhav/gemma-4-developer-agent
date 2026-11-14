@@ -334,7 +334,20 @@ Plan:
   max 15,775 tokens; step 2,193 s (rollout 1,225, update 960, sync 3.9); actor peak 18.3 GB allocated per trainer
   GPU (nvidia-smi: trainers 21.4 / 23.7 GB, rollout and teacher ~31 GB). Step 1 runs rollout and update in turn;
   after it separate_async overlaps them, so a step should take about the longer of the two (~16-20 min): 40 steps
-  ~12-13 h, ending ~08:00-09:00Z, ~$40. Fix: O1 patches the class Ray pickles (`actor_class` in
+  ~12-13 h, ending ~08:00-09:00Z, ~$40.
+- Tick 20:08Z: run live, GPUs busy, so smoke B's rerun and smoke UN wait. QA's O2 bf16 finding deferred: it bites
+  only at T != 1 (opd_31b_k1, no run planned; the A/B arms and the E4B run use scale 1, where O2 does nothing),
+  and scaling in fp32 doubles the teacher's logit chunks on a GPU that peaked at 31,240 of 32,607 MiB. Reopen if
+  a T != 1 run is planned: scale in fp32 and re-measure the teacher's peak with env/teacher_check.py.
+- **E4B run stalled at step 4; fixed and resumed** (tick 21:03Z). Steps 2 and 3: loss 1.22 / 1.14, k1 0.61 /
+  0.55, 930 s / 2,770 s; step 3 trained 37 of 64 tries (37 tries left out). Then all 4 GPUs sat at 0% and revideo
+  ran no container: every pull was refused, "no disk to pull ...: 207 GB free on the Docker host, 240 GB needed"
+  (floor 150 GB + 15 GB x 6 parallel pulls). The run's own pulls filled the disk: 179 of revideo's 183 images
+  (349 GB) were this run's, all last used under 2 h ago, and eviction keeps an image for `keep_s` = 7,200 s after
+  its last use, so none could go. With one try per task a pass, an image is not needed again soon. Fix:
+  `ext.sandbox.image_keep_s` (images.py from_config; default 7,200 s as before) set to 1,800 s in e4b_opd_v1.
+  Stopped by PID at 21:06:29Z (checkpoint step 3), resumed 21:06:56Z from step 3; the first log moved to
+  runs/logs/e4b_opd_v1_part1.log. Earlier E4B RL runs dealt 8 tasks x 8 tries a step, so far fewer images in 2 h. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;

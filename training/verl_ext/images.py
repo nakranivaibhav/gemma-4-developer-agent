@@ -152,7 +152,7 @@ class Images:
         return cls(image_of, order, docker_cli(sock=tunnel.sock if tunnel else None), free_disk,
                    ROOT / config.trainer.default_local_dir / "images.json", int(sb.prefetch),
                    int(sb.pull_par) // workers, float(sb.disk_free_gb), int(sb.pull_par),
-                   ensure=tunnel.ensure if tunnel else None)
+                   keep_s=float(sb.get("image_keep_s", 7200)), ensure=tunnel.ensure if tunnel else None)
 
     def image(self, task: str) -> str:
         if task not in self.names:
