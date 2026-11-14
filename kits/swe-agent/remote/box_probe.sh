@@ -19,11 +19,17 @@ OUT=runs/rl/${EXP}_probe; mkdir -p "$OUT" runs/logs
 SOCK=/tmp/${EXP}_probe_docker.sock
 say() { echo "PROBE $(date -u +%FT%H:%MZ) $*"; }
 TUN=; SRV=
+# The tunnel reopens itself: on 2026-11-14 it dropped during the step-0 test and every Kaggle try after that failed
+# with "connection refused" (the Kaggle lane's sandbox talks to Docker over this socket the whole time).
 tunnel() {
-  [ -n "$TUN" ] && kill -0 "$TUN" 2>/dev/null && return 0
-  rm -f "$SOCK"
-  ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "$SOCK:/var/run/docker.sock" "$DOCK" &
-  TUN=$!; sleep 5
+  if [ -z "$TUN" ] || ! kill -0 "$TUN" 2>/dev/null; then
+    ( while :; do
+        ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+          -o StreamLocalBindUnlink=yes -L "$SOCK:/var/run/docker.sock" "$DOCK"
+        echo "PROBE $(date -u +%FT%H:%MZ) tunnel to $DOCK dropped; reopening"; sleep 3
+      done ) &
+    TUN=$!; sleep 5
+  fi
   DOCKER_HOST=unix://$SOCK docker info >/dev/null 2>&1
 }
 stop_server() {
@@ -53,7 +59,7 @@ export_new() {
 # the run keeps only its newest 3 checkpoints and a test takes longer than 3 steps: export in a loop of its own
 ( while :; do export_new; sleep 60; done ) > "$OUT/export.log" 2>&1 &
 EXP_LOOP=$!
-trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && kill $TUN 2>/dev/null; rm -f "$SOCK"' EXIT
+trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && { pkill -P "$TUN"; kill "$TUN"; } 2>/dev/null; rm -f "$SOCK"' EXIT
 
 while :; do
   next=

@@ -12,6 +12,7 @@ Scoring: training/rl/reward.classify, as loop._eval; both the in-clock count and
 usage (repo root, on the box): DOCKER_HOST=unix://<sock> DOCK=gm-dock SERVE_PORT=8200 \\
     uv run python kits/swe-agent/remote/box_eval.py <agent_dir> <model_dir> <name> [adapter_dir]
 -> runs/rl/<name>/eval_p0000/eval.json, and an EVAL_DONE line.  env CONC (default 32): tries at once.
+env LANES (default "kaggle outside"): the lanes to run, e.g. LANES=kaggle to redo only the Kaggle lane under a new name.
 """
 import json
 import os
@@ -34,6 +35,7 @@ FLOOR_GB = 150          # free disk kept on the Docker host for the RL run's own
 CHUNK_GB = 40           # compressed GB of outside test images per chunk
 CONC = int(os.environ.get("CONC", "32"))
 DOCK = os.environ.get("DOCK", "gm-dock")
+LANES = os.environ.get("LANES", "kaggle outside").split()
 KIDS, KJSONL = "data/outside/test_v4/test_v4_kaggle.ids", "data/outside/test_v4/test_v4_kaggle.jsonl"
 OIDS, OJSONL = "data/outside/test_v4/test_v4_outside.ids", "data/outside/test_v4/test_v4_outside.jsonl"
 
@@ -151,9 +153,16 @@ def main():
         sha = None
     print(f"EVAL_START agent={agent} adapter={adapter} model={model} {L.utc()}", flush=True)
     kids = rollout.task_ids(KIDS)
-    rr = lp._rollout_tasks(f"rl_{name}_e0000", sd, kids, 2, f"rl={name} eval=kaggle",
-                           {"TASKS_JSONL": str(C.ROOT / KJSONL)})
-    parts = {"kaggle": part(lp, lp._scored(rr.run_ids), kids, rr.run_ids), "outside": outside(lp, sd, name)}
+    # every Kaggle task's repo snapshot must be on this box (2026-11-14: 25 of 129 were, and 94 tries failed one by one)
+    gone = [t for t in kids if not any((ROOT / f"data/snapshots/{t}{e}").exists() for e in (".tar.gz", ".tgz"))]
+    assert "kaggle" not in LANES or not gone, f"{len(gone)} Kaggle snapshots missing from data/snapshots, e.g. {gone[:3]}"
+    parts = {}
+    if "kaggle" in LANES:
+        rr = lp._rollout_tasks(f"rl_{name}_e0000", sd, kids, 2, f"rl={name} eval=kaggle",
+                               {"TASKS_JSONL": str(C.ROOT / KJSONL)})
+        parts["kaggle"] = part(lp, lp._scored(rr.run_ids), kids, rr.run_ids)
+    if "outside" in LANES:
+        parts["outside"] = outside(lp, sd, name)
     tot = {x: sum(p[x] for p in parts.values()) for x in ("tries", "expected", "excluded", "solved_in_clock",
                                                           "solved_at_cut", "cut")}
     n_ok = tot["tries"] - tot["excluded"]
