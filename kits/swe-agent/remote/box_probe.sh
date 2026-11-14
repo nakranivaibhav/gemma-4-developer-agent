@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Test checks during an RL run, ON the rented GPU box, on the one GPU the run leaves free (user, 2026-11-14: the home
+# GPU is not available; the 8-GPU box trains on 7 and tests on the 8th). For each step in STEPS:
+#   - as soon as runs/rl/<exp>/global_step_<N>/actor is whole, export its LoRA (the run keeps only its newest few
+#     checkpoints, and a test takes longer than a step); step 0 = the start agent's own adapter, no export;
+#   - one test at a time: a vLLM server for that adapter on the probe GPU (serve_fast.sh, plain decoding as the evals),
+#     then kits/swe-agent/remote/box_eval.py (test_v4, both lanes, sandboxes on the run's Docker host), then the
+#     server stops. Results: runs/rl/test_v4_<exp>_s<NNNN>/eval_p0000/eval.json, a marker <adapter>.scored.
+# Monitor only: no checkpoint is picked by these scores here. Ends after the last step in STEPS is scored, or when the
+# run's marker exists and every exported adapter is scored.
+# usage (repo root, on the box): bash kits/swe-agent/remote/box_probe.sh <exp> <agent_dir> <model_dir> <gpu> <steps...>
+#   env DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), RUN_MARKER (default /tmp/<exp>.done)
+set -uo pipefail
+EXP=$1; AGENT=$2; MODEL=$3; GPU=$4; shift 4; STEPS="$*"
+cd "$(dirname "$0")/../../.."
+DOCK=${DOCK:-gm-dock}; PORT=${SERVE_PORT:-8200}; RUN_MARKER=${RUN_MARKER:-/tmp/$EXP.done}
+export CONC=${CONC:-32}
+OUT=runs/rl/${EXP}_probe; mkdir -p "$OUT" runs/logs
+SOCK=/tmp/${EXP}_probe_docker.sock
+say() { echo "PROBE $(date -u +%FT%H:%MZ) $*"; }
+TUN=; SRV=
+tunnel() {
+  [ -n "$TUN" ] && kill -0 "$TUN" 2>/dev/null && return 0
+  rm -f "$SOCK"
+  ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L "$SOCK:/var/run/docker.sock" "$DOCK" &
+  TUN=$!; sleep 5
+  DOCKER_HOST=unix://$SOCK docker info >/dev/null 2>&1
+}
+stop_server() {
+  [ -n "$SRV" ] || return 0
+  kill -TERM -- -"$SRV" 2>/dev/null
+  for _ in $(seq 30); do kill -0 -- -"$SRV" 2>/dev/null || break; sleep 2; done
+  kill -KILL -- -"$SRV" 2>/dev/null; SRV=
+}
+trap 'stop_server; [ -n "$TUN" ] && kill $TUN 2>/dev/null; rm -f "$SOCK"' EXIT
+
+ad_of() { printf '%s/adapter_s%04d' "$OUT" "$1"; }
+export_new() {
+  for n in $STEPS; do
+    ad=$(ad_of "$n")
+    [ -f "$ad/adapter_model.safetensors" ] && continue
+    if [ "$n" = 0 ]; then
+      mkdir -p "$ad" && cp "$AGENT/adapters/main_lora/"* "$ad/" && say "step 0 = the start adapter"
+      continue
+    fi
+    actor=runs/rl/$EXP/global_step_$n/actor
+    [ -f "$actor/fsdp_config.json" ] || continue
+    say "export step $n"
+    envs/verl/bin/python -m training.verl_ext.export "$actor" "$ad" --like "$AGENT/adapters/main_lora" \
+      || { say "export step $n failed"; rm -rf "$ad"; }
+  done
+}
+
+while :; do
+  export_new
+  next=
+  for n in $STEPS; do
+    ad=$(ad_of "$n")
+    [ -f "$ad/adapter_model.safetensors" ] && [ ! -f "$ad.scored" ] && { next=$n; break; }
+  done
+  if [ -n "$next" ]; then
+    ad=$(ad_of "$next"); NAME=test_v4_${EXP}_s$(printf %04d "$next"); agent_dir=$OUT/agent_s$(printf %04d "$next")
+    if ! tunnel; then say "Docker host $DOCK not reachable; retry in 5 min"; sleep 300; continue; fi
+    rm -rf "$agent_dir"
+    uv run python -I -c "import sys; sys.path.insert(0, '.'); from pathlib import Path; from training.rl import publish; \
+publish.make_agent(Path('$AGENT').resolve(), Path('$ad').resolve(), Path('$agent_dir').resolve())" \
+      || { say "agent for step $next failed"; sleep 300; continue; }
+    say "server for step $next on GPU $GPU, port $PORT"
+    CUDA_VISIBLE_DEVICES=$GPU SERVE_PORT=$PORT MAX_NUM_SEQS=$CONC SPEC= MODEL_DIR=$MODEL \
+      setsid bash kits/swe-agent/serve/serve_fast.sh "$agent_dir" > "runs/logs/serve_$NAME.log" 2>&1 < /dev/null &
+    SRV=$!
+    up=0
+    for _ in $(seq 180); do curl -s -m 2 "127.0.0.1:$PORT/v1/models" >/dev/null && { up=1; break; }
+      kill -0 "$SRV" 2>/dev/null || break; sleep 5; done
+    if [ "$up" != 1 ]; then say "server for step $next did not start (runs/logs/serve_$NAME.log)"; stop_server; sleep 300; continue; fi
+    say "eval step $next ($NAME, log runs/logs/$NAME.log)"
+    DOCKER_HOST=unix://$SOCK DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL \
+      uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 2700 -- \
+      uv run python kits/swe-agent/remote/box_eval.py "$agent_dir" "$MODEL" "$NAME" "$ad"
+    say "eval step $next exit $? $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" | tail -1 | cut -c1-400)"
+    stop_server
+    grep -aq EVAL_DONE "runs/logs/$NAME.log" && touch "$ad.scored"
+    continue
+  fi
+  last=${STEPS##* }
+  [ -f "$(ad_of "$last").scored" ] && break
+  [ -f "$RUN_MARKER" ] && ! ls runs/rl/$EXP/global_step_*/actor/fsdp_config.json >/dev/null 2>&1 && break
+  sleep 60
+done
+say "all probes done"
+touch "/tmp/${EXP}_probe.done"
