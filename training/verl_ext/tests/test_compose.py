@@ -129,8 +129,8 @@ def test_combination(choice):
                 "data.custom_cls.path", "actor_rollout_ref.rollout.agent.agent_loop_config_path",
                 "ext.tasks.outside_jsonl", "ext.harness.base_agent"]:
         value = get(cfg, key)
-        if value is not None:
-            assert (ROOT / value).exists(), f"{key}: {value} does not exist"
+        for one in [value] if isinstance(value, str) else value or []:      # train_files may be a list of pool files
+            assert (ROOT / one).exists(), f"{key}: {one} does not exist"
 
     rollout, actor, model = cfg.actor_rollout_ref.rollout, cfg.actor_rollout_ref.actor, cfg.actor_rollout_ref.model
     # only the LoRA is ever pushed: vLLM loads the int4 base from disk (patch V1 relies on it)

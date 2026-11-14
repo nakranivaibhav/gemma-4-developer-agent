@@ -4,7 +4,8 @@ verl takes a step's tasks from its dataset through a random or sequential sample
 The deck is a dataset whose order is our sampler's (training/rl/sampler.py, order "shuffle"): the pool file's tasks
 shuffled once with random.Random(0), the seed run 9's sampler used (sampler.py:463 passes none; ext.tasks.sort_seed
 orders the "sorted" mode only), dealt in that order, so no task repeats until all were dealt. `data.shuffle: false`
-gives verl's sequential sampler, and its dataloader state resumes the deal.
+gives verl's sequential sampler, and its dataloader state resumes the deal. Order "blocks" (2026-11-14) is for a set
+that grows: each pool file is shuffled on its own and the files are dealt one after the other.
 
 One item per task: `task_id` (the agent loop's task), `raw_prompt` (verl counts a batch by it; the harness builds the
 real prompt), `data_source`, `agent_name` and `index`. Each item's fields reach SweAgentLoop.run as keywords.
@@ -44,6 +45,15 @@ def deal_order(ids: list[str], seed: int = 0) -> list[str]:
     return order
 
 
+def deck_order(files, order: str = "shuffle") -> list[str]:
+    """The deal order of the pool files. "shuffle": all files as one list, shuffled once. "blocks": each file
+    shuffled on its own and dealt in file order, so a file added later leaves the deal of the first as it was."""
+    ids = read_pool(files)                                   # every check, over all the files
+    if order == "blocks":
+        return [t for f in files for t in deal_order(sampler.read_ids(ROOT / f))]
+    return deal_order(ids)
+
+
 class TaskDeck(Dataset):
     def __init__(self, data_files, tokenizer=None, processor=None, config=None, max_samples: int = -1):
         files = [data_files] if isinstance(data_files, str | Path) else list(data_files)
@@ -52,11 +62,11 @@ class TaskDeck(Dataset):
             raise ValueError("data.deck is not set: the tasks group sets it to ${ext.tasks}")
         order = deck.order
         retire_outside = deck.get("retire_window") and "outside" in (deck.get("retire_lanes") or [])
-        if order != "shuffle" or float(deck.kaggle_frac) or retire_outside:
+        if order not in ("shuffle", "blocks") or float(deck.kaggle_frac) or retire_outside:
             raise NotImplementedError(f"until phase 5 the deck deals outside tasks in shuffled order, without retire: "
                                       f"order {order}, kaggle_frac {deck.kaggle_frac}, retire_lanes "
                                       f"{deck.get('retire_lanes')}")
-        self.tasks = deal_order(read_pool(files))
+        self.tasks = deck_order(files, order)
         if max_samples is not None and max_samples > 0:
             self.tasks = self.tasks[:max_samples]
 

@@ -40,7 +40,7 @@ from training.rl import rollouts
 from training.verl_ext import images as images_mod
 from training.verl_ext import rows as rows_mod
 from training.verl_ext import sandbox
-from training.verl_ext.deck import deal_order, read_pool
+from training.verl_ext.deck import deck_order
 from training.verl_ext.main import ROOT
 from training.verl_ext.proxy import Proxy
 
@@ -70,7 +70,7 @@ def shared(config, tokenizer) -> tuple[rows_mod.Rules, sandbox.Slots, sandbox.Ta
         _SHARED["slots"] = sandbox.Slots.from_config(config)
         _SHARED["tasks"] = sandbox.TaskRows(ROOT / config.ext.tasks.outside_jsonl)
         files = config.data.train_files
-        order = deal_order(read_pool([files] if isinstance(files, str) else list(files)))   # the deck's (deck.py)
+        order = deck_order([files] if isinstance(files, str) else list(files), config.ext.tasks.order)   # the deck's
         _SHARED["images"] = images_mod.Images.from_config(config, _SHARED["tasks"].image, order,
                                                           _SHARED["slots"])
     return _SHARED["rules"], _SHARED["slots"], _SHARED["tasks"], _SHARED["images"]
