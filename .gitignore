@@ -68,3 +68,5 @@ MEMORY.md
 
 # zero-init RL start adapter (377 MB): local, like the SFT weights
 agents/rl_start*/adapters/**/*.safetensors
+# prompt-engineering arms on E4B (2026-11-15): the same zero-init adapter, local only
+agents/e4b_pe_*/adapters/**/*.safetensors
