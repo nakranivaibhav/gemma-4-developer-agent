@@ -20,7 +20,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | # | Item | State |
 |---|---|---|
 | 0 | Numbers from e4b_m2's own records (no rental) | done 2026-11-15 |
-| 1a | One-GPU speed ratios: RTX 5090, RTX PRO 6000 96 GB, H200 (B200 only if 8 H200 fall short): update tokens/s and tries/min on the same inputs | next |
+| 1a | One-GPU speed ratios: RTX 5090, RTX PRO 6000 96 GB, H200 (B200 only if 8 H200 fall short): update tokens/s and tries/min on the same inputs | done 2026-11-15 |
 | 1b | Docker host on EC2 (64 cores, ca-central-1): containers per core, try start time, tool-call round trip | open |
 | 1c | Real steps on one multi-GPU box: update tokens/s at 2, 4, 8 trainer GPUs; tries/min per rollout GPU against tries in flight; idle share with `num_warmup_batches` raised | open |
 | 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | open |
@@ -31,6 +31,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | Date | Item | Vast | EC2 |
 |---|---|---|---|
 | 2026-11-15 | item 0 (records only) | $0 | $0 |
+| 2026-11-15 | item 1a: three one-GPU boxes, 21 to 37 min each (60817228, 60817229, 60817232) | $3.04 | $0 |
 
 ## Log
 
@@ -134,3 +135,53 @@ start. Script: `analysis/fast_step_try_time.py 12,16,20,22,31 120 out.json`; the
   $1.58/h; 60817232 H200 NVL 140 GB Colorado $3.62/h. Together $5.91/h. Vast credit before: $140.92.
 - **Vast's own score (`dlperf`) for these offers:** 5090 199, RTX PRO 6000 S 279, H200 NVL 453: ratios 1.4 and 2.3
   to a 5090. Predicted; the benchmark measures ours.
+
+### 2026-11-15T18:20Z. Item 1a: one-GPU speeds, measured
+
+Source: `runs/rl/fast_step/gpu_bench_{5090,pro6000,h200}_{update,serve}.json` (the three boxes of the entry above; all
+destroyed, the last at 18:20Z). Same inputs on each: 29 rows, 312,576 tokens for the update (second of two passes
+shown, the two agree within 1%); 341 requests of 512 output tokens for the server.
+
+| GPU (one) | Update tokens/s | vs 5090 | Server output tokens/s at 32 / 100 / 200 in flight | vs 5090 at 200 | Vast's score said |
+|---|---|---|---|---|---|
+| RTX 5090 (California) | 2,160 | 1.00 | 1,617 / 1,976 / 2,231 | 1.00 | 1.0 |
+| RTX PRO 6000 S 96 GB (Michigan) | 2,846 | 1.32 | 1,640 / 2,115 / 2,549 | 1.14 | 1.4 |
+| H200 NVL 140 GB (Colorado) | 3,639 | 1.68 | 1,440 / 1,841 / 2,280 | 1.02 | 2.3 |
+
+- **The update follows the GPU; the server does not.** The H200 trains 1.68 times as fast as a 5090 and serves no
+  faster. During the server job vLLM's engine process used 1.7 to 1.8 CPU cores for the whole wall time on all three
+  boxes (`engine_core_cpu_s` / `wall_s`), so one server process is held by the host's CPU, not by the card. More
+  output tokens/s per GPU would need a second server process on the same card (not built; verl starts one per GPU).
+- **The rented 5090 matches this machine's 5090** on the server (2,231 against 2,254 at 200 in flight) and beats the
+  per-GPU update speed of e4b_m2 (2,160 alone against 1,425 to 1,820 with two GPUs training together, on other rows).
+  What is lost when GPUs train together is item 1c.
+- **Peak GPU memory of the update:** 24 GB on every card (one row per micro-batch), so the larger cards' memory is
+  unused by the trainer as configured.
+- **The H200 box needed a second setup:** its first stopped on a download timeout from NVIDIA's package server
+  (17:58Z); the rerun on the same box passed. That cost about 11 of its 37 minutes.
+
+**The node for items 1c and 2 (predicted from these numbers):**
+
+| Node | $/h | Split | Update, 2.17 M / 2.74 M tokens | Generation, 2.47 M output tokens |
+|---|---|---|---|---|
+| 8x RTX 5090 | 4.48 to 6.08 | 4 train + 4 generate | 251 s / 317 s | 277 s |
+| 8x RTX PRO 6000 S | 12.48 | 4 train + 4 generate | 191 s / 241 s | 242 s |
+| 4x H200 NVL | 16.96 | 2 train + 2 generate | 298 s / 376 s | 542 s |
+
+All three assume tokens/s grows in line with the trainer GPU count and that each server runs at its 200-in-flight
+speed. The 8x RTX PRO 6000 S node is the only one with room on both jobs, so it is the one rented. 8 H200 would not
+fall short on the update (14,500 tokens/s on 4), so no B200 was rented; an 8x H200 node costs $30 to $63/h, above
+what the cap holds for a stress test.
+
+### 2026-11-15T18:21Z. Items 1b and 1c started: the node and its Docker host
+
+- **GPU box:** Vast 60820058, 8x RTX PRO 6000 S 96 GB, 256 cores, 755 GB RAM, Michigan, $12.55/h, rented 18:11Z.
+- **Docker host:** EC2 `i-007ef0b78777e08b5`, m6a.24xlarge spot (96 vCPU, 369 GB RAM, 1,000 GB gp3 at 16,000 IOPS),
+  ca-central-1d, about $1.58/h, up 18:10Z. Script: `training/verl_ext/env/ec2_dock.sh` (up, allow, down, list).
+- **Route, GPU box to Docker host:** TCP connect 41.0 ms median over 10 (40.6 to 43.4): under the 50 ms rule; both
+  ends are in North America.
+- **Start agent:** `agents/rl_start_e4b_m2s20` = `agents/rl_start_e4b_merge2` with the step-20 adapter (md5
+  `e77aa15724c7`); the optimizer starts fresh.
+- **Trainer scaling:** `gpu_bench.py update` under `torch.distributed.run` with 2, 4 and 8 ranks, one GPU each,
+  every rank training the same rows.
+
