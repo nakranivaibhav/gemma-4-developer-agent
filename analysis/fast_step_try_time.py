@@ -2,7 +2,7 @@
 (record utc -> next request's created), time before the first request and after the last."""
 import gzip, json, glob, os, re, sys, random, statistics as st
 from multiprocessing import Pool
-R="runs/rl/e4b_m2_box/run/tries"
+R=os.environ.get("TRIES", "runs/rl/e4b_m2_box/run/tries")   # a run's tries folder
 def one(d):
     try:
         led=json.loads(open(d+"/ledger.jsonl").readline()); rows=json.load(open(d+"/rows.json"))
