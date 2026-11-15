@@ -412,3 +412,7 @@ Plan:
 - 04:05Z: step 12: 63 tries, loss 0.938, k1 0.29, 3,196 s; credit $118.60. Steps 10-12 average ~50 min, so the
   28 left take ~23 h; credit at $8.63/h reaches zero ~17:45Z, ~12 steps short.
 - 05:06Z: step 13: 64 tries, loss 0.892, k1 0.28, 2,748 s; credit $109.74.
+- 05:44Z: **task outcomes are falling.** Steps 6-15 (64 tries each): resolved at the Kaggle cut 11 -> 4 (avg 10.2
+  over steps 6-10, 6.2 over 11-15), tries cut by the clock 23 -> 64 of 64, empty patches 6 -> 38, mean tool calls
+  33 -> 56. The student imitates the teacher token by token and drifts to longer tries that the 330 Kaggle-s cut
+  stops before a patch; the task reward is not in the loss. Teacher k1 still falls (0.43 -> 0.26).
