@@ -14,6 +14,7 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `fail_bins.py` | unsolved tries against the gold patch: no patch, wrong file, other lines, or the gold lines with a wrong fix |
 | `missed_hunks.py` | what the untouched parts of the gold patch are, for tries that touched only some of them |
 | `undefined_eval.py` | patches that use a name bound nowhere in the file, or that stop the file parsing (outside tasks) |
+| `spec_adherence.py` | whether a try's patch carries the strings and names that the issue spells out and the gold patch adds |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |

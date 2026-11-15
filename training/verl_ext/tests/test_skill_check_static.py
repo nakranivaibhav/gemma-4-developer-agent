@@ -74,3 +74,27 @@ def test_duplicate_test_file_and_stray_file(tmp_path):
                 test="def test_area():\n    assert False\n")
     assert "DUPLICATE: `area` is defined 2 times in pkg/mod.py (lines 4, 8)" in out
     assert "TEST_FILE: tests/test_mod.py" in out and "STRAY_FILE: scratch.py" in out and "CHECK_FAILED" in out
+
+
+def test_spec_list_fails_once_then_passes_and_is_deleted(tmp_path):
+    root = repo(tmp_path)
+    (root / "_spec.txt").write_text('- "negative side"\n`area`\n1. max_width\n')
+    new = "import os\n\n\ndef area(w, h):\n    return w * h\n"
+    out = check(root, mod=new)
+    assert "NOT_IN_CHANGE" in out and "`negative side`, `max_width`" in out and "`area`" not in out.split("NOT_IN_CHANGE")[1]
+    assert "CHECK_FAILED" in out and "STRAY_FILE" not in out and (root / "_spec.txt").exists()
+    out = check(root)                                            # the same change again: a note, no longer blocking
+    assert "NOT_IN_CHANGE" in out and "CHECK_OK" in out and not (root / "_spec.txt").exists()
+
+
+def test_spec_list_fully_in_the_change_is_ok(tmp_path):
+    root = repo(tmp_path)
+    (root / "_spec.txt").write_text("negative side\n")
+    out = check(root, mod='import os\n\n\ndef area(w, h):\n    if w < 0:\n        raise ValueError("negative side")\n    return w * h\n')
+    assert "NOT_IN_CHANGE" not in out and "CHECK_OK" in out and not (root / "_spec.txt").exists()
+
+
+def test_only_the_spec_file_is_no_change(tmp_path):
+    root = repo(tmp_path)
+    (root / "_spec.txt").write_text("negative side\n")
+    assert check(root).startswith("NO_CHANGE")

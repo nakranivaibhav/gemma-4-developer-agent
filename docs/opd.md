@@ -585,3 +585,9 @@ Plan:
 - 20:00Z: round 6 interim (run continues to the end): without past thoughts the model writes 2.5x the output tokens
   per try and 28 of the first 89 tries hit the time budget. Round 8 queued behind round 7: the bundle prompt at
   temperature 0.2 instead of 0.7, one knob, aimed at copy errors in `old_string`.
+- 21:59Z: strings the issue spells out. Where the gold patch adds a string that also stands word for word in the
+  issue, tries with every such string in their patch are solved 36% of the time (67 of 187) and tries missing one
+  6% (7 of 115). The prompt already asks for exact strings three times, so round 9 (`e4b_pe_r9`, bundle prompt)
+  makes it mechanical: the model writes the issue's exact strings to `_spec.txt` in call 1, and a new static
+  `check` skill (no test run; syntax, undefined names with the import to add, and the `_spec.txt` lines missing
+  from the change) replaces the compile gate. It runs after round 8.

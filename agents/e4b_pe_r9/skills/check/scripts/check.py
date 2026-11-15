@@ -8,6 +8,8 @@ Prints one finding per line, then CHECK_OK or CHECK_FAILED:
   SYNTAX_ERROR    a changed .py file does not compile (with the lines around the error)
   UNDEFINED_NAME  the change uses a name that is defined or imported nowhere in the file (with the import to add)
   DUPLICATE       the change defines a function or class a second time in one scope
+  NOT_IN_CHANGE   a line of _spec.txt (the exact strings and names the issue asks for, written there at the start of the
+                  task) is in none of the changed files. It fails the check once; _spec.txt is deleted on CHECK_OK.
 """
 import ast
 import builtins
@@ -22,6 +24,7 @@ TESTY = re.compile(r"(^|/)(tests?|testing)/|(^|/)test_[^/]*\.py$|_test\.py$|(^|/
 JUNK = re.compile(r"(^|/)__pycache__/|\.pyc$|(^|/)\.pytest_cache/|\.egg-info/")
 KNOWN = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__loader__", "__package__", "__path__",
                               "__class__", "__annotations__", "__dict__", "__qualname__", "__module__", "__builtins__"}
+SPEC = "_spec.txt"
 STDLIB = set(getattr(sys, "stdlib_module_names", ())) or {"os", "sys", "re", "json", "typing", "collections", "itertools",
                                                            "functools", "pathlib", "warnings", "datetime", "math", "logging"}
 
@@ -108,6 +111,20 @@ def scopes(tree):
     return out
 
 
+def spec_items():
+    """(lines of _spec.txt without bullets and quotes, already checked once), or (None, False) without the file."""
+    try:
+        lines = open(os.path.join(ROOT, SPEC), encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
+        return None, False
+    items = []
+    for line in lines:
+        item = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", line).strip().strip("`\"'").strip()
+        if len(item) >= 3 and not item.startswith("#") and item not in items:
+            items.append(item)
+    return items[:25], any(l.startswith("# checked") for l in lines)
+
+
 def parse(src):
     try:
         return ast.parse(src), None
@@ -120,6 +137,7 @@ def parse(src):
 def main():
     findings = []
     mod, new = changed()
+    new = [f for f in new if f != SPEC]
     if not [f for f in mod + new if not TESTY.search(f)]:
         print("NO_CHANGE: no source file is edited. Edit the source file now; an unedited tree scores zero.")
         print("CHECK_FAILED")
@@ -164,6 +182,25 @@ def main():
                     findings.append("DUPLICATE: `%s` is defined %d times in %s (lines %s). Keep one, delete the other."
                                     % (name, names.count(name), f, where))
                     blocking += 1
+    items, checked = spec_items()
+    if items:
+        texts = []
+        for f in mod + new:
+            try:
+                texts.append(open(os.path.join(ROOT, f), encoding="utf-8", errors="replace").read())
+            except OSError:
+                pass
+        missing = [i for i in items if not any(i in t for t in texts)]
+        if missing:
+            findings.append("NOT_IN_CHANGE: these lines of %s are in none of the files you changed: %s. If the issue says the "
+                            "code must contain them (an error message, a new name, an option), add them exactly as written."
+                            % (SPEC, ", ".join("`%s`" % m[:80] for m in missing[:8])))
+            if not checked:
+                blocking += 1
+                with open(os.path.join(ROOT, SPEC), "a", encoding="utf-8") as f:
+                    f.write("\n# checked once\n")
+    if not blocking and items is not None:
+        os.remove(os.path.join(ROOT, SPEC))               # never part of the patch
     _, stat = sh(["git", "diff", "--stat"])
     print("CHANGED: " + "; ".join(l.strip() for l in stat.strip().splitlines()[:6]))
     for line in findings:
