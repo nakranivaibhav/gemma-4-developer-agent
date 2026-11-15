@@ -1,6 +1,6 @@
-"""On the VM: replay the edit-rescue script (edit.py: plan) on the real "old_string not found" rejections of outside-lane
+"""On the VM: replay the retry-edit skill script (apply.py: plan) on the real "old_string not found" rejections of outside-lane
 tries. The file at the time of the rejection is rebuilt from the task image (base commit) plus the try's applied edits.
-Counts only. usage: python rescue_eval.py <edit.py> <name> [<name> ...]"""
+Counts only. usage: python rescue_eval.py <apply.py> <name> [<name> ...]"""
 import collections as C
 import importlib.util
 import json
@@ -105,23 +105,28 @@ for tid, solved, edits in tries:
         if old and old in text:
             c["  old_string IS in our replayed file (replay differs from the real file)"] += 1
             continue
-        new_text, msg = E.plan(text, old, new)
+        old_lines, new_lines = E.trim_blank(old.split("\n")), new.split("\n")
+        new_text, msg = E.plan(text, old_lines, new_lines)
         head = msg.split(":")[0]
         if new_text is None:
-            c["  rescue: " + ("NOT APPLIED, two places fit" if "two places" in msg else "NOT APPLIED, exact text printed" if "closest lines" in msg
-                               else "NOT APPLIED, no line matches" if "no line of" in msg else "NOT APPLIED, other")] += 1
+            c["  rescue: " + ("NOT APPLIED, two places fit" if "two places" in msg else "NOT APPLIED, same lines" if "are the same" in msg else "NOT APPLIED, exact text printed" if "closest lines" in msg
+                               else "NOT APPLIED, no line matches" if "no SEARCH line" in msg else "NOT APPLIED, other")] += 1
             continue
         if path.endswith(".py") and E.compiles(new_text, path) and not E.compiles(text, path):
             c["  rescue: NOT APPLIED, would break syntax"] += 1
             continue
         c["  rescue: APPLIED"] += 1
+        sc0, s0, e0 = E.find_block(text.split("\n"), old_lines)[0]
+        blk = text.split("\n")[s0:e0]
+        shifted = E.reindent(new_lines[:-1] if len(new_lines) > 1 and new_lines[-1] == "" else new_lines, old_lines, blk)
+        c["    of them with a misquoted context line given the file's real text"] += E.keep_real_context(shifted, old_lines, blk) != shifted
         saved += 1
         # does the rescue hit the place the model went on to edit successfully?
         nxt = next((e for e in edits[i + 1:] if e[0] == path and e[3] == "applied"), None)
         if nxt is None:
             c["    no later applied edit of the file to compare with"] += 1
         else:
-            sc, s, e = E.find_block(text.split("\n"), E.trim_blank(old.split("\n")))[0]
+            sc, s, e = E.find_block(text.split("\n"), old_lines)[0]
             block = "\n".join(text.split("\n")[s:e])
             first = next((l.strip() for l in nxt[1].split("\n") if len(l.strip()) >= 6), "")
             c["    same place as the model's next applied edit" if first and first in block else

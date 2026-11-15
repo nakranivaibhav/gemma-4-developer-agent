@@ -564,3 +564,12 @@ Plan:
   85% of them thinking. `include_thoughts: true` re-sends every past thought; the harness strips them when it is
   `false` while thinking stays on. Round 6 (`e4b_pe_r6`) is the bundle prompt with that one setting flipped; by
   estimate the first summary moves from call 10 to about call 18. It runs after round 5.
+- 19:20Z: why edits stay rejected. Of 1,028 wrong lines in rejected `old_string`s, 62% are the same wrong line the
+  model already sent in an earlier rejected edit of that file. After a rejection the model re-sends an edit at once
+  in 322 cases (285 rejected again) and re-reads the file in 221; the edit after that re-read is still rejected 72%
+  of the time. The model copies from its own earlier call, not from the file text.
+- 19:20Z: `retry-edit` skill built for round 7 (`e4b_pe_r7` = round 5 + the skill). The model writes the edit to
+  `_edit.txt` with `write_file` and calls a script with no argument; the script replaces the closest block of the
+  file and refuses an edit that stops the file compiling. Replayed on 281 real rejected edits it applies 154. A
+  whole-function rewrite was built first and dropped before any run: the function around a rejected edit is a
+  median 49 lines.

@@ -13,5 +13,7 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `thoughts_share.py` | how much of the prompt growth is the model's own earlier output (thinking) |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
-| `edit_rescue.py`, `rescue_eval.py` | a closest-block edit script, replayed on real rejected edits |
+| `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |
+| `func_size.py` | how long the function around each edit is (outside tasks) |
+| `rescue_eval.py` | the `retry-edit` skill script (`agents/e4b_pe_r7/skills/retry-edit/scripts/apply.py`) replayed on real rejected edits |
 | `behaviour_stats.py`, `skill_names.py`, `skill_out.py` | how skill scripts were called and what they printed |
