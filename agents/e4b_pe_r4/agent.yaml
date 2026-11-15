@@ -12,4 +12,3 @@ tools:
 generate_content_config: !include configs/sampling.yaml
 skills:
   - skills/check
-  - skills/search-code

@@ -519,6 +519,16 @@ Plan:
   right-file tries); 86% of them used grep, and a grep hit the 20-line head limit in 41% (26%).
 - 17:36Z: tasks solved in at least one of the 4 tries of both arms: Kaggle 40 of 119 (33.6%), outside 33 of 81
   (40.7%), against about 21% for one try.
-- 17:36Z: stage 5 launched: `e4b_pe_r3` (bundle + `check` + `search-code` skill as the first call), run `e4bpe_r3a`.
-  Round 4 agent built: `e4b_pe_r4`, where `check` takes `args={"code": ...}` and runs the model's own one-line test
-  of the new behaviour before the closest test file (tests in `training/verl_ext/tests/test_skill_check.py`).
+- 17:36Z-17:57Z: stage 5, `e4b_pe_r3` (bundle + `check` + `search-code` skill as the first call), run `e4bpe_r3a`,
+  stopped after 123 Kaggle tries: E4B did not use the skill. 11 of 123 tries called it and 10 of its 13 calls failed
+  (the script-path field held a folder or a source file). Partial score 20.3% (25 of 123).
+- 17:57Z: the search script measured offline on the 63 outside test tasks that have a gold source file and a
+  code-like name in the issue (query = the first 4 such names): gold file as the top hit in 27, in the top 3 files
+  in 31 (49%). On the 20 tasks where E4B had a wrong-file try it is in the top 3 for 3. A plain `grep -l` of the
+  same names contains the gold file in 42 tasks, among 33 files per task. Search is closed for base E4B; reopen if
+  the model is trained on the call form.
+- 17:57Z: edit failures in the `check` arm (400 tries): 142 tries had a failed `edit_file`, 50 of them five or more
+  in a row. Tries ending on a syntax error: 0 of 32 solved; on no change: 0 of 15.
+- 17:59Z: round 4 launched, `e4b_pe_r4`, run `e4bpe_r4a`: `e4b_pe_r2` with a `check` that takes
+  `args={"code": ...}` (the model's own one-line test of the new behaviour, run before the closest test file) and
+  prints the diff for review on `CHECK_OK` (tests in `training/verl_ext/tests/test_skill_check.py`).

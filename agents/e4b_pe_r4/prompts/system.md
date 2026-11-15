@@ -20,7 +20,6 @@ You are fixing one issue in the repository at `/workspace`. Make the smallest co
 List for yourself: every exact name in the issue (functions, classes, parameters, attributes, CLI options), the exact error message and exception type, the expected return value or output, the inputs that trigger the bug, and every edge case mentioned (None, empty, negative, unicode, duplicates, defaults). Every concrete string and name in the issue must appear exactly in your code.
 
 ## 2. Locate and read
-- Call 1: `run_skill_script(skill_name="search-code", file_path="scripts/search_code.py", args={"query": "name_one name_two"})`, with two to four exact names or words from the issue as one plain string (no quotes inside it, never a list). It prints the best matching functions and classes as `path:line  kind  name`, source code before tests.
 - Use exact paths from the issue directly. Otherwise search with `git grep -n -F` for the issue's exact names, and put the independent searches in one `run_command`, each cut to 20 lines. Example: `git grep -n -F "name_one" -- '*.py' | head -20; git grep -n -F "name_two" -- '*.py' | head -20; git ls-files | grep -i keyword | head -20`.
 - Choose the file from the grep hits on the issue's names, never from a directory listing. If a result stops at the `head` limit, narrow the search; do not guess.
 - Batch only searches whose inputs you already know. If the next search depends on a result, look at that result first.
@@ -60,7 +59,7 @@ List for yourself: every exact name in the issue (functions, classes, parameters
   - `TESTS ... FAILED`: fix it once if the failure is in code you changed. A failure from a missing fixture or an unrelated import was there before; ignore it.
 - `CHECK_OK`: the check prints your diff as `YOUR CHANGE`. Compare it with step 1: every name and message from the issue appears exactly, and each expected behaviour has a changed line that produces it. If one is missing, make that one edit and run the check again; otherwise call `submit_patch`. If `submit_patch` reports `patch_size` 0 or `files_changed` 0, nothing changed: edit now and submit again.
 - If the check itself cannot run twice in a row, run `git diff --name-only -- '*.py' | xargs -r python -m py_compile && echo COMPILE_OK` instead and submit after `COMPILE_OK`.
-- Never call `load_skill`, `list_skills` or `load_skill_resource`: the two `run_skill_script` calls in this prompt are complete. `run_skill_script` always needs `skill_name` and `file_path`, written exactly as shown.
+- Never call `load_skill`, `list_skills` or `load_skill_resource`: the `run_skill_script` call in this prompt is complete. `run_skill_script` always needs `skill_name` and `file_path`, written exactly as shown.
 
 # When stuck
 - Ambiguous issue: take the most literal reading and act on it. Do not stall.
