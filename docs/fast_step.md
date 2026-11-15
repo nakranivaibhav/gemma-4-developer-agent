@@ -22,9 +22,9 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 0 | Numbers from e4b_m2's own records (no rental) | done 2026-11-15 |
 | 1a | One-GPU speed ratios: RTX 5090, RTX PRO 6000 96 GB, H200 (B200 only if 8 H200 fall short): update tokens/s and tries/min on the same inputs | done 2026-11-15 |
 | 1b | Docker host on EC2 (64 cores, ca-central-1): containers per core, try start time, tool-call round trip | done 2026-11-15 (96 vCPU host) |
-| 1c | Real steps on one multi-GPU box: update tokens/s at 2, 4, 8 trainer GPUs; tries/min per rollout GPU against tries in flight; idle share with `num_warmup_batches` raised | open |
-| 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | open |
-| 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | open |
+| 1c | Real steps on one multi-GPU box: update tokens/s at 2, 4, 8 trainer GPUs; tries/min per rollout GPU against tries in flight; idle share with `num_warmup_batches` raised | done 2026-11-15 (runs fs1 to fs4) |
+| 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | done 2026-11-15: 11 to 14 RTX PRO 6000 S or 13 to 17 RTX 5090, one 96 to 128 vCPU host |
+| 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | line met on steps 3 to 5 of fs3 and of fs4 (8x RTX PRO 6000 S, 4 + 4); not held after (776, 922 s). Next test needs the user's go (16x RTX 5090, past the 80% spend line) |
 
 ## Spend
 
@@ -32,6 +32,9 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 |---|---|---|---|
 | 2026-11-15 | item 0 (records only) | $0 | $0 |
 | 2026-11-15 | item 1a: three one-GPU boxes, 21 to 37 min each (60817228, 60817229, 60817232) | $3.04 | $0 |
+| 2026-11-15 | setup-speed test box (60822288, destroyed 18:47Z) | about $0.15 | $0 |
+| 2026-11-15 | items 1b, 1c, 2: 8x RTX PRO 6000 S (60820058, 18:11Z to 22:21Z, $12.55/h) and the EC2 Docker host (m6a.24xlarge spot, 18:10Z to 22:21Z, with its gp3 volume) | $52.3 | about $8 |
+| | **Total** (caps $80 and $40; 80% lines $64 and $32) | **about $56** | **about $8** |
 
 ## Log
 
@@ -419,3 +422,84 @@ fs2 plus T24. Launched 19:54:31Z, stopped by hand at 21:07Z during step 8.
 
 **Run fs4** launched 21:10:12Z on the same pair: T23 + T24 + T25, `num_warmup_batches` 9, 800 slots (100 per
 worker), 8 links, 10 steps, 4 + 4, the volume at 2,000 GB.
+
+### 2026-11-15T22:23Z. Run fs4: T23 + T24 + T25, seven steps (item 2, second try); items 1d and 2 closed
+
+Source: `runs/rl/fast_step/fs4/` (metrics, fs4.log.gz, fs4_gen_rate.txt, fs4_try_time.json, fs4_flight.txt,
+fs4_per_worker.txt, fs4_gpusamp.log, hostload log). Same pair of machines; `num_warmup_batches` 9, 800 slots (100
+per worker), 8 links, 4 + 4, the Docker host's volume at 2,000 GB. Launched 21:10:12Z, stopped by hand at 22:19Z
+after step 7.
+
+| Step | Wall | Wait for tries | Update | Tokens | Update tok/s | Staleness mean / worst | Groups dropped by the filter |
+|---|---|---|---|---|---|---|---|
+| 1 | 1,179 s | 964 s | 210 s | 1.79 M | 8,534 | 0 / 0 | 48 |
+| 2 | 311 s | 0 s | 307 s | 3.18 M | 10,358 | 1.0 / 1 | 1 |
+| 3 | 217 s | 0 s | 213 s | 2.23 M | 10,492 | 2.0 / 2 | 2 |
+| 4 | 274 s | 0 s | 270 s | 2.80 M | 10,349 | 2.8 / 3 | 18 |
+| 5 | 268 s | 0 s | 264 s | 2.76 M | 10,443 | 3.4 / 4 | 19 |
+| 6 | 776 s | 464 s | 308 s | 3.21 M | 10,424 | 1.9 / 4 | 20 |
+| 7 | 922 s | 354 s | 563 s | 5.91 M | 10,495 | 1.2 / 3 | 47 |
+
+- **T25, measured:** the 8 workers ran 56 to 65 tries each at the stop (`fs4_per_worker.txt`; fs3: 87, 8, 4, 3, 5,
+  0, 0, 0). At most 24 tries were queued and not started at any 2-minute reading (fs3: 100 to 446), and a try
+  started 6 s after it was queued at the median, 47 s at the 90th percentile. 398 to 495 tries ran at a time from
+  21:52Z on (`fs4_flight.txt`).
+- **Tries:** 0 of 1,885 finished tries left out, no tunnel reopen; the one traceback in the log is the stop by hand. verl dropped
+  5 tries at step 6 for staleness 6.
+- **The pass line of item 2 was met on steps 3 to 5** (217, 274, 268 s), as in fs3. **It did not hold:** steps 6 and
+  7 waited 464 s and 354 s for tries, and step 7's update took 563 s. Steps 2 to 7 averaged 461 s.
+- **Why the wait, with no brake left:** the 4 rollout GPUs ran 98 to 119 model calls each and gave 6,700 to 8,130
+  output tokens/s together (`fs4_gen_rate.txt`, 21:52Z to 22:16Z). In the 65 minutes from the first try to the
+  stop, 221 groups finished and 66 were mixed (29.9%): 5.1 mixed groups per 300 s, against the 8 a step trains.
+  Steps 2 to 5 had no wait because the first wave (640 tries at once, 162 calls per GPU, 9,400 to 9,900 tokens/s)
+  left a stock of mixed groups; the stock ran out at step 6.
+- **One try:** wall 763 s at the median, 1,068 s at the 90th percentile, 1,270 s at the 99th (all finished tries).
+  363 kept tries sampled over queue steps 1 to 7: 733 s = 14 s before the first model call + 671 s in model calls +
+  30 s in tool calls + 18 s after the last reply; 43.6 calls, 13,926 output tokens, 21 output tokens/s per running
+  call. Tries queued at step 1 made 35 calls, those queued at steps 2 to 6 made 42 to 49.
+- **Tokens per step are not steady:** step 7 trained 5.91 M tokens in 64 tries, 62% of them from tries sampled one
+  step before. The 14 warm steps of fs2, fs3 and fs4 trained 2.23 to 5.91 M (mean 3.17 M); 7 of them were above the
+  3.04 M that a 4-GPU update fits in 295 s. (e4b_m2's step 30 trained 7.7 M.)
+- **Docker host:** at most 640 containers, 55% CPU, load 37, 14 GB of RAM; 368 images and 1,016 GB on the volume at
+  the stop.
+
+**Item 2, the answer.** On 8x RTX PRO 6000 S split 4 + 4 with one 96-vCPU Docker host, three consecutive steps
+under 300 s were measured twice (fs3 and fs4, steps 3 to 5 each: 0 tries left out, no tunnel reopen, staleness 2.0
+to 3.4 mean, worst 4). Past the first wave's stock the same setup ran 776 and 922 s a step. The slowest part is
+generation: 5.1 mixed groups per 300 s where 8 are needed (a step every 470 s on generation alone); the second is the
+update, which is over 295 s on 7 of 14 warm steps. Cost on this pair at $14.2/h: $1.00 a step over steps 3 to 5,
+$1.82 a step over steps 2 to 7 of fs4.
+
+**Item 1d, the GPUs and hosts for a 300 s step, restated from the runs:**
+
+| Job | Measured on this node | Needed for 300 s | In RTX PRO 6000 S | In RTX 5090 (1a ratios: update 0.76, server 0.93) |
+|---|---|---|---|---|
+| Generation | 4 GPUs at about 100 calls each: 5.1 mixed groups per 300 s | 8 per 300 s = 1.57 times | 6.3 | 6.8 |
+| Update, a 3.17 M-token step (the mean) | 4 GPUs: 10,400 tokens/s | 10,750 tokens/s | 4.1 | 5.4 |
+| Update, a 3.75 M-token step (13 of 14 warm steps are at or under it) | | 12,700 tokens/s | 4.9 | 6.4 |
+| Update, a 5.91 M-token step (the largest) | | 20,000 tokens/s | 7.7 | 10.1 |
+| Docker host | 96 vCPU: 640 containers at 55% CPU | about 1.6 times the tries in flight (700 to 800) | one 96-vCPU host near 90% CPU, or 128 vCPU | same |
+
+- More tries in flight on the same 4 rollout GPUs is not a way out within the learning settings: 162 calls per GPU
+  gave 2,351 to 2,486 tokens/s per GPU against 1,700 to 2,030 at 100 (1.3 times), short of the 1.57 needed, and a
+  try then lasts longer; staleness was already 3.4 mean and 4 worst at step 5 with verl's drop limit at 5.
+- **So 11 to 14 RTX PRO 6000 S, or 13 to 17 RTX 5090, with the update of the largest steps over 300 s on the low
+  end.** No 8-GPU node of these cards holds 300 s on these numbers.
+- **Options (prices read 22:00Z, not rented, all predicted):**
+  1. One 16x RTX 5090 box, 8 + 8: Taiwan $13.65/h or Vietnam $13.61/h (Vast offers 60837674, 60841290). Predicted:
+     generation 1.86 times this node's (9.5 mixed groups per 300 s), update 15,800 tokens/s (a 4.66 M-token step in
+     295 s; a 5.91 M step in 374 s). Needs a Docker host near it: the spot quota in ap-northeast-1 and
+     ap-southeast-1 read 96 vCPUs at 22:00Z (requested 20:35Z; on-demand 32); the route (under 50 ms, no China egress) is not checked.
+     About $15.5/h with the host, $1.30 a step at 300 s. A test of it (setup, a cold start, 8 steps) is about $21
+     of Vast, which takes this project's Vast spend from $56 past the 80% line ($64) to about $77.
+  2. This node plus a second box of 4 RTX 5090 for generation (about $3/h, about $17/h together with the host): a build across
+     two machines (the rollout servers of one verl run on two hosts), not built.
+  3. This node as it is: about 460 s a step measured (fs4, steps 2 to 7), $1.82 a step.
+  4. Code levers on this node, not built and not measured: a second server process per rollout GPU (1a: one server
+     process is held by 1.7 CPU cores, not by the card), several rows per forward in the update (the trainer GPUs
+     drew 410 W of 600 W and 24 GB of 96 GB).
+- **For any long run:** the Docker host's image keep time (2 hours now) and its volume have to fit about 14 GB of new
+  images a minute (the fs3 entry).
+
+**Torn down 22:21Z:** Vast 60820058 destroyed, EC2 `i-007ef0b78777e08b5` terminated with its volume. Nothing of this
+project is rented.
