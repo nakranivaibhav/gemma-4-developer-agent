@@ -7,6 +7,7 @@
 #           the setup hook, tasks, snapshots, wheels, graphs, embeddings, the harness env
 #   all     both on one box (the load-test VM: sandboxes + vLLM on its own GPU)
 # usage: bash kits/swe-agent/remote/box_setup.sh gpu|docker|all
+#   env FETCH_SKIP: R2 key prefixes to leave there (fetch_r2.py); FETCH_ONLY=1: stop after the tools and the R2 fetch
 set -euo pipefail
 ROLE=${1:?gpu, docker or all}
 cd "$(dirname "$0")/../../.."
@@ -21,6 +22,7 @@ command -v uv >/dev/null || { say "uv"; curl -LsSf https://astral.sh/uv/install.
 
 say "fetch from R2"
 uv run --no-project --with boto3 python kits/swe-agent/remote/fetch_r2.py "$ROLE"
+[ -z "${FETCH_ONLY:-}" ] || { say "FETCH_ONLY done"; exit 0; }   # the caller builds the envs in parallel jobs
 
 if [ ! -x envs/harness/bin/python ] || ! envs/harness/bin/python -c "import swegemma, vllm" 2>/dev/null; then
   say "harness env"
