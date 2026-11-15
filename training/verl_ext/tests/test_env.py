@@ -200,6 +200,7 @@ TARGETS = {
     "T8": [(TRAINER, "PPOTrainer._get_required_batch_multiple"), (TRAINER, "PPOTrainer._update_actor")],
     "T21": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._dapo_filtered_keys")],
     "T22": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._evict_terminal_groups")],
+    "T23": [(TRAINER, "get_seqlen_balanced_partitions")],
     "V3": [("verl.workers.rollout.vllm_rollout.vllm_async_server", "get_vision_placeholder_token_ids")],
     "V6": [("verl.workers.rollout.vllm_rollout.vllm_async_server", "vLLMHttpServer.launch_server")],
     "V5": [("vllm.v1.engine.logprobs", "LogprobsProcessor.from_new_request"),

@@ -21,7 +21,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 |---|---|---|
 | 0 | Numbers from e4b_m2's own records (no rental) | done 2026-11-15 |
 | 1a | One-GPU speed ratios: RTX 5090, RTX PRO 6000 96 GB, H200 (B200 only if 8 H200 fall short): update tokens/s and tries/min on the same inputs | done 2026-11-15 |
-| 1b | Docker host on EC2 (64 cores, ca-central-1): containers per core, try start time, tool-call round trip | open |
+| 1b | Docker host on EC2 (64 cores, ca-central-1): containers per core, try start time, tool-call round trip | done 2026-11-15 (96 vCPU host) |
 | 1c | Real steps on one multi-GPU box: update tokens/s at 2, 4, 8 trainer GPUs; tries/min per rollout GPU against tries in flight; idle share with `num_warmup_batches` raised | open |
 | 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | open |
 | 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | open |
@@ -238,3 +238,74 @@ Source: `runs/logs/fs_setup.log` (the 8-GPU box, steps one after the other) and 
   its peers. The GPU box now holds a bare connection open for the listing.
 - Boot time is outside these scripts: the Vast box answered ssh 1 min 45 s after the rent call, the EC2 host about
   2 min after its launch.
+
+### 2026-11-15T19:20Z. Run fs1: three real steps on 4 trainer + 4 rollout GPUs (items 1b, 1c part 2)
+
+Source: `runs/rl/fast_step/fs1/` (metrics, trained.jsonl, config, fs1.log, hostload log, fs1_try_time.json), copied
+from Vast 60820058 (8x RTX PRO 6000 S, Michigan) with the task containers on EC2 `i-007ef0b78777e08b5` (m6a.24xlarge
+spot, 96 vCPU, ca-central-1, 41 ms away). e4b_m2's settings from its step-20 adapter, `num_warmup_batches` 6, 4 tunnel
+links, 520 container slots. Launched 18:31:46Z, stopped by hand at 19:17Z after step 3 (the 12 tries it cut are the
+only ones left out). Tables: `analysis/fast_step_steps.py`, `analysis/fast_step_try_time.py` (env TRIES).
+
+| Step | Wall | Wait for tries | Update | Push | Save | Tokens | Update tok/s | Staleness mean / worst | Groups evicted |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1,270 s | 933 s | 332 s | 2 s | 2 s | 2.32 M | 6,995 | 0 / 0 | 3 |
+| 2 | 377 s | 0 s | 373 s | 3 s | 1 s | 3.01 M | 8,071 | 1.0 / 1 | 33 |
+| 3 | 762 s | 373 s | 385 s | 2 s | 2 s | 3.01 M | 7,829 | 1.5 / 2 | 1 |
+
+No step under 300 s. Two parts are slow, each with a measured cause.
+
+**1. The update: 7,000 to 8,100 tokens/s on 4 GPUs, against 11,529 in the 18:31Z bench.**
+
+- The 4 trainer GPUs meet at every forward (FSDP gathers the weights), so the i-th forward lasts as long as the
+  longest of the four i-th rows. verl deals each GPU the same number of rows and about the same tokens, and each GPU
+  runs its rows in index order. The bench gave every GPU the same rows, so it had no such wait.
+- Simulated from the three steps' own rows (row lengths rebuilt from each try's request log; rebuilt totals 2.07,
+  2.94 and 2.90 M tokens against the 2.32, 3.01 and 3.01 M trained): the sum over forwards of the longest row is
+  1.29, 1.30 and 1.31 times one GPU's own tokens. With each GPU's rows ordered longest first: 1.01 times.
+- At the bench's 2,857 tokens/s per GPU and the 1.30 factor, step 2 is predicted at 334 s; measured 373 s. The
+  12% left over has no measured cause yet (py-spy is not allowed in the rented container).
+- **Fix built: patch T23** (`training/verl_ext/patches/trainer.py`, test `tests/test_row_order.py`): each GPU runs
+  its rows longest first. The same rows stay on the same GPU and the step is one optimizer step over all rows, so the
+  gradient is the same sum in another order. Predicted update with it: 259 s for step 1's rows, 291 s for step 2's.
+  Not yet measured in a run.
+
+**2. The wait for tries: 373 s at step 3.**
+
+- verl evicts all-fail groups and asks for new ones only when the trainer samples its next batch, so the refill comes
+  in one burst per step: 472 tries queued at the start, 328 at step 2, 72 at step 3, 352 at step 4. Containers on the
+  host: 420 at 18:42Z, 4 at 18:57Z (the first wave was over, the first update still running), 330 at 18:59Z, 260 at
+  19:09Z.
+- Step 3's batch had to come from the 328 tries queued 6 minutes before, and a try took 9 minutes.
+- Mixed groups: 34 of 107 finished groups (31.8%); 73 all-fail, none all-pass. 8 mixed groups need 25 groups = 201
+  tries (e4b_m2: 217).
+- One try (289 kept tries of steps 1 and 2): wall 537 s = 61 s before the first model call + 421 s in model calls
+  + 23 s in tool calls + 32 s after the last reply. 12,120 output tokens, 33 calls, 29 output tokens/s per running
+  call. Model calls are 78% of the wall.
+- Output per rollout GPU, from those numbers at about 80 tries in flight per GPU: about 2,300 tokens/s, so 4 GPUs
+  finish about 45 tries a minute = 228 per 300 s when they stay loaded. That is 13% above the 201 needed.
+- **Change for the next run:** `num_warmup_batches` 9 (80 groups = 640 tries in the system), 700 slots, 8 links, so
+  that a burst is still running when the next one starts.
+
+**Item 1b, the Docker host (96 vCPU, 369 GB):**
+
+| | Measured |
+|---|---|
+| Containers at once | 420 (4.4 per vCPU) at 28% CPU busy and 10 GB of RAM; load 51 |
+| Worst minute | load 161 and 68% CPU at 18:39Z, with 52 images pulled in that minute and the first containers starting |
+| Before a try's first model call (image on the host or pulled, container start, harness start) | 61 s mean (64 s in the first wave, 56 s in the second) |
+| Tool call, reply to next request | 0.7 s (0.9 s on the 34 ms link of e4b_m2, 4.3 s on the 300 ms one) |
+| After the last reply (tests, clean-up) | 32 s |
+| Tries left out | 0 of 870 before the stop |
+| Tunnel reopens | 0 |
+| Images / disk at the end | 206 images, 570 GB of 1,000 |
+
+The host is not the limit at 420 containers; 64 vCPU would hold the same load at about 42% CPU.
+
+**Adapter check (fs1):** the start agent's file is trained (`adapter_guard files`: 258 of 258 lora_B tensors
+nonzero); the 4 trainer workers logged loading it from `agents/rl_start_e4b_m2s20`; the 4 rollout servers list
+`main_lora`; 28,472 of 28,472 model calls asked for `main_lora`. Not checked: the bytes inside the servers (they hold
+what the trainer pushed; `adapter_guard server` compares against a folder, and there is none).
+
+**Run fs2** launched 19:19:02Z on the same pair: T23, `num_warmup_batches` 9, 700 slots, 8 links, 10 steps, 4 + 4.
+fs1's checkpoints were deleted on the box (a test's; its metrics and tries are kept).

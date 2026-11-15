@@ -113,6 +113,29 @@ def stop_on_bad_groups() -> None:
     when_imported("verl.trainer.ppo.v1.replay_buffer", apply)
 
 
+@patch("T23")
+def rows_longest_first_on_every_rank() -> None:
+    """verl deals a step's rows to the trainer GPUs so that every GPU gets the same number of rows and about the same
+    tokens (`_balance_batch`), and each GPU then runs its rows in index order, one row per forward. The GPUs wait for
+    each other at every forward (FSDP gathers the weights), so the i-th forward lasts as long as the longest of the
+    i-th rows: on fs1's step 1 (178 rows over 4 GPUs) the sum of those is 1.29 times one GPU's own tokens. With each
+    GPU's rows ordered longest first the i-th rows are alike and the sum is 1.01 times (docs/fast_step.md,
+    2026-11-15). Which rows a GPU gets does not change, and the step is one optimizer step over all rows (T8), so the
+    gradient is the same sum in another order. Test: test_row_order.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        orig = mod.get_seqlen_balanced_partitions
+
+        def get_seqlen_balanced_partitions(seqlen_list, k_partitions, equal_size):
+            load = [float(x) for x in seqlen_list]
+            parts = orig(seqlen_list, k_partitions=k_partitions, equal_size=equal_size)
+            return [sorted(part, key=lambda j: (-load[j], j)) for part in parts]
+
+        mod.get_seqlen_balanced_partitions = mark(get_seqlen_balanced_partitions, orig, "T23")
+
+    when_imported("verl.trainer.ppo.v1.trainer_base", apply)
+
+
 TRY_RLOO = "try_rloo"        # algorithm.adv_estimator: run 9's advantage per try (T7)
 MIN_GROUP_SIZE = 2           # run 9's algo.min_group_size
 
