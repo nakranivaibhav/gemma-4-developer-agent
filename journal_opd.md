@@ -39,3 +39,4 @@ apply here too.
 2026-11-15T02:20Z  NOTE — e4b_opd_v1 step 10: 64 tries, loss 1.012, k1 0.31, 3,207 s; verl's checkpoint rotation (keep 3) leaves transfer_queue/ (4-6 GB each) behind, ~6 GB of box disk a step; hourly monitor copies each checkpoint's LoRA shards to data/gemma4/opd/e4b_opd_v1 (steps 2-4, 8-10) and prunes old box folders after a size match; box 138 -> 153 GB free
 2026-11-15T02:25Z  NOTE — decision (user): keep the run going and keep monitoring; the other two Vast instances (60670128, 60670280) are the user's, not to be touched
 2026-11-15T02:40Z  NOTE — journal_opd.md started (user: a separate OPD journal for now); earlier lines filled in from docs/opd.md and the commits
+2026-11-15T03:05Z  NOTE — e4b_opd_v1 step 11: 64 tries, loss 1.017, k1 0.30, 2,685 s, actor 21.1 GB; no pull refused, revideo 238 GB free, box 153 GB free; local copy holds steps 2-4 and 8-11 (step 11 copied); credit $127.19 ($40 in ~10 h at $8.63/h)

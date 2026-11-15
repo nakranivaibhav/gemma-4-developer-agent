@@ -406,3 +406,6 @@ Plan:
   (steps 2-4 and 8-10 so far; 5-7 were already rotated away) and deletes old `global_step_*` folders on the box only
   when the local shard sizes match or only TransferQueue state is left; box 153 GB free after. Optimizer state is not
   copied, so a resume after losing the box restarts Adam moments from the last local LoRA.
+- 03:05Z: step 11: 64 tries, loss 1.017, k1 0.30, 2,685 s; no pull refused; credit $127.19.
+- Correction 03:05Z: in the 02:05Z "Morning state" entry above, the text from "Fix: O1 patches the class Ray pickles"
+  to "Rerun of the probe 17:43Z." belongs to the 17:40Z "Cause found" entry; it landed there by an edit slip.
