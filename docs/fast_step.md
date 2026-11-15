@@ -206,3 +206,8 @@ job ran alone after them.
 - The first try of this job put every rank on GPU 0 (the GPU was chosen inside Python, after CUDA had started) and
   NCCL refused it; the rank's GPU is now set before Python starts.
 
+
+### 2026-11-15T18:35Z. Correction to the 18:31Z entry
+
+Each rank trained 155,434 tokens (17 rows), not 162,816: the entry's figure was written before the JSON was read. The
+table's tokens/s are the JSON's and stand.
