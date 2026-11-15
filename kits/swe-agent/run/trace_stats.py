@@ -6,6 +6,7 @@ The trace itself (every thought, tool call, tool output and per-step token count
 import collections
 import json
 import os
+import re
 import sys
 
 # tool -> (required args, allowed args), from the signatures in swegemma/tools/{workspace,execution,graph}.py
@@ -31,12 +32,38 @@ def _content(step):
 
 REJECTED = "mandatory input parameters are not present"  # ADK refuses the call before the tool runs; the harness does not count it
 
+# A tool call that failed on the connection to the Docker host, not on anything the agent did. Shapes seen on
+# 2026-11-15 (e4b_m2, step 25, a link outage): error_type "ConnectionError" (the container lookup raised, ADK's tool
+# error plugin passed it on) and "('Connection aborted.', <ConnectionRefusedError | FileNotFoundError (ssh socket
+# gone) | ConnectionResetError | RemoteDisconnected>)" in FileReadError / FileEditError / GitDiffError messages.
+# A CommandError counts only with exit code -1 (swegemma's own failure code; a command's exit code is 0-255), so a
+# test whose output mentions a refused connection is not mistaken for one.
+INFRA_TOOL_ERROR = re.compile(r"\('Connection aborted\.'|Error while fetching server API version|UnixHTTPConnectionPool")
+
+
+def infra_tool_error(content):
+    """True when this tool result is a failure of the Docker connection (see INFRA_TOOL_ERROR)."""
+    if '"status": "error"' not in content:
+        return False
+    try:
+        j = json.loads(content)
+    except ValueError:
+        return False
+    if not isinstance(j, dict) or j.get("status") != "error":
+        return False
+    if j.get("error_type") == "ConnectionError":
+        return True
+    msg = str(j.get("error_message") or j.get("error") or "")
+    if j.get("error_type") == "CommandError" and (j.get("details") or {}).get("exit_code") != -1:
+        return False
+    return bool(INFRA_TOOL_ERROR.search(msg))
+
 
 def summarize(trace_path, harness_error=None, budgets=None, max_output_tokens=None):
     t = json.load(open(trace_path))
     steps = t["steps"]
     by_tool = collections.Counter()
-    malformed = tool_errors = rejected = counted = 0
+    malformed = tool_errors = rejected = counted = infra_errors = 0
     seen = collections.Counter()
     files_read, files_edited, files_edit_failed = set(), set(), set()
     n_calls = 0
@@ -45,6 +72,7 @@ def summarize(trace_path, harness_error=None, budgets=None, max_output_tokens=No
         content = _content(s)
         failed = '"status": "error"' in content
         tool_errors += failed
+        infra_errors += failed and infra_tool_error(content)
         was_rejected = REJECTED in content
         rejected += was_rejected
         for c in s.get("tool_calls") or []:  # one call per step in practice; the step's observation is its result
@@ -96,6 +124,7 @@ def summarize(trace_path, harness_error=None, budgets=None, max_output_tokens=No
         "rejected_calls": rejected,  # refused before execution (missing mandatory argument)
         "budget_counted_calls": counted,  # the harness's own count: no submit_patch/get_status, no rejected calls
         "tool_errors": tool_errors,
+        "infra_tool_errors": infra_errors,  # of those, failures of the Docker connection: training excludes the try
         "repeated_calls": sum(n - 1 for n in seen.values() if n > 1),  # identical call with identical arguments, again
         "files_read": sorted(files_read),
         "files_edited": sorted(files_edited),  # edits that succeeded
