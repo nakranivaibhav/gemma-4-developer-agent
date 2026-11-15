@@ -595,3 +595,10 @@ Plan:
   outside 25 of 162) against 83 of 400 for the bundle prompt. 43% of tries hit the 330 s cut (19.0% solved if late
   solves counted). History stayed short as intended (244 of 400 tries with no summary) but the model wrote about
   three times the output tokens per try. Round 7 (lean prompt + `retry-edit`) started 22:02Z.
+- 23:04Z: round 7 interim (399 of 400 tries; lean prompt + `retry-edit` skill): 73 of 399 solved, the same count as the
+  lean prompt alone. The skill did its mechanical job (not-found rejections 297 to 137, 48 of 167 calls applied an
+  edit) but tries that hit a not-found rejection still fail (3 of 89 solved; 7 of 85 without the skill). Trace reading
+  for the next rounds, all in `journal_opd.md`: 230 of 332 wrong-file tries never saw a gold file, yet a lexical file
+  ranker over the issue's own tokens ranks the gold file in its first three for only 31 of 153 such tries; 25% of the
+  gold hunks a try misses mention a function it changed; 75% of unsolved patched tries fail exactly as many tests as
+  no patch at all; Kaggle issues carry no runnable example. No skill is built on the ranker or a callers listing.

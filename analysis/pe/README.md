@@ -15,6 +15,11 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `missed_hunks.py` | what the untouched parts of the gold patch are, for tries that touched only some of them |
 | `undefined_eval.py` | patches that use a name bound nowhere in the file, or that stop the file parsing (outside tasks) |
 | `spec_adherence.py` | whether a try's patch carries the strings and names that the issue spells out and the gold patch adds |
+| `retry_edit_use.py` | how a run used the retry-edit skill: calls, APPLIED / NOT APPLIED kinds, what followed a not-found rejection, solved by use |
+| `wrong_file_diag.py` | for tries that edited none of the gold files: did the model read, see listed, or never see a gold file |
+| `locate.py`, `locate_eval.py` | a lexical file ranker (terms from a list, weighted by rarity, definitions and path) and its replay on the outside tasks: rank of the gold file |
+| `reach_eval.py` | whether the gold hunks a try missed mention a function or class the try changed |
+| `within_task2.py` | screen of try behaviours within tasks solved in some tries only |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |
