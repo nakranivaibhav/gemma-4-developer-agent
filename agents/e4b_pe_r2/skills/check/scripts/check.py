@@ -91,12 +91,23 @@ def module_name(path):
 
 
 def test_file_for(path):
+    """The closest test file: one named after the changed module, else the test file that mentions it most."""
     base = os.path.basename(path)[:-3]
     if base == "__init__":
         base = os.path.basename(os.path.dirname(path))
-    _, out = sh(["git", "ls-files", "*test_%s.py" % base, "*%s_test.py" % base, "*test_%s_*.py" % base, "*tests/%s.py" % base])
+    if len(base) < 3:
+        return None
+    _, out = sh(["git", "ls-files", "*test_%s.py" % base, "*%s_test.py" % base, "*test_%s_*.py" % base])
     files = [f for f in out.splitlines() if f.endswith(".py")]
-    return files[0] if files else None
+    if files:
+        return files[0]
+    _, out = sh(["git", "grep", "-c", "-w", "-F", base, "--", "*test_*.py", "*_test.py"], timeout=30)
+    best, top = None, 0
+    for line in out.splitlines():
+        f, _, n = line.rpartition(":")
+        if n.isdigit() and int(n) > top and os.path.basename(f) != "conftest.py":
+            best, top = f, int(n)
+    return best
 
 
 def main():
@@ -188,6 +199,9 @@ def main():
             rc, out = sh([PY, "-m", "pytest", t, "-x", "-q", "-p", "no:cacheprovider"], timeout=60)
             lines = [l for l in out.strip().splitlines() if l.strip()]
             summary = lines[-1][:200] if lines else "no output"
+            if rc == 5:                                   # pytest: no test collected from that file
+                tests_run -= 1
+                continue
             if rc == 0:
                 findings.append("TESTS: %s passed (%s)" % (t, summary))
             elif rc == 124:

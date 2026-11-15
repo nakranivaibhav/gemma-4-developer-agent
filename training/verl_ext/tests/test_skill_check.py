@@ -85,3 +85,22 @@ def test_import_error_in_the_change(tmp_path):
     (r / "pkg/mod.py").write_text("LIMIT = missing_name + 1\n\n\ndef area(w, h):\n    return w * h\n")
     out = check(r)
     assert "IMPORT_ERROR: `import pkg.mod`" in out and "CHECK_FAILED" in out
+
+
+def test_test_file_found_by_mention_and_helpers_skipped(tmp_path):
+    files = dict(BASE)
+    del files["tests/test_mod.py"]
+    files["tests/mod.py"] = "HELPER = 1\n"                                   # a helper named like the module: not a test
+    files["tests/test_shapes.py"] = "from pkg.mod import area\n\n\ndef test_area():\n    assert area(2, 3) == 6\n"
+    r = repo(tmp_path, files)
+    (r / "pkg/mod.py").write_text("def area(w, h):\n    return w * h\n")
+    out = check(r)
+    assert "TESTS: tests/test_shapes.py passed" in out and "tests/mod.py" not in out
+
+
+def test_no_test_file(tmp_path):
+    files = dict(BASE)
+    del files["tests/test_mod.py"]
+    r = repo(tmp_path, files)
+    (r / "pkg/mod.py").write_text("def area(w, h):\n    return w * h\n")
+    assert "TESTS: no test file found" in check(r)
