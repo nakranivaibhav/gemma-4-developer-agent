@@ -372,7 +372,12 @@ Plan:
   actor 19.1 GB, staleness k3 0.0004 / 0.002 (ESS 0.999 / 0.996). Disk fix holds: no pull refused, 62 images
   evicted, revideo steady at 238 GB free. 44 of 64 tries with one `runner_crash` left out and no other drop logged:
   the other 19 are unexplained (steps 1-2 had 64 and 63; maybe the first batch after a resume). Pace: rollout-bound
-  (one rollout GPU, 20 slots), ~31 min a step, 35 steps left -> ~18 h, ending ~16:45Z on 2026-11-15, ~$55 more. Fix: O1 patches the class Ray pickles (`actor_class` in
+  (one rollout GPU, 20 slots), ~31 min a step, 35 steps left -> ~18 h, ending ~16:45Z on 2026-11-15, ~$55 more.
+- Tick 23:03Z: step 6 not out yet (step 5 at 22:38Z); no pull refused since resume 3; revideo 241 GB free.
+- Tick 00:03Z (2026-11-15): steps 6 / 7 trained 64 / 64 tries (so step 5's 44 was the first batch after the
+  resume), loss 1.061 / 1.041, teacher k1 0.43 / 0.39 (0.62 at step 1: the student moves toward the teacher),
+  2,027 / 1,836 s. Step 7 waited 12 s for rollout: the update (~30 min for 64 tries on two GPUs) now sets the
+  pace. No pull refused; revideo 221 GB free. ETA: 33 steps x ~31 min -> ~17:00Z. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
