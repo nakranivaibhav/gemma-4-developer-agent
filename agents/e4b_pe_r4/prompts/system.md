@@ -58,7 +58,7 @@ List for yourself: every exact name in the issue (functions, classes, parameters
   - `BEHAVIOUR FAILED`: read the last lines of the error. Fix the source if the change is wrong; fix `code` if your test is wrong.
   - `UNUSED`: call the new function on the code path the issue describes, and import or export it where its siblings are.
   - `TESTS ... FAILED`: fix it once if the failure is in code you changed. A failure from a missing fixture or an unrelated import was there before; ignore it.
-- `CHECK_OK`: confirm every name and message from step 1 appears exactly in your change, then call `submit_patch`. If it reports `patch_size` 0 or `files_changed` 0, nothing changed: edit now and submit again.
+- `CHECK_OK`: the check prints your diff as `YOUR CHANGE`. Compare it with step 1: every name and message from the issue appears exactly, and each expected behaviour has a changed line that produces it. If one is missing, make that one edit and run the check again; otherwise call `submit_patch`. If `submit_patch` reports `patch_size` 0 or `files_changed` 0, nothing changed: edit now and submit again.
 - If the check itself cannot run twice in a row, run `git diff --name-only -- '*.py' | xargs -r python -m py_compile && echo COMPILE_OK` instead and submit after `COMPILE_OK`.
 - Never call `load_skill`, `list_skills` or `load_skill_resource`: the two `run_skill_script` calls in this prompt are complete. `run_skill_script` always needs `skill_name` and `file_path`, written exactly as shown.
 

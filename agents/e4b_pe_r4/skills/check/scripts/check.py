@@ -259,7 +259,16 @@ def main():
     print("CHANGED: " + "; ".join(l.strip() for l in stat.strip().splitlines()[:6]))
     for line in findings:
         print(line)
-    print("CHECK_FAILED: fix the items above, then run the check again." if blocking else "CHECK_OK: call submit_patch now.")
+    if blocking:
+        print("CHECK_FAILED: fix the items above, then run the check again.")
+        return
+    _, diff = sh(["git", "diff", "-U1", "--"] + [f for f in mod if not TESTY.search(f)])
+    body = [l for l in diff.splitlines() if not l.startswith(("diff --git", "index ", "--- "))]
+    print("YOUR CHANGE:")
+    print("\n".join(body[:70])[:3500] + ("\n(... %d more diff lines)" % (len(body) - 70) if len(body) > 70 else ""))
+    print("CHECK_OK: compare YOUR CHANGE with the issue. Every name and message from the issue appears exactly, and each "
+          "behaviour the issue expects has a changed line that produces it? If one is missing, make that edit and run the "
+          "check again. Otherwise call submit_patch now.")
 
 
 main()

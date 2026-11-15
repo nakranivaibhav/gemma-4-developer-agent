@@ -125,8 +125,9 @@ def test_r4_behaviour_argument(tmp_path):
     assert "does not use the changed module (mod)" in out and "CHECK_FAILED" in out
     out = check4(r, "from pkg.mod import area; assert area(2, 3) == 6")
     assert "BEHAVIOUR: your code ran without error" in out and "TESTS: tests/test_mod.py passed" in out and "CHECK_OK" in out
+    assert "YOUR CHANGE:" in out and "+    return w * h" in out and "-    return w + h" in out   # the diff, for the model's review
     out = check4(r, "from pkg.mod import area; assert area(2, 3) == 5")
-    assert "BEHAVIOUR FAILED" in out and "AssertionError" in out and "CHECK_FAILED" in out
+    assert "BEHAVIOUR FAILED" in out and "AssertionError" in out and "CHECK_FAILED" in out and "YOUR CHANGE" not in out
 
 
 @pytest.mark.skipif(not R4.exists(), reason="the e4b_pe_r4 agent folder is not in this checkout")
