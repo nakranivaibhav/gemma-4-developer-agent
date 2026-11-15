@@ -195,6 +195,7 @@ TARGETS = {
     "T19": [("verl.trainer.ppo.padding_utils", "construct_minimal_padding_template")],
     "T9": [("verl.experimental.agent_loop.agent_loop", "AgentLoopOutput.as_dict")],
     "O1": [("verl.trainer.ppo.v1.agent_loop_tq", "AgentLoopWorkerTQ._agent_loop_postprocess")],
+    "T25": [("verl.trainer.ppo.v1.agent_loop_tq", "AgentLoopManagerTQ.generate_sequences")],
     "O2": [("vllm.model_executor.models.gemma4", "Gemma4ForCausalLM.__init__")],
     "T7":[(TRAINER, "PPOTrainer._compute_advantage")],
     "T8": [(TRAINER, "PPOTrainer._get_required_batch_multiple"), (TRAINER, "PPOTrainer._update_actor")],

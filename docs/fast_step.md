@@ -350,3 +350,72 @@ log). Same pair of machines and settings as fs1, with T23, `num_warmup_batches` 
 
 **Run fs3** launched 19:54:31Z on the same pair: T23 + T24, `num_warmup_batches` 9, 700 slots, 8 links, 12 steps,
 4 + 4.
+
+### 2026-11-15T21:12Z. Run fs3: T23 + T24, seven steps; two brakes found (item 2, first try)
+
+Source: `runs/rl/fast_step/fs3/` (metrics, fs3.log.gz, fs3_gen_rate.txt, fs3_try_time.json, fs3_flight.txt,
+fs3_waits_2014_2027.tsv, fs3_per_worker.txt, fs3_gpusamp.log, hostload log). Same pair of machines and settings as
+fs2 plus T24. Launched 19:54:31Z, stopped by hand at 21:07Z during step 8.
+
+| Step | Wall | Wait for tries | Update | Tokens | Update tok/s | Staleness mean / worst | Groups dropped by the filter |
+|---|---|---|---|---|---|---|---|
+| 1 | 1,219 s | 974 s | 241 s | 2.02 M | 8,388 | 0 / 0 | 52 |
+| 2 | 311 s | 0 s | 307 s | 3.15 M | 10,284 | 1.0 / 1 | 4 |
+| 3 | 263 s | 0 s | 260 s | 2.66 M | 10,236 | 2.0 / 2 | 13 |
+| 4 | 291 s | 0 s | 287 s | 2.98 M | 10,383 | 2.4 / 3 | 13 |
+| 5 | 255 s | 0 s | 251 s | 2.59 M | 10,298 | 2.9 / 4 | 7 |
+| 6 | 743 s | 394 s | 346 s | 3.51 M | 10,161 | 2.4 / 4 | 30 |
+| 7 | 534 s | 164 s | 366 s | 3.74 M | 10,211 | 1.3 / 3 | 16 |
+
+- **The pass line of item 2 was met on steps 3 to 5** (263, 291, 255 s; 0 of 1,619 finished tries left out up to
+  20:58Z; no tunnel reopen; staleness as in the table). **It did not hold:** step 2 was 311 s and steps 6 and 7
+  were 743 and 534 s. Item 2 stays open until a run holds it without the two brakes below.
+- **T24, measured:** the pass replaced 43, 4, 13, 13, 6, 17 and 8 groups during the updates of steps 1 to 7
+  (`verl_ext/refill/groups_in_update`); steps 2 to 5 waited 0 s for tries. The single burst per step is gone.
+- **The update:** 10,161 to 10,383 tokens/s on every warm step, the trainer GPUs 93 to 94% busy at about 410 W
+  (`fs3_gpusamp.log`, 20:16Z to 20:33Z). An update fits 295 s up to 3.04 M tokens; steps 2, 6 and 7 trained 3.15,
+  3.51 and 3.74 M. The seven steps trained 2.95 M on average, which is 287 s of update.
+- **Brake 1: nearly every replacement try went to one of the 8 agent-loop workers.** verl cuts a batch of prompts
+  into one chunk per worker and gives chunk i to worker i (`AgentLoopManagerTQ.generate_sequences`); a replacement
+  batch of one to a few prompts therefore goes to the first workers, worker 0 every time. The slots are split evenly
+  (700 / 8 = 87 per worker). At 21:06Z worker 0 ran 87 tries and the others 8, 4, 3, 5, 0, 0, 0
+  (`fs3_per_worker.txt`). Tries waited for a slot of worker 0, one group about every 40 s:
+
+| UTC | Tries queued, not started | Tries running | Finished, their group still open |
+|---|---|---|---|
+| 20:00 | 0 | 640 | 0 |
+| 20:10 | 0 | 334 | 290 |
+| 20:20 | 103 | 270 | 99 |
+| 20:30 | 191 | 227 | 86 |
+| 20:40 | 228 | 229 | 143 |
+| 20:50 | 362 | 156 | 74 |
+| 21:00 | 446 | 129 | 41 |
+
+  (`fs3_flight.txt`, script `analysis/fast_step_flight.py`.) Of the 71 groups queued from 20:14Z to 20:27Z, 26 waited
+  137 to 744 s before their first try started, and each of their images had been on the host since fs1
+  (`fs3_waits_2014_2027.tsv`: tagged 18:46Z to 19:02Z), so they did not wait for a pull. The rollout GPUs ran 47 to
+  69 model calls each during steps 2 to 5 and gave 6,300 to 7,800 output tokens/s together; the first wave ran 161
+  calls each and gave 10,243 (`fs3_gen_rate.txt`). So the wait of steps 6 and 7 was not a GPU limit.
+  **Fix built: patch T25** (`patches/agent_loop.py`, test `tests/test_deal.py`): each call starts at the worker after
+  the last one the call before used.
+- **Brake 2: the Docker host's disk.** A pull needs 220 GB free (the 100 GB floor + 15 GB for each of 8 pulls). fs3
+  follows the same task order as fs1 and fs2 and reached tasks whose images were not on the host at about 20:27Z;
+  the 1,000 GB volume went from 652 GB used to 765 GB in 8 minutes, and from 20:35Z no pull was allowed (201 to 205
+  GB free). The run removes only images it pulled itself and has not used for 2 hours, so nothing was removed. From
+  20:58Z the tries of those tasks were left out: 432 of 2,185 finished tries by the stop (54 groups, all queued at
+  step 8). At 21:01Z the volume was grown to 2,000 GB with the run going (`aws ec2 modify-volume`, `growpart`,
+  `resize2fs`); pulls resumed (879 GB used at 21:10Z).
+  From 20:27Z to 20:35Z the host took 35 new images and 113 GB (3.2 GB each, 14 GB a minute). At that rate a
+  2-hour keep holds about 1,700 GB above the floor, so a long run needs a shorter keep or a larger volume (not yet
+  set).
+- **One try** (368 kept tries of steps 1 to 5): wall 563 s = 16 s before the first model call + 506 s in model calls +
+  25 s in tool calls + 16 s after the last reply; 30.5 calls. All finished tries: 572 s at the median, 948 s at the
+  90th percentile, 1,054 s at the 99th.
+- **Staleness:** verl dropped 11 tries at step 6 and 1 at step 7 for staleness 6 (limit 5).
+- **One server error:** one chat request failed inside vLLM's chat-template rendering at 20:31Z (a traceback in the
+  log); no try was left out for it.
+- **Leftover containers:** the stop left 82 containers on the host (49 running); removed by hand at 21:10Z before
+  fs4's first try.
+
+**Run fs4** launched 21:10:12Z on the same pair: T23 + T24 + T25, `num_warmup_batches` 9, 800 slots (100 per
+worker), 8 links, 10 steps, 4 + 4, the volume at 2,000 GB.
