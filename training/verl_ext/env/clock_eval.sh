@@ -93,7 +93,7 @@ for _ in $(seq 30); do R "curl -s -m 5 127.0.0.1:$PORT/v1/models" >/dev/null 2>&
 [ "$up" = 1 ] || { say "$DOCK cannot reach the server through the reverse tunnel"; exit 1; }
 
 say "eval $NAME on $DOCK, lanes $LANES, $CONC at once"
-PASS="LANES=$LANES CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT"
+PASS="LANES='$LANES' CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT"
 PASS="$PASS MODEL_DIR=$MODEL ${ENABLE_LORA:+ENABLE_LORA=$ENABLE_LORA} ${KAGGLE_IDS:+KAGGLE_IDS=$KAGGLE_IDS}"
 PASS="$PASS ${KAGGLE_CLOCK:+KAGGLE_CLOCK=$KAGGLE_CLOCK} ${KAGGLE_CLOCK_SPEED:+KAGGLE_CLOCK_SPEED=$KAGGLE_CLOCK_SPEED}"
 # CHUNK_GB: outside images per chunk (box_eval.py). With every image already on the VM, a large value runs one chunk.
