@@ -421,3 +421,6 @@ Plan:
   freed: leftover container and 121 run images removed (481 GB free), relay and box key removed. Credit $101.66.
 - 06:02Z: correction: e4b_opd_v1 ran with the pe05 prompt (agents/rl_start_e4b_pe05_t1), not the Kaggle-merged prompt
   (agents/rl_start_e4b_merge2, pub024 + pe_05) the user expected. Next E4B OPD run: start from merge2.
+- 06:29Z: check 2 (teacher scores its own samples, training/verl_ext/env/teacher_self_check.py): PASS. 24 real run contexts
+  (2.3k-14.8k tokens), 4,199 tokens: mean |sampled - scored| 0.0047 (max 0.29) vs 0.271 one token off; same vocab.
+  The k1 drop and the outcome drop are not a log-prob or offset bug.
