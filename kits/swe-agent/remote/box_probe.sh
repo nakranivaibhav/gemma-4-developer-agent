@@ -4,16 +4,26 @@
 #   - as soon as runs/rl/<exp>/global_step_<N>/actor is whole, export its LoRA (a loop of its own, every 60 s: the run
 #     keeps only its newest 3 checkpoints, and a test takes longer than that); step 0 = the start agent's own adapter;
 #   - one test at a time: a vLLM server for that adapter on the probe GPU (serve_fast.sh, plain decoding as the evals),
-#     then kits/swe-agent/remote/box_eval.py (test_v4, both lanes, sandboxes on the run's Docker host), then the
-#     server stops. Results: runs/rl/test_v4_<exp>_s<NNNN>/eval_p0000/eval.json, a marker <adapter>.scored.
+#     then test_v4's two lanes, then the server stops:
+#       Kaggle lane  ON the Docker host (dock_kaggle.sh: the repo snapshots stay there, only model requests cross the
+#                    link; 2026-11-15 the box -> Docker host link fell to ~2 MB/s and the snapshot copies starved the
+#                    run) -> runs/rl/test_v4_<exp>_s<NNNN>k/, marker <adapter>.kaggle_done; KAGGLE_ON_DOCK=0 runs it
+#                    here instead (box_eval.py LANES=kaggle, into the outside lane's folder);
+#       outside lane here (box_eval.py LANES=outside, images pulled on the Docker host) -> runs/rl/test_v4_<exp>_s<NNNN>/,
+#                    marker <adapter>.outside_done;
+#     <adapter>.scored once both are done (a lane that failed twice: <adapter>.kaggle_failed, counted as done).
 # Monitor only: no checkpoint is picked by these scores here. Ends after the last step in STEPS is scored, or when the
 # run's marker exists and every exported adapter is scored.
 # usage (repo root, on the box): bash kits/swe-agent/remote/box_probe.sh <exp> <agent_dir> <model_dir> <gpu> <steps...>
-#   env DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), RUN_MARKER (default /tmp/<exp>.done)
+#   env DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), RUN_MARKER (default /tmp/<exp>.done),
+#       LANES (default "kaggle outside": the lanes each step gets), KAGGLE_ON_DOCK (default 1)
 set -uo pipefail
 EXP=$1; AGENT=$2; MODEL=$3; GPU=$4; shift 4; STEPS="$*"
 cd "$(dirname "$0")/../../.."
 DOCK=${DOCK:-gm-dock}; PORT=${SERVE_PORT:-8200}; RUN_MARKER=${RUN_MARKER:-/tmp/$EXP.done}
+WANT=" ${LANES:-kaggle outside} "; KDOCK=${KAGGLE_ON_DOCK:-1}; unset LANES
+done_k() { [ -f "$1.kaggle_done" ] || [ -f "$1.kaggle_failed" ] || [[ "$WANT" != *" kaggle "* ]]; }
+done_o() { [ -f "$1.outside_done" ] || [[ "$WANT" != *" outside "* ]]; }
 export CONC=${CONC:-32} OUTSIDE_NO_GRAPH=1     # the agents here have no code-graph tools (outside.py stream_graph)
 OUT=runs/rl/${EXP}_probe; mkdir -p "$OUT" runs/logs
 say() { echo "PROBE $(date -u +%FT%H:%MZ) $*"; }
@@ -67,7 +77,7 @@ export_new() {
 # the run keeps only its newest 3 checkpoints and a test takes longer than 3 steps: export in a loop of its own
 ( while :; do export_new; sleep 60; done ) > "$OUT/export.log" 2>&1 &
 EXP_LOOP=$!
-trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && kill -TERM -- -"$TUN" 2>/dev/null' EXIT
+trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && kill -TERM -- -"$TUN" 2>/dev/null; [ -n "${KJOB:-}" ] && pkill -TERM -P "$KJOB" 2>/dev/null' EXIT
 trap 'exit 143' TERM INT                     # so a kill of this loop still runs the EXIT trap
 
 while :; do
@@ -91,13 +101,40 @@ publish.make_agent(Path('$AGENT').resolve(), Path('$ad').resolve(), Path('$agent
     for _ in $(seq 180); do curl -s -m 2 "127.0.0.1:$PORT/v1/models" >/dev/null && { up=1; break; }
       kill -0 "$SRV" 2>/dev/null || break; sleep 5; done
     if [ "$up" != 1 ]; then say "server for step $next did not start (runs/logs/serve_$NAME.log)"; stop_server; sleep 300; continue; fi
-    say "eval step $next ($NAME, log runs/logs/$NAME.log)"   # quiet for long stretches (hist.sh logs per sample): 4 h idle limit
-    DOCKER_HOST=$DH DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL \
-      uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 14400 -- \
-      uv run python kits/swe-agent/remote/box_eval.py "$agent_dir" "$MODEL" "$NAME" "$ad"
-    say "eval step $next exit $? $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" | tail -1 | cut -c1-400)"
+    # quiet for long stretches (hist.sh logs per sample): 4 h idle limit
+    here() {   # box_eval.py on this box, one lane
+      DOCKER_HOST=$DH DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL LANES=$1 \
+        uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 14400 -- \
+        uv run python kits/swe-agent/remote/box_eval.py "$agent_dir" "$MODEL" "$NAME" "$ad"
+      say "eval step $next $1 lane exit $? $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" | tail -1 | cut -c1-400)"
+      grep -aq EVAL_DONE "runs/logs/$NAME.log"
+    }
+    kmark() {
+      if [ "$1" = 0 ]; then touch "$ad.kaggle_done"
+      elif [ -f "$ad.kaggle_tried" ]; then touch "$ad.kaggle_failed"; say "step $next Kaggle lane failed twice: skipped"
+      else touch "$ad.kaggle_tried"; fi
+    }
+    KJOB=
+    if ! done_k "$ad"; then
+      if [ "$KDOCK" = 1 ]; then   # on the Docker host, side by side with the outside lane here (same model server)
+        say "eval step $next Kaggle lane on $DOCK (${NAME}k, log runs/logs/${NAME}k.log)"
+        rm -f "runs/logs/${NAME}k.log"
+        ( DOCK=$DOCK SERVE_PORT=$PORT CONC=$CONC bash kits/swe-agent/remote/dock_kaggle.sh "$agent_dir" "$ad" "$MODEL" \
+            "${NAME}k" >> "$OUT/dock_kaggle.log" 2>&1
+          ok=$?; say "eval step $next Kaggle lane exit $ok $(grep -ao 'EVAL_DONE.*' "runs/logs/${NAME}k.log" 2>/dev/null | tail -1 | cut -c1-400)"
+          kmark $ok ) &
+        KJOB=$!
+      else
+        say "eval step $next Kaggle lane ($NAME, log runs/logs/$NAME.log)"; here kaggle; kmark $?
+      fi
+    fi
+    if ! done_o "$ad"; then
+      say "eval step $next outside lane ($NAME, log runs/logs/$NAME.log)"
+      here outside && touch "$ad.outside_done"
+    fi
+    [ -n "$KJOB" ] && wait "$KJOB"
     stop_server
-    grep -aq EVAL_DONE "runs/logs/$NAME.log" && touch "$ad.scored"
+    done_k "$ad" && done_o "$ad" && touch "$ad.scored"
     continue
   fi
   last=${STEPS##* }

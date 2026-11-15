@@ -13,6 +13,8 @@ usage (repo root, on the box): DOCKER_HOST=unix://<sock>|tcp://127.0.0.1:<port> 
     uv run python kits/swe-agent/remote/box_eval.py <agent_dir> <model_dir> <name> [adapter_dir]
 -> runs/rl/<name>/eval_p0000/eval.json, and an EVAL_DONE line.  env CONC (default 32): tries at once.
 env LANES (default "kaggle outside"): the lanes to run, e.g. LANES=kaggle to redo only the Kaggle lane under a new name.
+Also runs ON the Docker host itself (dock_kaggle.sh, the Kaggle lane): DOCKER_HOST=unix:///var/run/docker.sock, the model
+server reached through a reverse tunnel at SERVE_PORT, and the harness env's python instead of uv.
 """
 import json
 import os
@@ -40,7 +42,8 @@ CHUNK_GB = float(os.environ.get("CHUNK_GB", "20"))
 CONC = int(os.environ.get("CONC", "32"))
 DOCK = os.environ.get("DOCK", "gm-dock")
 LANES = os.environ.get("LANES", "kaggle outside").split()
-KIDS, KJSONL = "data/outside/test_v4/test_v4_kaggle.ids", "data/outside/test_v4/test_v4_kaggle.jsonl"
+KIDS = os.environ.get("KAGGLE_IDS", "data/outside/test_v4/test_v4_kaggle.ids")   # another list: a smoke test
+KJSONL = "data/outside/test_v4/test_v4_kaggle.jsonl"
 OIDS, OJSONL = "data/outside/test_v4/test_v4_outside.ids", "data/outside/test_v4/test_v4_outside.jsonl"
 
 
