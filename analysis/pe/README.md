@@ -1,0 +1,16 @@
+# analysis/pe
+
+Trace-reading scripts behind the E4B prompt and skill rounds of 2026-11-15 (numbers in `journal_opd.md` and `docs/opd.md`).
+They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl` and its traces, and print counts only.
+
+| script | question |
+|---|---|
+| `locate_stats.py` | how wrong-file tries searched, against right-file tries |
+| `edit_kinds.py` | `edit_file` rejections by message; solved rate by rejection streak |
+| `notfound_diag.py` | why `old_string` was not found, against what the try had read |
+| `compaction_diag.py` | edit rejections before and after the history summary, by prompt size and distance from the read |
+| `context_budget.py` | where prompt tokens go before the first history summary |
+| `within_task.py` | solved against unsolved tries of the same task |
+| `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
+| `edit_rescue.py`, `rescue_eval.py` | a closest-block edit script, replayed on real rejected edits |
+| `behaviour_stats.py`, `skill_names.py`, `skill_out.py` | how skill scripts were called and what they printed |

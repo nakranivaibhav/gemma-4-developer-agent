@@ -532,3 +532,30 @@ Plan:
 - 17:59Z: round 4 launched, `e4b_pe_r4`, run `e4bpe_r4a`: `e4b_pe_r2` with a `check` that takes
   `args={"code": ...}` (the model's own one-line test of the new behaviour, run before the closest test file) and
   prints the diff for review on `CHECK_OK` (tests in `training/verl_ext/tests/test_skill_check.py`).
+- 17:59Z-18:16Z: round 4 (`e4b_pe_r4`, run `e4bpe_r4a`) stopped after 62 Kaggle tries, 16.1% solved. E4B does pass
+  test code to `check`, but as long multi-line programs, and the nested string breaks the call: 59 of 148 check calls
+  did not run, 123 ended `CHECK_FAILED`, and the model re-ran the check in a loop. Code inside skill arguments is not
+  reliable on base E4B (same result as the `edit-lines` skill of 2026-11-08); zero-argument skills are.
+- 18:01Z: the first round 4 launch ran nothing: another session's ssh forward had taken local port 8300 and answered
+  the launcher's checks with another run's `main_lora`. The adapter md5 check on the VM stopped it before any request.
+  `adapter_guard.py server` now requires the served weights to be the agent folder's, and `clock_eval.sh` refuses a
+  port that already has a listener.
+- 18:20Z: **history compaction is the strongest signal in the traces.** ADK summarises the history once the prompt
+  passes 14,336 tokens (the Kaggle scorer does the same). Over 800 tries of the bundle and check arms:
+
+  | history summaries in the try | tries | solved |
+  |---|---|---|
+  | 0 | 312 | 37.5% |
+  | 1 | 304 | 13.8% |
+  | 2 or more | 184 | 4.3% |
+
+  The first summary comes after a median of 10 model calls. The first prompt is already 4,830 tokens (3,985 without
+  a skill), a `read_file` adds a median 1,340 and an `edit_file` 927. `edit_file` is rejected 37% of the time before
+  any summary and 58% after one; in the call right after reading the file 24%, two to three calls later 54%. In the
+  53 tasks solved in some tries and not in others, solved tries had a summary in 37% and unsolved tries in 65%.
+- 18:20Z: rejected edits: 46% of all `edit_file` calls, at every `old_string` size. Tries with no rejected edit
+  solved 29%, tries with one or more 4.5%. An edit-rescue script (`analysis/pe/edit_rescue.py`) replayed on 281 real
+  rejections would have applied 148; it is not run as a skill because it needs code in skill arguments.
+- 18:17Z: round 5 launched, `e4b_pe_r5`, run `e4bpe_r5a`: lean context. Prompt 2,561 chars (was 7,130), no skill,
+  `get_status` off the tool list, reads of at most 60 lines, edit in the call after the read, compile gate, no own
+  test runs. Scripts behind these numbers: `analysis/pe/`.
