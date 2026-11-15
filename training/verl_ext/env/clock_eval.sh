@@ -96,6 +96,8 @@ say "eval $NAME on $DOCK, lanes $LANES, $CONC at once"
 PASS="LANES=$LANES CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT"
 PASS="$PASS MODEL_DIR=$MODEL ${ENABLE_LORA:+ENABLE_LORA=$ENABLE_LORA} ${KAGGLE_IDS:+KAGGLE_IDS=$KAGGLE_IDS}"
 PASS="$PASS ${KAGGLE_CLOCK:+KAGGLE_CLOCK=$KAGGLE_CLOCK} ${KAGGLE_CLOCK_SPEED:+KAGGLE_CLOCK_SPEED=$KAGGLE_CLOCK_SPEED}"
+# CHUNK_GB: outside images per chunk (box_eval.py). With every image already on the VM, a large value runs one chunk.
+PASS="$PASS ${CHUNK_GB:+CHUNK_GB=$CHUNK_GB}"
 R "cd /root/gm && mkdir -p runs/logs && rm -f /tmp/$NAME.done && $PASS setsid -f nohup envs/harness/bin/python \
   tools/run_with_watchdog.py --log runs/logs/$NAME.log --marker /tmp/$NAME.done --idle-seconds 14400 -- \
   envs/harness/bin/python kits/swe-agent/remote/box_eval.py $AGENT $MODEL $NAME $AD > /dev/null 2>&1 < /dev/null" \
