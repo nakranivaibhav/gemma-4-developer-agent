@@ -56,5 +56,6 @@ trainer:
       max_off_policy_threshold: 5      # staleness <= 4: verl drops when steps - start + 1 > threshold
       max_off_policy_strategy: drop
 ext:
-  support: {source: sampler}           # sampler | trainer (rebuild S with topk_topp)
+  support: {source: sampler}           # sampler: score over vLLM's kept set (T4) | full: top_k -1, top_p 1.0, scored
+                                       # over the whole vocabulary (ops/full_scorer.py; opd_ab/full.yaml)
   max_train_tokens: 28672

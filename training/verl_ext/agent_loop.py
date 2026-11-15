@@ -158,12 +158,14 @@ def outputs(t: rows_mod.Try, rules: rows_mod.Rules) -> list[AgentLoopOutput]:
     for r in rows:
         oldest, newest = rows_mod.version_span(t, r)
         versions = r.versions if r.versions is not None else [-1] * len(r.response_ids)
+        heads = ({} if r.topk_ids is None else      # no head under Rules.full_vocab: verl's batch gets none
+                 {"response_topk_ids": r.topk_ids, "response_topk_log_probs": r.topk_logprobs,
+                  "response_support_complete": r.complete})
         out.append(AgentLoopOutput(
             prompt_ids=r.prompt_ids, response_ids=r.response_ids, response_mask=r.response_mask,
             response_logprobs=r.response_logprobs, reward_score=float(t.reward), num_turns=turns,
             metrics=AgentLoopMetrics(),
-            extra_fields={"response_topk_ids": r.topk_ids, "response_topk_log_probs": r.topk_logprobs,
-                          "response_support_complete": r.complete, "back": r.back, "turn_floor": r.floor,
+            extra_fields={**heads, "back": r.back, "turn_floor": r.floor,
                           "token_versions": versions, "reward_extra_info": dict(info),
                           "min_global_steps": oldest, "max_global_steps": newest}))
     return out

@@ -1,0 +1,54 @@
+# On-policy distillation of Gemma 4 E2B from Gemma 4 31B (docs/opd.md). A run like e4b_async_v1.yaml, whose run
+# knobs it repeats (test_opd.py checks they match, apart from the name, the run folder and the start agent): the
+# E2B student, the judged task set, task containers on revideo, the distill group, and a 4-GPU layout with two
+# teacher GPUs. Switch any group on the command line, e.g. topology=... sandbox=...
+defaults:
+  - ppo_trainer                # verl's base config, found through hydra.searchpath
+  - recipe: sc_tis
+  - model: e2b_qat_lora64
+  - topology: separate_1p1_t2
+  - sandbox: revideo
+  - tasks: relevant_judged
+  - distill: opd_31b_k1
+  - _self_
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+  run:
+    dir: ${trainer.default_local_dir}/hydra
+trainer:
+  use_v1: true
+  project_name: gemma4_rl
+  experiment_name: e2b_opd_v1
+  total_training_steps: 60
+  save_freq: 1
+  max_actor_ckpt_to_keep: 3
+  val_before_train: false
+  test_freq: -1
+  resume_mode: auto
+  logger: [console, file]
+  default_local_dir: runs/rl/e2b_opd_v1
+reward:
+  num_workers: 1
+actor_rollout_ref:
+  actor:
+    checkpoint: {save_lora_only: true}
+  rollout:
+    agent:
+      default_agent_loop: swe_agent
+      agent_loop_config_path: training/verl_ext/agent_loops.yaml
+ext:
+  harness:
+    base_agent: agents/rl_start_e2b_pe05   # pe05's prompt and tools with a zero LoRA (the E4B runs' start, on E2B);
+                                           # model/e2b_qat_lora64.yaml names rl_start_e2b_zero
+    kaggle_clock_cut_s: 330
+    search_similar_code: false
+    wall_guard_minutes: 30
+  reward:
+    outcome: at_cut                          # graded at the cut, as every RL run (standing order 2026-11-14)
+    nudge_penalty: 0.5
+    nudge_mode: turn
+    think_cap_penalty: 0.2
+    think_cap_ramp_start: 3280
+    think_cap_budget: 4096
+    think_cap_try_max: 0.5
+    mask_forced_think_close: true

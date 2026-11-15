@@ -1,0 +1,28 @@
+# @package _global_
+# OPD A/B (docs/opd.md 4.5), arm TR, on e2b_opd_v1.yaml: `--config-name e2b_opd_v1 +opd_ab=kept`. Rollouts at
+# temperature 1.0 that keep vLLM's top-k 64 / top-p 0.95 cut, the student scored over that kept set (T4), the teacher
+# at logit_scale 1 (O2 at T 1.0). One try per task, 64 tasks a step, 40 steps: 2,560 tries, about every task of
+# tasks/relevant_judged (2,557) once. opd_ab/full.yaml is this arm without the cut; test_opd.py checks nothing else
+# differs. (A run file cannot include e2b_opd_v1.yaml: hydra takes its search path from the primary config only.)
+trainer:
+  experiment_name: e2b_opd_ab_kept
+  default_local_dir: runs/rl/e2b_opd_ab_kept
+  total_training_steps: 40
+data:
+  train_batch_size: 64                      # tasks a step, one try each
+actor_rollout_ref:
+  actor:
+    ppo_mini_batch_size: 64                 # one optimizer step over the step's 64 tries
+  rollout:
+    n: 1                                    # the teacher scores every token: OPD needs no group
+    temperature: 1.0
+distillation:
+  teacher_models:
+    teacher_model:
+      inference:
+        engine_kwargs:
+          vllm:
+            hf_overrides: {text_config: {logit_scale: 1.0}}   # O2: 1 / T, the rollout temperature
+ext:
+  harness:
+    base_agent: agents/rl_start_e2b_pe05_t1   # pe05 at temperature 1.0, top-k 64, top-p 0.95

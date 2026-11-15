@@ -91,6 +91,9 @@ NOT_IN_BASE = {
     "(verl/workers/config/model.py:185-220)",
     "actor_rollout_ref.rollout.engine_kwargs.vllm.": "an open dict in verl's base config (rollout.yaml: vllm: {}), "
     "passed to vLLM's server as its flags (vllm_async_server.py:302-307); test_serve_setup.py checks the flags",
+    "distillation.teacher_models.teacher_model.inference.engine_kwargs.vllm.": "the teacher's open dict "
+    "(distillation.yaml: engine_kwargs: {}), passed to the teacher's vLLM server like the rollout's "
+    "(verl/workers/config/distillation.py:208-221); test_opd.py checks the teacher's flags",
 }
 
 

@@ -79,6 +79,8 @@ class Rules:
     eos_id: int                           # the reward row's tokens, as verl's padding row
     root: Path = field(compare=False)     # ledger rows name their trace relative to this (nudge counts)
     outcome: str = "strict"               # reward.classify's outcome: "strict" | "at_cut" (a cut try graded at the cut)
+    full_vocab: bool = False              # ext.support.source full: the sampler keeps every token, rows carry no head
+                                          # (k = 0) and the trainer scores over the whole vocabulary (docs/opd.md 4.5)
 
     @classmethod
     def from_rl_config(cls, cfg, tok, root: Path, k: int = 65) -> "Rules":
@@ -92,28 +94,45 @@ class Rules:
 
     @classmethod
     def from_verl_config(cls, config, tok, root: Path) -> "Rules":
-        """From our verl run file: ext.reward, ext.model.joins, ext.max_train_tokens. The harness sends the agent's
-        sampling.yaml with every call; it must be the sampling verl's rollout is configured with (the kept set's K)."""
+        """From our verl run file: ext.reward, ext.model.joins, ext.max_train_tokens, ext.support. The harness sends
+        the agent's sampling.yaml with every call; it must be the sampling verl's rollout is configured with (the
+        kept set's K). ext.support.source: sampler (the kept set, T4: the head is top_k + 1 entries) or full (no
+        top-k, no top-p, no head; docs/opd.md 4.5)."""
         ext, ro = config.ext, config.actor_rollout_ref.rollout
         rw = ext.reward
         sampling = agent_sampling(Path(root) / ext.harness.base_agent)
         served = {"temperature": ro.temperature, "top_k": ro.top_k, "top_p": ro.top_p}
         if sampling != served:
             raise ValueError(f"{ext.harness.base_agent} samples with {sampling}, verl's rollout with {served}")
-        if int(ro.topk_log_probs) != int(ro.top_k) + 1:
-            raise ValueError(f"rollout.topk_log_probs {ro.topk_log_probs}: top_k + 1 = {int(ro.top_k) + 1} proves a "
-                             "kept set complete (2.2); with fewer every head looks incomplete and nothing trains")
-        return cls.build(tok, root, int(ro.topk_log_probs), joins=ext.model.joins, nudge_penalty=rw.nudge_penalty,
+        source = (ext.get("support") or {}).get("source", "sampler")
+        if source == "full":
+            if int(ro.top_k) != -1 or float(ro.top_p) != 1.0:
+                raise ValueError(f"ext.support.source full: the sampler must keep every token (top_k -1, top_p 1.0), "
+                                 f"not top_k {ro.top_k}, top_p {ro.top_p}")
+            if int(ro.get("topk_log_probs", 0) or 0) != 0:
+                raise ValueError(f"ext.support.source full: rollout.topk_log_probs {ro.topk_log_probs}; no head is "
+                                 "read, so it must be 0")
+            k = 0
+        elif source == "sampler":
+            if int(ro.topk_log_probs) != int(ro.top_k) + 1:
+                raise ValueError(f"rollout.topk_log_probs {ro.topk_log_probs}: top_k + 1 = {int(ro.top_k) + 1} proves "
+                                 "a kept set complete (2.2); with fewer every head looks incomplete and nothing trains")
+            k = int(ro.topk_log_probs)
+        else:
+            raise ValueError(f"ext.support.source {source!r}: sampler (the kept set, T4) or full (the whole "
+                             "vocabulary)")
+        return cls.build(tok, root, k, joins=ext.model.joins, nudge_penalty=rw.nudge_penalty,
                          nudge_mode=rw.nudge_mode,
                          think=dict(per_call=rw.think_cap_penalty, ramp_start=rw.think_cap_ramp_start,
                                     budget=rw.think_cap_budget, try_max=rw.think_cap_try_max,
                                     mask_forced=rw.mask_forced_think_close),
                          sampling=sampling, max_train_tokens=int(ext.max_train_tokens),
-                         outcome=rw.get("outcome", "strict"))     # run files from before 2026-11-13 have no key
+                         outcome=rw.get("outcome", "strict"),     # run files from before 2026-11-13 have no key
+                         full_vocab=source == "full")
 
     @classmethod
     def build(cls, tok, root, k, *, joins, nudge_penalty, nudge_mode, think, sampling, max_train_tokens,
-              outcome: str = "strict") -> "Rules":
+              outcome: str = "strict", full_vocab: bool = False) -> "Rules":
         """joins: anything with newline_runs, newline_version, eos_swap, args_splice, channel_shift."""
         newline_ids, channel_id = batch_mod.tokenizer_ids(tok)
         cap = think_cap_mod.ThinkCap(**think, open_id=tok.convert_tokens_to_ids("<|channel>"), close_id=channel_id)
@@ -121,7 +140,7 @@ class Rules:
                    decode=tok.decode, joins=batch_mod.join_rules(tok, joins), newline_runs=joins.newline_runs,
                    nudge_penalty=nudge_penalty, nudge_mode=nudge_mode, think_cap=cap if cap.active else None,
                    sampling=dict(sampling), max_train_tokens=max_train_tokens, k=k, eos_id=int(tok.eos_token_id),
-                   root=Path(root), outcome=reward_outcome(outcome))
+                   root=Path(root), outcome=reward_outcome(outcome), full_vocab=full_vocab)
 
 
 def agent_sampling(agent_dir: Path) -> dict:
@@ -137,9 +156,10 @@ class Row:
     response_ids: list[int]
     response_mask: list[int]          # 1 = trained
     response_logprobs: list[float]    # vLLM's log-prob where trained, else 0.0
-    topk_ids: torch.Tensor            # (R, K) int32 per response token: the sampler's head, verl's dummy if untrained
-    topk_logprobs: torch.Tensor       # (R, K) float32, -inf outside S
-    complete: torch.Tensor            # (R,) bool: the head holds all of S
+    topk_ids: torch.Tensor | None     # (R, K) int32 per response token: the sampler's head, verl's dummy if untrained;
+                                      # None for every head field under Rules.full_vocab (no head)
+    topk_logprobs: torch.Tensor | None  # (R, K) float32, -inf outside S
+    complete: torch.Tensor | None     # (R,) bool: the head holds all of S
     back: list[int]                   # (P + R,) T6: token i is predicted from position i - 1 - back[i]
     floor: list[float]                # (R,) turn mode: advantage = min(try's, floor) here; nan = none
     versions: list[int] | None = None  # (R,) the policy version that sampled a trained token, -1 elsewhere (H4)
@@ -250,6 +270,14 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
         for i in range(len(s.ids)):
             if not s.mask[i]:
                 continue
+            if rules.full_vocab:                    # no head: scored over the whole vocabulary
+                lp = s.old_logp[i]
+                if not math.isfinite(lp) or lp <= SENTINEL:     # nothing sampled has p = 0 when every token is kept
+                    t.stats["bad_logprob_masked"] += 1
+                    untrain(s, i)
+                else:
+                    h[i] = None
+                continue
             c = ro.calls[s.call_of[i]]
             ids, lps, complete = head(c["top_ids"][s.pos_of[i]], c["top_logprobs"][s.pos_of[i]], rules.k)
             hits = [j for j, (x, lp) in enumerate(zip(ids, lps)) if x == s.ids[i] and lp > NEG]
@@ -282,14 +310,17 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
 
 
 def to_row(s: seg_mod.Segment, heads: dict, floor: list[float], k: int, versions: list | None = None) -> Row:
-    """heads: {position: (K ids, K log-probs)} of the trained positions; versions: token_versions of each call."""
+    """heads: {position: (K ids, K log-probs)} of the trained positions, {position: None} with k = 0 (no head);
+    versions: token_versions of each call."""
     p = s.mask.index(1)
-    ids, lps = dummy_rollout_topk(len(s.ids) - p, k)
-    complete = torch.zeros(len(s.ids) - p, dtype=torch.bool)
-    at = torch.tensor([i - p for i in heads], dtype=torch.long)
-    ids[at] = torch.tensor([x[0] for x in heads.values()], dtype=torch.int32)
-    lps[at] = torch.tensor([x[1] for x in heads.values()], dtype=torch.float32)
-    complete[at] = True
+    ids = lps = complete = None
+    if k:
+        ids, lps = dummy_rollout_topk(len(s.ids) - p, k)
+        complete = torch.zeros(len(s.ids) - p, dtype=torch.bool)
+        at = torch.tensor([i - p for i in heads], dtype=torch.long)
+        ids[at] = torch.tensor([x[0] for x in heads.values()], dtype=torch.int32)
+        lps[at] = torch.tensor([x[1] for x in heads.values()], dtype=torch.float32)
+        complete[at] = True
     r = Row(prompt_ids=s.ids[:p], response_ids=s.ids[p:], response_mask=s.mask[p:],
             response_logprobs=[lp if m else 0.0 for m, lp in zip(s.mask[p:], s.old_logp[p:])],
             topk_ids=ids, topk_logprobs=lps, complete=complete, back=list(s.back), floor=floor[p:],
@@ -316,7 +347,7 @@ def reward_row(eos_id: int, k: int) -> Row:
     """The one row of a COUNTED try: nothing trained, shaped as verl's padding row (SYNTHETIC_PADDING_SEQ_LEN EOS
     tokens, the last one the response), so T4 gives it loss 0; it carries the try's reward and outcome to T7 and T8."""
     P, R = SYNTHETIC_PADDING_SEQ_LEN - 1, 1
-    ids, lps = dummy_rollout_topk(R, k)
+    ids, lps = dummy_rollout_topk(R, k) if k else (None, None)       # k = 0: no head (Rules.full_vocab)
     return Row(prompt_ids=[eos_id] * P, response_ids=[eos_id] * R, response_mask=[0] * R, response_logprobs=[0.0] * R,
-               topk_ids=ids, topk_logprobs=lps, complete=torch.zeros(R, dtype=torch.bool), back=[0] * (P + R),
-               floor=[math.nan] * R)
+               topk_ids=ids, topk_logprobs=lps, complete=torch.zeros(R, dtype=torch.bool) if k else None,
+               back=[0] * (P + R), floor=[math.nan] * R)

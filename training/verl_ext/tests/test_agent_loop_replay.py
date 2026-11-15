@@ -277,6 +277,51 @@ def test_planted_defects_are_masked(step14):
     assert [full(x) for x in t.rows[1:]] == [full(x) for x in clean.rows[1:]]
 
 
+def test_full_vocab_rows_skip_the_heads(step14):
+    """The step's tries built for the untruncated arm (Rules.full_vocab, K = 0, docs/opd.md 4.5): no row carries a
+    head, and each try trains the tokens the kept-set build trains plus the ones it masked for their head; a head
+    planted without the sampled token is masked by the kept-set build only; a sampled log-prob of vLLM's -9999 is
+    masked and counted instead."""
+    import dataclasses
+
+    from training.verl_ext.rows import SENTINEL
+
+    full = dataclasses.replace(step14["rules"], full_vocab=True, k=0)
+
+    def trained(t):
+        return sum(sum(r.response_mask) for r in t.rows)
+
+    n = 0
+    for row in step14["rows"]:
+        kept, ful = ours(step14, row), ours(step14, row, rules=full)
+        assert kept.exclude == ful.exclude
+        if kept.exclude:
+            continue
+        n += 1
+        assert all(r.topk_ids is None and r.topk_logprobs is None and r.complete is None for r in ful.rows)
+        masked = kept.stats["incomplete_masked"] + kept.stats["not_in_s_masked"]
+        assert trained(ful) == trained(kept) + masked and ful.stats["bad_logprob_masked"] == 0
+    assert n
+    row = next(r for r in step14["rows"] if ours(step14, r).rows)
+    rid = f"{row['run_id']}/{row['id']}"
+    clean_kept, clean = ours(step14, row), ours(step14, row, rules=full)
+    r0 = clean_kept.rows[0]
+    trained_at = [i for i, m in enumerate(r0.response_mask) if m]
+    n1, j1 = divmod(int(r0.topk_ids[trained_at[len(trained_at) // 2], 1]) - MARK, 100_000)
+    calls = copy.deepcopy(step14["cap"][rid])
+    calls[n1]["top_ids"][j1] = [calls[n1]["completion_ids"][j1] + 1, MARK]             # the sampled token missing
+    calls[n1]["top_logprobs"][j1] = [-0.01, SENTINEL]
+    kept_bad, full_bad = ours(step14, row, calls=calls), ours(step14, row, rules=full, calls=calls)
+    assert kept_bad.stats["not_in_s_masked"] == 1 and trained(kept_bad) == trained(clean_kept) - 1
+    assert trained(full_bad) == trained(clean)
+    calls = copy.deepcopy(step14["cap"][rid])
+    mid = calls[len(calls) // 2]
+    mid["logprobs"] = [SENTINEL] * len(mid["logprobs"])
+    bad = ours(step14, row, rules=full, calls=calls)
+    assert bad.stats["bad_logprob_masked"] > 0
+    assert trained(bad) == trained(clean) - bad.stats["bad_logprob_masked"]
+
+
 def test_too_long_try_is_not_trained(step14):
     """With max_train_tokens at 16,384 the tries with a segment over it are not trained, the same tries batch.make
     leaves out (no try of the step is over run 9's 28,672)."""

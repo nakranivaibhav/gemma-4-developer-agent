@@ -5,7 +5,8 @@ chat call in kits/swe-agent/experiments/log_proxy.py's LOG_PROXY_FULL format (on
 training/rl/rollouts.read_capture reads it unchanged. Per chat call it adds:
 - return_token_ids and logprobs: the exact prompt ids, sampled ids and the sampled log-probs (as log_proxy's TITO);
 - top_logprobs K (65) with return_tokens_as_token_ids, and V5's cut (`vllm_xargs`): per sampled token the kept set S
-  and the first entry outside it, each entry's id read from its "token_id:N" (chat's entries carry text only);
+  and the first entry outside it, each entry's id read from its "token_id:N" (chat's entries carry text only). K = 0
+  under ext.support.source full (every token kept): no top list and no cut;
 and strips those fields from the reply, so the harness gets the reply it would get without them. The record's "tito"
 adds "top_ids" / "top_logprobs" per sampled token, which training/verl_ext/rows.py reads, and "versions": the policy
 version and sampled tokens of each part of the call (patch H4; more than one part when H2 resent a call a weight push
@@ -46,10 +47,12 @@ DROP_HEADERS = {"host", "content-length", "accept-encoding", "connection", "x-ro
 
 
 def upstream_body(body: dict, k: int) -> dict:
-    """The harness's chat request plus H3's fields."""
+    """The harness's chat request plus H3's fields. k = 0 (ext.support.source full): the sampled log-probs only, no
+    top list, so no V5 cut either."""
     out = dict(body)
     out.update(logprobs=True, top_logprobs=k, return_token_ids=True, return_tokens_as_token_ids=True)
-    out["vllm_xargs"] = {**(body.get("vllm_xargs") or {}), FLAG: 1}
+    if k:
+        out["vllm_xargs"] = {**(body.get("vllm_xargs") or {}), FLAG: 1}
     return out
 
 

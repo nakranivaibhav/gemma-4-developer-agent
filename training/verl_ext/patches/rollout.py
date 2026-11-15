@@ -319,3 +319,38 @@ def report_policy_versions() -> None:
     tokens of each part of the call (one part unless H2 resent it), which proxy.py records in the capture and takes
     out of the agent's reply. Staleness metrics (M1) read it."""
     when_imported("vllm.entrypoints.openai.chat_completion.serving", report_versions)
+
+
+@patch("O2")
+def teacher_at_rollout_temperature() -> None:
+    """The OPD teacher's log-probs are at the rollout temperature (docs/opd.md section 4.1).
+
+    verl asks the teacher for prompt log-probs at temperature 1 (teacher_manager.py), and vLLM 0.19.1 applies no
+    temperature to prompt log-probs (gpu_model_runner._get_prompt_logprobs_dict). vLLM's logits layer multiplies the
+    soft-capped logits by its `scale` (layers/logits_processor.py): vLLM's Cohere model sets it from the config's
+    `logit_scale`, Gemma 4's leaves it at 1. With this patch Gemma 4 takes it from its text config's `logit_scale` too.
+    The OPD config sets that on the teacher only, to 1 / the rollout temperature (hf_overrides in
+    config/distill/opd_31b_k1.yaml; check_try_rloo refuses another value), so every log-prob the teacher returns is
+    log_softmax(softcap(l) / T) over the whole vocabulary: the teacher as a sampler at the student's temperature,
+    before top-k and top-p. A config without `logit_scale` (every student server) is unchanged. Tests: test_opd.py
+    (the scale reaches the logits layer), env/teacher_check.py on a GPU (the teacher's log-prob gaps are 1 / T times
+    the unscaled ones)."""
+    def apply(mod: ModuleType) -> None:
+        cls = mod.Gemma4ForCausalLM
+        orig = cls.__init__
+
+        def __init__(self, *args, **kwargs):
+            orig(self, *args, **kwargs)
+            scale_logits_to_config(self)
+
+        cls.__init__ = mark(__init__, orig, "O2")
+
+    when_imported("vllm.model_executor.models.gemma4", apply)
+
+
+def scale_logits_to_config(model) -> None:
+    """O2: a Gemma 4 model's logits layer multiplies by its text config's `logit_scale`, when the config has one."""
+    scale = float(getattr(model.config, "logit_scale", 1.0))
+    if scale != 1.0:
+        model.logits_processor.scale = scale
+        log.warning("verl_ext O2: Gemma 4 logits scaled by %.6g (temperature %.4g)", scale, 1 / scale)

@@ -194,7 +194,9 @@ TARGETS = {
     "T18": [("verl.workers.engine_workers", "allgather_dict_into_dict")],
     "T19": [("verl.trainer.ppo.padding_utils", "construct_minimal_padding_template")],
     "T9": [("verl.experimental.agent_loop.agent_loop", "AgentLoopOutput.as_dict")],
-    "T7": [(TRAINER, "PPOTrainer._compute_advantage")],
+    "O1": [("verl.trainer.ppo.v1.agent_loop_tq", "AgentLoopWorkerTQ._agent_loop_postprocess")],
+    "O2": [("vllm.model_executor.models.gemma4", "Gemma4ForCausalLM.__init__")],
+    "T7":[(TRAINER, "PPOTrainer._compute_advantage")],
     "T8": [(TRAINER, "PPOTrainer._get_required_batch_multiple"), (TRAINER, "PPOTrainer._update_actor")],
     "T21": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._dapo_filtered_keys")],
     "T22": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._evict_terminal_groups")],
@@ -243,12 +245,13 @@ def test_patches_live_in_ray_worker():
             import importlib
 
             import verl
+            from training.verl_ext.patches.agent_loop import actor_class
             from training.verl_ext.patches.registry import marks
             found = {}
             for mod, attr in places:
                 obj = importlib.import_module(mod)
                 for part in attr.split("."):
-                    obj = getattr(obj, part)
+                    obj = actor_class(getattr(obj, part))   # a @ray.remote class: the class its actors run
                 found[f"{mod}:{attr}"] = marks(obj)
             return list(verl.verl_ext_patches), found, os.getpid()
 
