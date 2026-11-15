@@ -16,21 +16,29 @@ cd "$(dirname "$0")/../../.."
 DOCK=${DOCK:-gm-dock}; PORT=${SERVE_PORT:-8200}; RUN_MARKER=${RUN_MARKER:-/tmp/$EXP.done}
 export CONC=${CONC:-32} OUTSIDE_NO_GRAPH=1     # the agents here have no code-graph tools (outside.py stream_graph)
 OUT=runs/rl/${EXP}_probe; mkdir -p "$OUT" runs/logs
-SOCK=/tmp/${EXP}_probe_docker.sock
 say() { echo "PROBE $(date -u +%FT%H:%MZ) $*"; }
 TUN=; SRV=
-# The tunnel reopens itself: on 2026-11-14 it dropped during the step-0 test and every Kaggle try after that failed
-# with "connection refused" (the Kaggle lane's sandbox talks to Docker over this socket the whole time).
+# Docker on the VM through NTUN ssh tunnels (local TCP ports DPORT+1..DPORT+NTUN) behind tcp_balance.py on DPORT.
+# - several tunnels: the Kaggle lane copies each try's repo snapshot (~165 MB) into its containers twice, and one ssh
+#   stream to the VM carried 6.5 MB/s, four 20.7 MB/s (2026-11-14): one tunnel made a Kaggle lane ~5 h;
+# - each tunnel reopens itself: on 2026-11-14 the single tunnel dropped mid-test and every Kaggle try after it failed.
+# The tunnels and the balancer are one process group (setsid), stopped on exit.
+NTUN=${NTUN:-8}; DPORT=${DOCKER_PORT:-23750}; DH=tcp://127.0.0.1:$DPORT
 tunnel() {
   if [ -z "$TUN" ] || ! kill -0 "$TUN" 2>/dev/null; then
-    ( while :; do
-        ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-          -o StreamLocalBindUnlink=yes -L "$SOCK:/var/run/docker.sock" "$DOCK"
-        echo "PROBE $(date -u +%FT%H:%MZ) tunnel to $DOCK dropped; reopening"; sleep 3
-      done ) &
-    TUN=$!; sleep 5
+    [ -n "$TUN" ] && kill -TERM -- -"$TUN" 2>/dev/null   # a balancer that died leaves its tunnels
+    setsid bash -c '
+      for i in $(seq 1 '"$NTUN"'); do
+        ( while :; do
+            ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+              -L 127.0.0.1:$(('"$DPORT"' + i)):/var/run/docker.sock '"$DOCK"'
+            echo "PROBE $(date -u +%FT%H:%MZ) tunnel $i to '"$DOCK"' dropped; reopening"; sleep 3
+          done ) &
+      done
+      exec python3 -I kits/swe-agent/remote/tcp_balance.py '"$DPORT"' $(seq '"$((DPORT + 1))"' '"$((DPORT + NTUN))"')' &
+    TUN=$!; sleep 8
   fi
-  DOCKER_HOST=unix://$SOCK docker info >/dev/null 2>&1
+  DOCKER_HOST=$DH docker info >/dev/null 2>&1
 }
 stop_server() {
   [ -n "$SRV" ] || return 0
@@ -59,7 +67,8 @@ export_new() {
 # the run keeps only its newest 3 checkpoints and a test takes longer than 3 steps: export in a loop of its own
 ( while :; do export_new; sleep 60; done ) > "$OUT/export.log" 2>&1 &
 EXP_LOOP=$!
-trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && { pkill -P "$TUN"; kill "$TUN"; } 2>/dev/null; rm -f "$SOCK"' EXIT
+trap 'stop_server; kill $EXP_LOOP 2>/dev/null; [ -n "$TUN" ] && kill -TERM -- -"$TUN" 2>/dev/null' EXIT
+trap 'exit 143' TERM INT                     # so a kill of this loop still runs the EXIT trap
 
 while :; do
   next=
@@ -83,7 +92,7 @@ publish.make_agent(Path('$AGENT').resolve(), Path('$ad').resolve(), Path('$agent
       kill -0 "$SRV" 2>/dev/null || break; sleep 5; done
     if [ "$up" != 1 ]; then say "server for step $next did not start (runs/logs/serve_$NAME.log)"; stop_server; sleep 300; continue; fi
     say "eval step $next ($NAME, log runs/logs/$NAME.log)"   # quiet for long stretches (hist.sh logs per sample): 4 h idle limit
-    DOCKER_HOST=unix://$SOCK DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL \
+    DOCKER_HOST=$DH DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL \
       uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 14400 -- \
       uv run python kits/swe-agent/remote/box_eval.py "$agent_dir" "$MODEL" "$NAME" "$ad"
     say "eval step $next exit $? $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" | tail -1 | cut -c1-400)"

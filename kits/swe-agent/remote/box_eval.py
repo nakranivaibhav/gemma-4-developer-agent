@@ -5,11 +5,11 @@ three changes for a box that is not this machine:
 - the model server is already up (box_probe.sh starts it on the probe GPU at SERVE_PORT): hist.sh runs with
   REMOTE_SERVE=1, so it neither stops nor starts a vLLM, and the GPU wait/hold of training/rl/gpu.py is off (the
   trainer's GPUs are busy by design);
-- every sandbox, both lanes, is on the rented Docker host behind DOCKER_HOST (a socket forwarded to it over ssh);
+- every sandbox, both lanes, is on the rented Docker host behind DOCKER_HOST (a socket or port forwarded to it over ssh);
 - the host's free disk is read over ssh from DOCK (its ssh alias), and kept above FLOOR_GB for the run's own pulls.
 Scoring: training/rl/reward.classify, as loop._eval; both the in-clock count and the at-cut count are written.
 
-usage (repo root, on the box): DOCKER_HOST=unix://<sock> DOCK=gm-dock SERVE_PORT=8200 \\
+usage (repo root, on the box): DOCKER_HOST=unix://<sock>|tcp://127.0.0.1:<port> DOCK=gm-dock SERVE_PORT=8200 \\
     uv run python kits/swe-agent/remote/box_eval.py <agent_dir> <model_dir> <name> [adapter_dir]
 -> runs/rl/<name>/eval_p0000/eval.json, and an EVAL_DONE line.  env CONC (default 32): tries at once.
 env LANES (default "kaggle outside"): the lanes to run, e.g. LANES=kaggle to redo only the Kaggle lane under a new name.
@@ -134,7 +134,7 @@ def main():
     agent, model, name = sys.argv[1:4]
     adapter = sys.argv[4] if len(sys.argv) > 4 else None
     sock = os.environ.get("DOCKER_HOST", "")
-    assert sock.startswith("unix://"), "DOCKER_HOST must be the socket forwarded to the Docker host"
+    assert sock.startswith(("unix://", "tcp://")), "DOCKER_HOST must be the socket or port forwarded to the Docker host"
     cfg = C.load("training/configs/rl_e2b_v4.yaml", [
         f"name={name}", f"base_agent={agent}", f"model.model_dir={model}", f"eval.tasks={KIDS}", "eval.tries=2",
         f"eval.kaggle_jsonl={KJSONL}", f"eval.outside_tasks={OIDS}", f"eval.outside_jsonl={OJSONL}",
