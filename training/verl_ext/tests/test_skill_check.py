@@ -104,3 +104,34 @@ def test_no_test_file(tmp_path):
     r = repo(tmp_path, files)
     (r / "pkg/mod.py").write_text("def area(w, h):\n    return w * h\n")
     assert "TESTS: no test file found" in check(r)
+
+
+# --- the r4 check: the same script plus the model's own one-line test of the new behaviour (--code) ---
+R4 = Path(__file__).parents[3] / "agents/e4b_pe_r4/skills/check/scripts/check.py"
+
+
+def check4(root, code=None):
+    cmd = [sys.executable, str(R4)] + (["--code", code] if code is not None else [])
+    return subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=120).stdout
+
+
+@pytest.mark.skipif(not R4.exists(), reason="the e4b_pe_r4 agent folder is not in this checkout")
+def test_r4_behaviour_argument(tmp_path):
+    r = repo(tmp_path, BASE)
+    (r / "pkg/mod.py").write_text("def area(w, h):\n    return w * h\n")
+    out = check4(r)
+    assert "BEHAVIOUR: not tested" in out and "CHECK_FAILED" in out
+    out = check4(r, "print(1)")
+    assert "does not use the changed module (mod)" in out and "CHECK_FAILED" in out
+    out = check4(r, "from pkg.mod import area; assert area(2, 3) == 6")
+    assert "BEHAVIOUR: your code ran without error" in out and "TESTS: tests/test_mod.py passed" in out and "CHECK_OK" in out
+    out = check4(r, "from pkg.mod import area; assert area(2, 3) == 5")
+    assert "BEHAVIOUR FAILED" in out and "AssertionError" in out and "CHECK_FAILED" in out
+
+
+@pytest.mark.skipif(not R4.exists(), reason="the e4b_pe_r4 agent folder is not in this checkout")
+def test_r4_syntax_error_comes_before_behaviour(tmp_path):
+    r = repo(tmp_path, BASE)
+    (r / "pkg/mod.py").write_text("def area(w, h):\n    return (w * h\n")
+    out = check4(r, "from pkg.mod import area; assert area(2, 3) == 6")
+    assert "SYNTAX_ERROR" in out and "BEHAVIOUR" not in out and "CHECK_FAILED" in out

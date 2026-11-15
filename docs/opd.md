@@ -498,3 +498,27 @@ Plan:
   files go in `/tmp` only. 216 rejects in 168 of the 31B's 238 tries (70.6%); the next call is mostly `python -c`
   (127) or a shell heredoc (38). E4B rarely calls `write_file` (10 calls in 686 tries of e4b_m2 steps 1-3), so it
   costs E4B little today. Read cap: 12.2% of the 31B's reads came back truncated; e4b_m2 steps 1-3 28.1%.
+- 14:07Z-17:36Z: E4B prompt and skill arms on the full test set (119 Kaggle + 81 outside tasks, 2 tries each, zero
+  adapter, E4B on the local 5090, containers on the rented Docker VM, Kaggle clock). Solved rate per arm:
+
+  | arm | agent | Kaggle (238 tries) | outside (162 tries) | both |
+  |---|---|---|---|---|
+  | start prompt (main, step 0) | `rl_start_e4b_merge2` | 21.6% (162 clean) | 18.7% (134 clean) | - |
+  | prompt bundle | `e4b_pe_r1` | 22.7% (54) | 17.9% (29) | 83 of 400 = 20.8% |
+  | bundle + `check` skill | `e4b_pe_r2` | 19.3% (46) | 23.5% (38) | 84 of 400 = 21.0% |
+
+  No arm moved the total. The prompt bundle did not change behaviour: `python -c` use 7%, own pytest 80%, failed
+  edits 1.48 per try, wrong file 20.6% on Kaggle.
+- 17:36Z: the `check` skill is used but does not lift the score. 360 of 400 tries called it and 496 of 497 calls ran.
+  370 `CHECK_OK`, 127 `CHECK_FAILED` (68 syntax errors in the model's own edit, 18 import errors, 22 no change).
+  After a `CHECK_FAILED` the next call was an edit or a read in 75 and `submit_patch` in 33. Tries whose last check
+  was OK: 68 solved, 228 not, so a passing check says little about the hidden tests. Tries ending on a failed check:
+  6 solved, 58 not. E4B's own pytest runs fell from 80% of tries to about 10%.
+- 17:36Z: wrong-file tries are a search failure. Over the 733 tries of both arms with a patch and a known fix, the
+  right file's path appeared in an output before the first edit in 35% of the 168 wrong-file tries (98% of the 565
+  right-file tries); 86% of them used grep, and a grep hit the 20-line head limit in 41% (26%).
+- 17:36Z: tasks solved in at least one of the 4 tries of both arms: Kaggle 40 of 119 (33.6%), outside 33 of 81
+  (40.7%), against about 21% for one try.
+- 17:36Z: stage 5 launched: `e4b_pe_r3` (bundle + `check` + `search-code` skill as the first call), run `e4bpe_r3a`.
+  Round 4 agent built: `e4b_pe_r4`, where `check` takes `args={"code": ...}` and runs the model's own one-line test
+  of the new behaviour before the closest test file (tests in `training/verl_ext/tests/test_skill_check.py`).
