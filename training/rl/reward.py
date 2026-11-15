@@ -32,7 +32,7 @@ the try, and failed tries make more model calls than solved ones (e2b_v4: 7-10 v
 pushed the act of calling a tool down; e2b_v4's nudged tries rose from 1% to 44% of the batch by step 15 although
 nudged tries got a negative advantage at every step. In turn mode the try's reward is the outcome alone and only the
 reply that drew the nudge is penalised: the answer text (after the model's last thought) of every model call that
-made no tool call before the try's first submit_patch call gets advantage -nudge_penalty (batch.make). A plain-text
+made no tool call (none the server's parser reads: TOOL_CALL) before the try's first submit_patch call gets advantage -nudge_penalty (batch.make). A plain-text
 reply AFTER submit_patch ("I have submitted the patch") is the normal ending and is left alone. On e2b_v4 steps
 5/10/15 this rule matches the trace's nudge count on 98% of 1,480 tries (the rest: a 4th text reply that ended the
 try after 3 nudges, or a nudge after a rejected tool call).
@@ -151,16 +151,27 @@ def nudges(row: dict, root: Path) -> int:
     return sum(1 for s in steps if (s.get("extra") or {}).get("event_type") == NUDGE_EVENT)
 
 
+# vLLM's gemma4_tool_parser: a reply holds a tool call only where this matches; anything else reaches the harness as
+# text, and the harness nudges a reply with no tool call.
+TOOL_CALL = re.compile(r"<\|tool_call>call:([\w\-\.]+)\{(.*?)\}<tool_call\|>", re.DOTALL)
+
+
 def nudge_turns(calls: list[dict], tool_call_id: int, decode) -> list[int]:
-    """Indices (into `calls`) of the model calls that answered with text and no tool call before the try's first
-    submit_patch call: the replies the harness nudges (turn mode, see the module doc). decode(ids) -> str."""
+    """Indices (into `calls`) of the model calls with no tool call the server could parse before the try's first
+    submit_patch call: the replies the harness nudges (turn mode, see the module doc). decode(ids) -> str, special
+    tokens kept.
+    2026-11-15 (e4b_m2): this took any reply holding the <|tool_call> token as a tool call. Broken calls such as
+    `<|tool_call>call:git diff --short && git diff<|"|>}<tool_call|>` (no run_command{command:) hold it, get no tool
+    call from the parser and draw a nudge, so they went unpenalised; nudges per try rose from ~0.05 (steps 1-18) to
+    3.0 (step 27), 76% of step 27's nudged replies being that `call:git diff` form."""
     out, submitted = [], False
     for i, c in enumerate(calls):
         ids = c["completion_ids"]
-        if tool_call_id not in ids:
+        names = [m.group(1) for m in TOOL_CALL.finditer(decode(ids))] if tool_call_id in ids else []
+        if not names:
             if not submitted:
                 out.append(i)
-        elif "submit_patch" in decode(ids[ids.index(tool_call_id):]):
+        elif "submit_patch" in names:
             submitted = True
     return out
 
