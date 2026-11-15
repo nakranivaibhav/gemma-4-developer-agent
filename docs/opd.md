@@ -416,3 +416,6 @@ Plan:
   over steps 6-10, 6.2 over 11-15), tries cut by the clock 23 -> 64 of 64, empty patches 6 -> 38, mean tool calls
   33 -> 56. The student imitates the teacher token by token and drifts to longer tries that the 330 Kaggle-s cut
   stops before a patch; the task reward is not in the loss. Teacher k1 still falls (0.43 -> 0.26).
+- 05:59Z: run stopped (user) after step 15 trained, last checkpoint step 14. Step 8 exported to
+  data/gemma4/opd/e4b_opd_v1/adapter_s0008; its test_v4 eval is not started (revideo needed for other work). revideo
+  freed: leftover container and 121 run images removed (481 GB free), relay and box key removed. Credit $101.66.
