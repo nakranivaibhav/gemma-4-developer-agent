@@ -198,6 +198,7 @@ TARGETS = {
     "O2": [("vllm.model_executor.models.gemma4", "Gemma4ForCausalLM.__init__")],
     "T7":[(TRAINER, "PPOTrainer._compute_advantage")],
     "T8": [(TRAINER, "PPOTrainer._get_required_batch_multiple"), (TRAINER, "PPOTrainer._update_actor")],
+    "T24": [(TRAINER, "PPOTrainer._update_actor")],
     "T21": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._dapo_filtered_keys")],
     "T22": [("verl.trainer.ppo.v1.replay_buffer", "ReplayBuffer._evict_terminal_groups")],
     "T23": [(TRAINER, "get_seqlen_balanced_partitions")],

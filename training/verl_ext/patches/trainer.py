@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 
@@ -389,5 +391,70 @@ def one_step_per_batch() -> None:
 
         cls._get_required_batch_multiple = mark(_get_required_batch_multiple, orig_multiple, "T8")
         cls._update_actor = mark(_update_actor, orig_update, "T8")
+
+    when_imported("verl.trainer.ppo.v1.trainer_base", apply)
+
+
+REFILL_EVERY_S = 5.0         # T24: how often dropped groups are replaced while the update runs
+
+
+@contextmanager
+def refilling(trainer, metrics: dict, every_s: float):
+    """While the block runs, a thread drops the finished groups verl's filter rejects (all-fail, all-pass, failed, too
+    stale) and asks for one new prompt each, every `every_s` seconds: the same pass as verl's own wait
+    (ReplayBufferAsync.wait_for_sampleable), with the step the trainer is on. On exit the thread is joined, its
+    counts are added to `metrics` as verl adds its own, and an error it met (T22's stop) is raised here."""
+    from verl.trainer.ppo.v1.replay_buffer import _accumulate_eviction_metrics
+
+    rb, stop, seen, failed = trainer.replay_buffer, threading.Event(), {}, []
+
+    def loop() -> None:
+        try:
+            while not stop.wait(every_s):
+                rb._sync_metadata_from_transfer_queue()
+                reasons = rb._terminal_eviction_reasons(trainer.global_steps, "train")
+                uids, stale, _, m = rb._evict_terminal_groups(trainer.global_steps, "train", reasons)
+                if uids:
+                    _accumulate_eviction_metrics(seen, m, stale)
+                    seen["verl_ext/refill/groups_in_update"] = seen.get("verl_ext/refill/groups_in_update", 0) + len(uids)
+                    rb.refill_fn(len(uids))
+        except BaseException as e:                                   # noqa: BLE001  (raised in the trainer below)
+            failed.append(e)
+
+    thread = threading.Thread(target=loop, name="verl_ext_refill", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+    stale = next((v for k, v in seen.items() if k.endswith("/off_policy/evicted_samples")), 0)
+    _accumulate_eviction_metrics(metrics, seen, stale)
+    if failed:
+        raise failed[0]
+
+
+@patch("T24")
+def refill_during_the_update() -> None:
+    """verl drops the groups its filter rejects, and asks for new prompts in their place, only while the trainer waits
+    for its next batch. With the update as long as the step, that is one burst of new tries per step: in run fs1 the
+    rollout GPUs ran dry between bursts (4 containers on the host at 18:57Z, 330 two minutes later) and step 3 waited
+    373 s for tries (docs/fast_step.md, 2026-11-15). Here the same pass also runs every REFILL_EVERY_S seconds while
+    the actor update runs, in a thread of the trainer process: the trainer itself waits on the workers then and does
+    not touch the replay buffer. A prompt queued during the update of step s carries step s, as one queued in the
+    wait of step s. Async modes only (sync has no tries in flight during an update). Test: test_refill.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        cls = mod.PPOTrainer
+        orig = cls._update_actor
+
+        def _update_actor(self, batch, metrics):
+            rb = getattr(self, "replay_buffer", None)       # None: a test's stand-in trainer (test_advantage, test_opd)
+            if getattr(rb, "refill_fn", None) is None or self.trainer_mode == "sync":
+                return orig(self, batch, metrics)
+            with refilling(self, metrics, REFILL_EVERY_S):
+                return orig(self, batch, metrics)
+
+        cls._update_actor = mark(_update_actor, orig, "T24")
 
     when_imported("verl.trainer.ppo.v1.trainer_base", apply)
