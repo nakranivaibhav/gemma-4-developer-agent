@@ -10,6 +10,7 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `notfound_diag.py` | why `old_string` was not found, against what the try had read |
 | `compaction_diag.py` | edit rejections before and after the history summary, by prompt size and distance from the read |
 | `context_budget.py` | where prompt tokens go before the first history summary |
+| `thoughts_share.py` | how much of the prompt growth is the model's own earlier output (thinking) |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `edit_rescue.py`, `rescue_eval.py` | a closest-block edit script, replayed on real rejected edits |

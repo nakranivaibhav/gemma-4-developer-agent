@@ -559,3 +559,8 @@ Plan:
 - 18:17Z: round 5 launched, `e4b_pe_r5`, run `e4bpe_r5a`: lean context. Prompt 2,561 chars (was 7,130), no skill,
   `get_status` off the tool list, reads of at most 60 lines, edit in the call after the read, compile gate, no own
   test runs. Scripts behind these numbers: `analysis/pe/`.
+- 18:26Z: over half of the prompt growth is the model's own earlier output. Before the first history summary the
+  prompt grew by 7.03M tokens over 7,253 calls, and 3.92M of that (56%) were the calls' own completion tokens, about
+  85% of them thinking. `include_thoughts: true` re-sends every past thought; the harness strips them when it is
+  `false` while thinking stays on. Round 6 (`e4b_pe_r6`) is the bundle prompt with that one setting flipped; by
+  estimate the first summary moves from call 10 to about call 18. It runs after round 5.
