@@ -1,0 +1,16 @@
+# @package _global_
+# 7 GPUs of an 8-GPU box: 5 generate all the time, 2 train all the time (the trainer layout of separate_2p2, the one
+# measured in block G). The 8th GPU is left to the test checks: launch with CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6.
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 2               # trainer GPUs
+  v1:
+    trainer_mode: separate_async
+    separate_async: {parameter_sync_step: 1, num_warmup_batches: 1}
+actor_rollout_ref:
+  rollout:
+    nnodes: 1
+    n_gpus_per_node: 5             # rollout GPUs
+    tensor_model_parallel_size: 1
+    standalone_gpu_memory_utilization: 0.88   # the production server's value
+    checkpoint_engine: {backend: nccl}        # separate_async needs nccl, nixl or mooncake

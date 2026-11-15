@@ -125,8 +125,8 @@ def main(config) -> None:
     if config.algorithm.adv_estimator == TRY_RLOO:
         check_try_rloo(config)                  # before any rollout: T7 checks again every step
     if not config.ext.sandbox.get("host") and os.environ.get("VERL_LOCAL_DOCKER") != "1":
-        raise SystemExit("sandbox has no remote host: task containers run on revideo or EC2, not this machine's "
-                         "Docker (the user's rule of 2026-11-10; VERL_LOCAL_DOCKER=1 overrides)")
+        raise SystemExit("sandbox has no remote host: task containers run on a remote Docker host, not this "
+                         "machine's Docker (the user's rule of 2026-11-10; VERL_LOCAL_DOCKER=1 overrides)")
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     absolute_paths(config)
     set_worker_env(config)

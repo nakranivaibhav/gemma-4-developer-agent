@@ -167,9 +167,10 @@ def test_combination(choice):
     assert not (cfg.get("distillation") or {}).get("enabled", False)
     assert rc.bypass_mode == (choice["recipe"] == "sc_tis")
 
-    # Docker hosts are this machine, our own EC2 box or revideo (the user's choice for block G, 2026-11-10)
+    # Docker hosts are this machine (tests only), our own EC2 box, revideo, or a rented Vast VM (any remote host is
+    # allowed since 2026-11-14; before that the user's rule was revideo or AWS only)
     sandbox = cfg.ext.sandbox
-    assert sandbox.host in (None, "gm-aws", "revideo"), sandbox.host
+    assert sandbox.host in (None, "gm-aws", "revideo", "gm-dock"), sandbox.host
     assert sandbox.slots >= rollout.n
 
 

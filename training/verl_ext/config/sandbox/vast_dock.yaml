@@ -1,0 +1,18 @@
+# @package _global_
+# Task containers on a rented Vast VM that runs only Docker (ssh alias gm-dock on the GPU box; set up with
+# kits/swe-agent/remote/dock_setup.sh, destroyed after the run). As sandbox/ec2.yaml: a local socket forwarded to the
+# host's docker.sock over ssh. Sized for a 96-vCPU, 252 GB host and an 8-GPU box (2026-11-14); a 64-vCPU Vast VM ran
+# 384 tries at once without being CPU- or RAM-bound (docs/sandbox_hosting_options.md, 2026-10-31).
+ext:
+  sandbox:
+    host: gm-dock                  # ssh alias of the Docker host
+    slots: 300                     # containers at once
+    prefetch: 80                   # images pulled ahead of the deck
+    pull_par: 8                    # parallel image pulls
+    ram_free_gb: 16                # launch no try below this much free RAM on the host
+    disk_free_gb: 100              # ... or below this much free disk
+    try_ram_gb: 1.0                # one try's container on the host, off its RAM reading until the next
+    local_ram_free_gb: 32          # ... nor below this much free RAM on the GPU box, where the harness runs
+    wait_max_s: 7200               # a try that waits this long for room raises (e4b_long1's value)
+    harness_ram_gb: 0.5            # one try's harness on the GPU box
+    thread_cap: true

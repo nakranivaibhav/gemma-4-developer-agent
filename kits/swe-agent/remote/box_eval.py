@@ -1,0 +1,182 @@
+"""test_v4 (119 Kaggle + 81 outside tasks x 2 tries, Kaggle clock) for one adapter, ON a rented GPU box while an RL
+run trains on its other GPUs (docs/async_rl.md, the 8-GPU run of 2026-11-14). As runs/test_v4_base/eval.sh (the
+Kaggle lane) and runs/rl/longrun/outside_eval.py (the outside lane, images pulled per chunk and removed after), with
+three changes for a box that is not this machine:
+- the model server is already up (box_probe.sh starts it on the probe GPU at SERVE_PORT): hist.sh runs with
+  REMOTE_SERVE=1, so it neither stops nor starts a vLLM, and the GPU wait/hold of training/rl/gpu.py is off (the
+  trainer's GPUs are busy by design);
+- every sandbox, both lanes, is on the rented Docker host behind DOCKER_HOST (a socket or port forwarded to it over ssh);
+- the host's free disk is read over ssh from DOCK (its ssh alias), and kept above FLOOR_GB for the run's own pulls.
+Scoring: training/rl/reward.classify, as loop._eval; both the in-clock count and the at-cut count are written.
+
+usage (repo root, on the box): DOCKER_HOST=unix://<sock>|tcp://127.0.0.1:<port> DOCK=gm-dock SERVE_PORT=8200 \\
+    uv run python kits/swe-agent/remote/box_eval.py <agent_dir> <model_dir> <name> [adapter_dir]
+-> runs/rl/<name>/eval_p0000/eval.json, and an EVAL_DONE line.  env CONC (default 32): tries at once.
+env LANES (default "kaggle outside"): the lanes to run, e.g. LANES=kaggle to redo only the Kaggle lane under a new name.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(os.path.abspath(__file__)).parents[3]
+sys.path.insert(0, str(ROOT))
+os.environ["REMOTE_SERVE"] = "1"                         # hist.sh: use the server at SERVE_PORT, start none
+import training.rl.config as C  # noqa: E402
+import training.rl.loop as L  # noqa: E402
+from training.rl import publish, reward, rollout  # noqa: E402
+
+L.gpu.wait_free = lambda *a, **k: None                   # the trainer holds the other GPUs on purpose
+# Free disk kept on the Docker host, and compressed GB of outside test images per chunk (a chunk waits for
+# FLOOR_GB + 3 x its GB free). The run's sampler keeps its own image cache down to its floor (50 GB + 15 GB per pull in
+# flight) and evicts from it when short, so free disk sits near ~100-200 GB while it trains: with 150 + 3 x 40 the
+# outside lane of e4b_m2's step-10 check waited at 212 GB free (2026-11-15). 81 images, 132 GB, 4.3 GB at most.
+FLOOR_GB = float(os.environ.get("FLOOR_GB", "40"))
+CHUNK_GB = float(os.environ.get("CHUNK_GB", "20"))
+CONC = int(os.environ.get("CONC", "32"))
+DOCK = os.environ.get("DOCK", "gm-dock")
+LANES = os.environ.get("LANES", "kaggle outside").split()
+KIDS, KJSONL = "data/outside/test_v4/test_v4_kaggle.ids", "data/outside/test_v4/test_v4_kaggle.jsonl"
+OIDS, OJSONL = "data/outside/test_v4/test_v4_outside.ids", "data/outside/test_v4/test_v4_outside.jsonl"
+
+
+def log(s):
+    print(f"BOX_EVAL {time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime())} {s}", flush=True)
+
+
+def full(img):
+    return img if ":" in img.rsplit("/", 1)[-1] else img + ":latest"
+
+
+def docker(*args):
+    return subprocess.run(["docker", *args], capture_output=True, text=True)
+
+
+def compressed_gb(img):
+    p = docker("manifest", "inspect", "-v", img)
+    d = json.loads(p.stdout)
+    d = d[0] if isinstance(d, list) else d
+    m = d.get("OCIManifest") or d.get("SchemaV2Manifest")
+    return sum(x["size"] for x in m["layers"]) / 1e9
+
+
+def free_gb():
+    out = subprocess.run(["ssh", "-o", "BatchMode=yes", DOCK, "df --output=avail -B1G /var/lib/docker | tail -1"],
+                         capture_output=True, text=True).stdout
+    return float(out.strip())
+
+
+def pull(img):
+    for wait in (0, 60, 180):
+        time.sleep(wait)
+        if docker("pull", "-q", img).returncode == 0:
+            return True
+    return False
+
+
+def part(lp, rows_oc, ids, run_ids):
+    rows, oc = rows_oc
+    ok = [o for o in oc if not o.excluded]
+    return {"tasks": len(ids), "tries": len(rows), "expected": 2 * len(ids), "excluded": len(rows) - len(ok),
+            "solved_in_clock": sum(o.reward for o in ok),
+            "solved_at_cut": sum(reward.classify(r, "at_cut").reward for r, o in zip(rows, oc) if not o.excluded),
+            "cut": sum(o.kind == "cut" for o in oc),
+            "rate": round(sum(o.reward for o in ok) / len(ok), 4) if ok else None, "run_ids": run_ids}
+
+
+def outside(lp, sd, name):
+    image = {}
+    for line in open(ROOT / OJSONL):
+        r = json.loads(line)
+        image[r["instance_id"]] = full(r["docker_image"])
+    ids = rollout.task_ids(OIDS)
+    sizes_f = sd / "image_gb.json"
+    sizes = json.loads(sizes_f.read_text()) if sizes_f.exists() else {}
+    with ThreadPoolExecutor(8) as ex:
+        for img, gb in zip(todo := sorted({image[t] for t in ids} - set(sizes)), ex.map(compressed_gb, todo)):
+            sizes[img] = gb
+    sizes_f.write_text(json.dumps(sizes, indent=0))
+    chunks, cur, cur_gb, seen = [], [], 0.0, set()
+    for t in sorted(ids, key=lambda t: image[t]):
+        add = 0 if image[t] in seen else sizes[image[t]]
+        if cur and cur_gb + add > CHUNK_GB:
+            chunks.append(cur)
+            cur, cur_gb, seen = [], 0.0, set()
+            add = sizes[image[t]]
+        cur.append(t)
+        seen.add(image[t])
+        cur_gb += add
+    chunks.append(cur)
+    log(f"outside: {len(ids)} tasks, {len(sizes)} images, {sum(sizes.values()):.0f} GB compressed, {len(chunks)} chunks")
+    env = rollout.outside_env(lp.cfg.eval)
+    pulled_f, ratio, run_ids = sd / "pulled.txt", 3.0, []
+    for k, chunk in enumerate(chunks):
+        imgs = sorted({image[t] for t in chunk})
+        missing = [i for i in imgs if docker("image", "inspect", i).returncode != 0]
+        while (f := free_gb()) < FLOOR_GB + ratio * sum(sizes[i] for i in missing):
+            log(f"chunk {k}: {f:.0f} GB free, need {FLOOR_GB + ratio * sum(sizes[i] for i in missing):.0f}; waiting 5 min")
+            time.sleep(300)
+        with open(pulled_f, "a") as fh:
+            fh.write("".join(i + "\n" for i in missing))         # recorded before the pull: cleanup sees every one
+        with ThreadPoolExecutor(4) as ex:
+            bad = [i for i, ok in zip(missing, ex.map(pull, missing)) if not ok]
+        log(f"chunk {k}/{len(chunks)}: {len(chunk)} tasks, pulled {len(missing) - len(bad)} of {len(missing)} "
+            f"(failed: {bad}), {free_gb():.0f} GB free")
+        rr = lp._rollout_tasks(f"rl_{name}_f{k:04d}", sd, chunk, 2, f"rl={name} eval=outside chunk={k}", env)
+        run_ids += rr.run_ids
+        removed = [i for i in missing if docker("rmi", i).returncode == 0]
+        left = [i for i in pulled_f.read_text().split() if i not in removed]
+        pulled_f.write_text("".join(i + "\n" for i in left))
+    return part(lp, lp._scored(run_ids), ids, run_ids)
+
+
+def main():
+    agent, model, name = sys.argv[1:4]
+    adapter = sys.argv[4] if len(sys.argv) > 4 else None
+    sock = os.environ.get("DOCKER_HOST", "")
+    assert sock.startswith(("unix://", "tcp://")), "DOCKER_HOST must be the socket or port forwarded to the Docker host"
+    cfg = C.load("training/configs/rl_e2b_v4.yaml", [
+        f"name={name}", f"base_agent={agent}", f"model.model_dir={model}", f"eval.tasks={KIDS}", "eval.tries=2",
+        f"eval.kaggle_jsonl={KJSONL}", f"eval.outside_tasks={OIDS}", f"eval.outside_jsonl={OJSONL}",
+        f"eval.outside_docker_host={sock}", f"eval.outside_remote={DOCK}", f"rollout.concurrency={CONC}",
+        f"rollout.docker_host={sock}", "trainer.num_processes=1", f"sampling.outside_concurrency={min(32, CONC // 2)}"])
+    lp = L.Loop(cfg, log=log)
+    lp.ledger.parent.mkdir(parents=True, exist_ok=True)
+    lp.ledger.touch()
+    sd = lp.dir / "eval_p0000"
+    shutil.rmtree(sd / "agent", ignore_errors=True)
+    sd.mkdir(parents=True, exist_ok=True)
+    if adapter:
+        sha = publish.make_agent(C.ROOT / agent, C.ROOT / adapter, sd / "agent")
+    else:
+        shutil.copytree(C.ROOT / agent, sd / "agent", ignore=shutil.ignore_patterns("__pycache__"))
+        sha = None
+    print(f"EVAL_START agent={agent} adapter={adapter} model={model} {L.utc()}", flush=True)
+    kids = rollout.task_ids(KIDS)
+    # every Kaggle task's repo snapshot must be on this box (2026-11-14: 25 of 129 were, and 94 tries failed one by one)
+    gone = [t for t in kids if not any((ROOT / f"data/snapshots/{t}{e}").exists() for e in (".tar.gz", ".tgz"))]
+    assert "kaggle" not in LANES or not gone, f"{len(gone)} Kaggle snapshots missing from data/snapshots, e.g. {gone[:3]}"
+    parts = {}
+    if "kaggle" in LANES:
+        rr = lp._rollout_tasks(f"rl_{name}_e0000", sd, kids, 2, f"rl={name} eval=kaggle",
+                               {"TASKS_JSONL": str(C.ROOT / KJSONL)})
+        parts["kaggle"] = part(lp, lp._scored(rr.run_ids), kids, rr.run_ids)
+    if "outside" in LANES:
+        parts["outside"] = outside(lp, sd, name)
+    tot = {x: sum(p[x] for p in parts.values()) for x in ("tries", "expected", "excluded", "solved_in_clock",
+                                                          "solved_at_cut", "cut")}
+    n_ok = tot["tries"] - tot["excluded"]
+    out = {**tot, "rate": round(tot["solved_in_clock"] / n_ok, 4) if n_ok else None, "parts": parts, "agent": agent,
+           "adapter": adapter, "policy_sha": sha, "model": model, "test": "test_v4"}
+    (sd / "eval.json").write_text(json.dumps(out))
+    keys = ("tries", "excluded", "solved_in_clock", "solved_at_cut", "cut", "rate")
+    print("EVAL_DONE " + json.dumps({x: out[x] for x in keys}) + " " +
+          json.dumps({p: {x: d[x] for x in keys} for p, d in parts.items()}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
