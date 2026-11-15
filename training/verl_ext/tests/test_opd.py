@@ -381,6 +381,25 @@ def test_e4b_run_is_the_kept_arm_on_e4b():
     assert rows.agent_sampling(ROOT / e4b.ext.harness.base_agent) == {"temperature": 1.0, "top_k": 64, "top_p": 0.95}
 
 
+def test_e4b_run2_is_run1_with_the_merged_prompt_on_a_vast_dock():
+    """e4b_opd_v2.yaml (2026-11-15) is e4b_opd_v1 with only the start agent (the Kaggle-merged prompt at temperature
+    1.0), the Docker host (sandbox vast_dock, 64 slots, prefetch 32) and its own names changed."""
+    from training.verl_ext import rows
+    from training.verl_ext.tests.test_compose import leaves
+
+    v1, v2 = (dict(leaves(OmegaConf.create(OmegaConf.to_container(compose(config_name=n), resolve=True))))
+              for n in ("e4b_opd_v1", "e4b_opd_v2"))
+    changed = {k for k in v1.keys() | v2.keys() if v1.get(k) != v2.get(k)}
+    sandbox = {k for k in changed if k.startswith("ext.sandbox.")}
+    assert changed - sandbox == {"trainer.experiment_name", "trainer.default_local_dir",
+                                 "actor_rollout_ref.rollout.trace.experiment_name", "ext.harness.base_agent",
+                                 "actor_rollout_ref.model.lora_adapter_path"}   # the new agent's copy, same bytes
+    assert v2["ext.sandbox.host"] == "gm-dock" and v2["ext.sandbox.slots"] == 64 and v2["ext.sandbox.prefetch"] == 32
+    agent = ROOT / v2["ext.harness.base_agent"]
+    assert rows.agent_sampling(agent) == {"temperature": 1.0, "top_k": 64, "top_p": 0.95}
+    assert "Call plan" in (agent / "prompts/system.md").read_text()          # the merged prompt, not pe05's
+
+
 @pytest.mark.parametrize("name, overrides, match", [
     ("kept", ["ext.support.source=full"], "keep every token"),                      # a cut sampler, scored as uncut
     ("full", ["actor_rollout_ref.rollout.topk_log_probs=65"], "no head is read"),

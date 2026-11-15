@@ -1,0 +1,71 @@
+# On-policy distillation of Gemma 4 E4B from Gemma 4 31B (docs/opd.md), run 2 (2026-11-15). e4b_opd_v1.yaml with two
+# changes: the start agent is the Kaggle-merged prompt (agents/rl_start_e4b_merge2_t1: public notebook pub024 + pe_05,
+# rollouts at temperature 1.0 / top-k 64 / top-p 0.95), and the task containers run on a rented Vast VM (sandbox
+# vast_dock, ssh alias gm-dock on the GPU box) instead of revideo. Trainer, teacher, loss and data are v1's as is:
+# run 1 showed k1 falling 0.62 -> 0.26 on unseen tasks while clock cuts rose 3% -> 100%, and the teacher's log-probs
+# passed the self-scoring check (training/verl_ext/env/teacher_self_check.py). No automatic stop: watched live.
+defaults:
+  - ppo_trainer                # verl's base config, found through hydra.searchpath
+  - recipe: sc_tis
+  - model: e4b_qat_lora64
+  - topology: separate_1p2_t1     # 2 trainer GPUs: one 32 GB GPU left 0.01 GB at a 28,672-token row (docs/opd.md)
+  - sandbox: vast_dock
+  - tasks: relevant_judged
+  - distill: opd_31b_k1
+  - _self_
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+  run:
+    dir: ${trainer.default_local_dir}/hydra
+trainer:
+  use_v1: true
+  project_name: gemma4_rl
+  experiment_name: e4b_opd_v2
+  total_training_steps: 40
+  save_freq: 1
+  max_actor_ckpt_to_keep: 3
+  val_before_train: false
+  test_freq: -1
+  resume_mode: auto
+  logger: [console, file]
+  default_local_dir: runs/rl/e4b_opd_v2
+reward:
+  num_workers: 1
+data:
+  train_batch_size: 64                      # tasks a step, one try each
+actor_rollout_ref:
+  actor:
+    checkpoint: {save_lora_only: true}
+    ppo_mini_batch_size: 64                 # one optimizer step over the step's 64 tries
+  rollout:
+    n: 1                                    # the teacher scores every token: OPD needs no group
+    temperature: 1.0
+    agent:
+      default_agent_loop: swe_agent
+      agent_loop_config_path: training/verl_ext/agent_loops.yaml
+distillation:
+  teacher_models:
+    teacher_model:
+      inference:
+        engine_kwargs:
+          vllm:
+            hf_overrides: {text_config: {logit_scale: 1.0}}   # O2: 1 / T, the rollout temperature
+ext:
+  sandbox:
+    slots: 64                    # one step's tries at once (v1 ran 20 on revideo); the VM: 76 cores, 197 GB RAM
+    prefetch: 32                 # images pulled ahead; 460 GB of disk (vast_dock's 80 is sized for an 8-GPU box)
+    image_keep_s: 600            # after last use, as v1 (containers in use are kept anyway)
+  harness:
+    base_agent: agents/rl_start_e4b_merge2_t1   # the Kaggle-merged prompt at temperature 1.0, top-k 64, top-p 0.95
+    kaggle_clock_cut_s: 330
+    search_similar_code: false
+    wall_guard_minutes: 30
+  reward:
+    outcome: at_cut
+    nudge_penalty: 0.5
+    nudge_mode: turn
+    think_cap_penalty: 0.2
+    think_cap_ramp_start: 3280
+    think_cap_budget: 4096
+    think_cap_try_max: 0.5
+    mask_forced_think_close: true
