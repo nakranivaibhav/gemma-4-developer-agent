@@ -93,6 +93,32 @@ def teacher_scores_every_row() -> None:
     when_imported("verl.trainer.ppo.v1.agent_loop_tq", apply)
 
 
+@patch("T25")
+def prompts_dealt_to_the_workers_in_turn() -> None:
+    """verl cuts a batch of prompts into one chunk per agent-loop worker and hands chunk i to worker i
+    (AgentLoopManagerTQ.generate_sequences). A batch with fewer prompts than workers gives fewer chunks, and they go
+    to the first workers every time. The prompts that replace dropped groups come one to a few per call, so nearly
+    all of them reached worker 0: in run fs3 it held 87 running tries, its whole share of the slots, while the other
+    seven held 3 to 8, and 100 to 450 tries waited for a slot (docs/fast_step.md, 2026-11-15). Here a call starts at
+    the worker after the last one the call before used; the chunks are verl's. Test: test_deal.py.
+    """
+    def apply(mod: ModuleType) -> None:
+        cls = mod.AgentLoopManagerTQ
+        orig = cls.generate_sequences
+
+        def generate_sequences(self, prompts) -> None:
+            workers = self.agent_loop_workers
+            chunks = prompts.chunk(len(workers))
+            start = getattr(self, "verl_ext_next_worker", 0)
+            self.verl_ext_next_worker = (start + len(chunks)) % len(workers)
+            mod.ray.get([workers[(start + i) % len(workers)].generate_sequences.remote(chunk)
+                         for i, chunk in enumerate(chunks)])
+
+        cls.generate_sequences = mark(generate_sequences, orig, "T25")
+
+    when_imported("verl.trainer.ppo.v1.agent_loop_tq", apply)
+
+
 def actor_class(obj):
     """The class Ray builds an actor from, or obj itself when it is a plain class. For a @ray.remote class that is
     __ray_metadata__.modified_class: a subclass Ray makes at decoration, holding its own copy of every method
