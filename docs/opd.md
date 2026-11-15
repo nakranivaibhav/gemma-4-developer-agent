@@ -591,3 +591,7 @@ Plan:
   makes it mechanical: the model writes the issue's exact strings to `_spec.txt` in call 1, and a new static
   `check` skill (no test run; syntax, undefined names with the import to add, and the `_spec.txt` lines missing
   from the change) replaces the compile gate. It runs after round 8.
+- 22:03Z: round 6 final (`e4b_pe_r6`, past thoughts dropped from history): 16.3% (65 of 400; Kaggle 40 of 238,
+  outside 25 of 162) against 83 of 400 for the bundle prompt. 43% of tries hit the 330 s cut (19.0% solved if late
+  solves counted). History stayed short as intended (244 of 400 tries with no summary) but the model wrote about
+  three times the output tokens per try. Round 7 (lean prompt + `retry-edit`) started 22:02Z.
