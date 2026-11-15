@@ -433,3 +433,17 @@ Plan:
   Kaggle eval sent 3,483 of 3,483 requests to main_lora and the 31B 315 of 315 to its base model; cross-wired cases fail.
   So the E4B clock eval is the step-0 point of run 2 (= base model behaviour), not a trained model. Checkpoint evals:
   an agent folder with that checkpoint in adapters/main_lora and EXPECT=trained.
+- 12:18Z: **the 31B teacher has the pacing run 1 drifted to.** Base 31B, merged prompt (the one that says "You MUST
+  have edited a source file by call 12"), E4B's Kaggle clock, 95 finished tries: first edit at median call 15
+  (quartiles 9-24), 37% edited by call 12, 85% ran past call 20, median 36 calls; E4B step 0 on the same prompt edits
+  at call 5 and makes 12 calls. Tries that edited by call 12 solved 77% (14% cut, n=35); later first edits 40% (38%
+  cut, n=53); no edit 14% (n=7). At 82 tries: 50% solved, 59% graded at the cut, 32% cut by the clock.
+- 12:18Z: user: pause the OPD run and finish this eval on a hosted 4-bit Gemma 4 31B so the GPUs stop billing. The
+  two GPU-box halves were stopped at 169 tries (153 valid on 80 tasks; 16 dropped: the harness's 45-minute wall guard
+  ended them before the clock did, because half b on GPUs 0+3 served 107 tok/s against 314 on GPUs 1+2). The other
+  46 tasks run on the Docker VM through `training/verl_ext/env/or_passthrough.py`: a vLLM-shaped front that passes the
+  harness's own requests to OpenRouter unchanged (messages, tools, sampling, thinking on), pinned to fp4 endpoints
+  (CoreWeave first). Checked on 3 real captured requests: valid tool calls, prompt tokens within 5 of our vLLM's.
+  Not kits/swe-agent/teacher/proxy.py, which rewrites the prompt into a JSON reply format. Caveat: the provider's
+  4-bit weights are not our QAT w4a16 checkpoint; the write-up reports API tries apart and together. GPU box
+  60659046 stopped (disk kept, $0.116/h); restart: `vastai start instance 60659046`.
