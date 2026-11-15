@@ -478,3 +478,23 @@ Plan:
   31.5% of tries and the OPD loss holds no task outcome. First test one bundled prompt revision on the teacher through
   the API (a few dollars, no GPU), e.g. the model writes its call number in each thought; start run 2 only if the
   teacher's cut share falls (to ~15% or less) while it still solves about half. GPU box 60659046 is stopped.
+- 13:32Z: **`docs/trace_analysis_15_nov.md` measured on our runs** (same definitions, `analysis/trace_failures.py`
+  features; aggregate only). OPD run 1 shows the doc's drift, faster (E4B student, training tasks, ledger stats):
+
+  | OPD run 1 | tries | solved at cut | cut | calls (median) | reads | repeated calls | submitted |
+  |---|---|---|---|---|---|---|---|
+  | steps 1-3 | 164 | 11.0% | 4.3% | 14 | 6.4 | 1.3 | 93.9% |
+  | steps 4-7 | 281 | 18.9% | 30.6% | 27 | 14.3 | 3.3 | 69.8% |
+  | steps 8-11 | 255 | 14.1% | 84.3% | 52 | 26.3 | 9.6 | 18.4% |
+  | steps 12-15 | 256 | 9.8% | 98.4% | 56 | 25.4 | 13.8 | 2.3% |
+
+  The 31B teacher (238 valid tries, Kaggle test tasks) fails differently from E4B: wrong file 5.0% of tries (E4B step
+  0: 24.1%), right file and finished unsolved 8.4%, right file and cut by the clock 26.5%. Failed edits 0.19 per try
+  (9.7% of tries; e4b_m2 steps 1-8: 1.51). It calls the code with `python -c` in 71.8% of tries (E4B training tries:
+  2%) and runs pytest in 26.5% (E4B step 0: 77.8%). Reads 14.2 per try, 11.3 of them on a file it had already opened.
+  In the 21 tasks solved in one try of two, the unsolved try has more reads (19.9 vs 12.0), calls (50 vs 35) and
+  repeated calls (5.9 vs 2.2), and 17 of 21 were cut; pytest does not separate them (0.19 vs 0.10).
+- 13:32Z: tool finding: `write_file` rejects `/tmp` paths ("Path traversal detected"), while the prompt says scratch
+  files go in `/tmp` only. 216 rejects in 168 of the 31B's 238 tries (70.6%); the next call is mostly `python -c`
+  (127) or a shell heredoc (38). E4B rarely calls `write_file` (10 calls in 686 tries of e4b_m2 steps 1-3), so it
+  costs E4B little today. Read cap: 12.2% of the 31B's reads came back truncated; e4b_m2 steps 1-3 28.1%.
