@@ -57,6 +57,8 @@ if [ "$WHERE" = box ]; then
   DOCKER_HOST=tcp://127.0.0.1:$DPORT docker info >/dev/null 2>&1 || { say "Docker on $DOCK not reachable"; exit 1; }
 fi
 
+# another session's server or ssh forward on the port would answer the checks below in our server's place
+(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { say "port $PORT is already in use on this machine; pass a free port"; exit 1; }
 say "server: $AGENT on $MODEL, GPUs $GPUS, port $PORT"
 CUDA_VISIBLE_DEVICES=$GPUS SERVE_PORT=$PORT MAX_NUM_SEQS=$CONC SPEC= MODEL_DIR=$MODEL \
   setsid bash kits/swe-agent/serve/serve_fast.sh "$AGENT" > "runs/logs/serve_$NAME.log" 2>&1 < /dev/null &

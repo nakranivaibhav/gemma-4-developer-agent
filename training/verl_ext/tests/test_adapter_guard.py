@@ -43,3 +43,17 @@ def test_capture_every_request_must_ask_for_the_adapter(tmp_path):
     cap.write_bytes(gzip.compress("".join(json.dumps(r) + "\n" for r in rows).encode()))
     assert not g.capture(a, [cap])[0]
     assert not g.capture(agent(tmp_path / "b", 0.0, adapter=False), [cap])[0]  # base agent, adapter requests
+
+
+def test_server_must_serve_this_agents_weights(tmp_path):
+    """A server that lists main_lora but serves other weights, or a path that is not on this machine, is not ours."""
+    mine, other = agent(tmp_path / "a", 0.0), agent(tmp_path / "b", 1e-3)
+    root = lambda a: str(a / "adapters" / "main_lora")
+    models = lambda r: [{"id": "base", "root": "base"}, {"id": "main_lora", "root": r}]
+    assert g.server(mine, 8300, models(root(mine)))[0]
+    ok, msg = g.server(mine, 8300, models(root(other)))
+    assert not ok and "DIFFER" in msg
+    ok, msg = g.server(mine, 8300, models("/root/gm/runs/other_run/policy_agent/adapters/main_lora"))
+    assert not ok and "NOT OUR SERVER" in msg
+    assert not g.server(mine, 8300, [{"id": "base", "root": "base"}])[0]
+
