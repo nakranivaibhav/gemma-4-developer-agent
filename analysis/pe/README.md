@@ -11,6 +11,8 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `compaction_diag.py` | edit rejections before and after the history summary, by prompt size and distance from the read |
 | `context_budget.py` | where prompt tokens go before the first history summary |
 | `thoughts_share.py` | how much of the prompt growth is the model's own earlier output (thinking) |
+| `fail_bins.py` | unsolved tries against the gold patch: no patch, wrong file, other lines, or the gold lines with a wrong fix |
+| `missed_hunks.py` | what the untouched parts of the gold patch are, for tries that touched only some of them |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |

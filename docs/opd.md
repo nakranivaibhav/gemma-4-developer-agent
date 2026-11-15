@@ -578,3 +578,10 @@ Plan:
   from 39% to 65%, but their solve rate fell from 37.5% to 25%: fewer summaries did not mean more solves, so the
   summary count is at least partly a marker of a try already going wrong. Round 6 (past thoughts dropped) started
   19:28Z; round 7 (round 5 + `retry-edit`) follows it.
+- 20:00Z: where unsolved tries fail, against the gold patch (960 unsolved tries of four arms): the gold lines with a
+  wrong fix 430 (45%), wrong file 247 (26%), right file but other lines 206 (21%), no patch 77 (8%). Of the 430,
+  306 are on fixes that need two or more places and touch only some of them. 120 of 200 tasks were never solved in
+  six tries; their gold patches are larger (4+ hunks in 53 of 120, against 14 of the 80 solved at least once).
+- 20:00Z: round 6 interim (run continues to the end): without past thoughts the model writes 2.5x the output tokens
+  per try and 28 of the first 89 tries hit the time budget. Round 8 queued behind round 7: the bundle prompt at
+  temperature 0.2 instead of 0.7, one knob, aimed at copy errors in `old_string`.
