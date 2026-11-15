@@ -8,7 +8,8 @@ Roles: gpu    = model server + trainer box: model weights, competition wheelhous
                 snapshots, graphs and embeddings (the graph tools switch on only when both files exist)
 
 usage (repo root): uv run --no-project --with boto3 python kits/swe-agent/remote/fetch_r2.py gpu|trainer|docker|all
-env: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+env: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY; FETCH_SKIP: key prefixes to leave on R2, space-separated
+     (an E4B box skips "models/", the E2B weights)
 """
 import hashlib
 import os
@@ -63,7 +64,8 @@ def main(role: str) -> None:
     for line in s3.get_object(Bucket=BUCKET, Key=PREFIX + "SHA256SUMS")["Body"].read().decode().splitlines():
         h, key = line.split("  ", 1)
         sums[key] = h
-    want = sorted(k for k in sums if k.startswith(ROLES[role]))
+    skip = tuple(os.environ.get("FETCH_SKIP", "").split())      # key prefixes this box does not need
+    want = sorted(k for k in sums if k.startswith(ROLES[role]) and not (skip and k.startswith(skip)))
     tc = TransferConfig(multipart_threshold=64 << 20, multipart_chunksize=64 << 20, max_concurrency=8)
 
     def one(key: str) -> tuple[str, str]:

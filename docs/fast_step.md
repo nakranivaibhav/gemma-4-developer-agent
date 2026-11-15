@@ -185,3 +185,56 @@ what the cap holds for a stress test.
 - **Trainer scaling:** `gpu_bench.py update` under `torch.distributed.run` with 2, 4 and 8 ranks, one GPU each,
   every rank training the same rows.
 
+### 2026-11-15T18:31Z. Item 1c, part 1: the update on 1, 2, 4 and 8 GPUs of the node
+
+Source: `runs/rl/fast_step/scale_{1,2,4,8}.json` (Vast 60820058). `gpu_bench.py update --tokens 150000` under
+`torch.distributed.run`, one rank per GPU (`ref/gpu_bench_rank.sh`), every rank training the same 162,816 tokens, so
+N GPUs do N times the work of one. The 1-, 2- and 4-GPU jobs ran at the same time on GPUs 6, 4-5 and 0-3; the 8-GPU
+job ran alone after them.
+
+| Trainer GPUs | Tokens/s, all GPUs | Tokens/s per GPU | vs one GPU |
+|---|---|---|---|
+| 1 | 3,002 | 3,002 | 1.00 |
+| 2 | 5,751 | 2,875 | 0.96 |
+| 4 | 11,529 | 2,882 | 0.96 |
+| 8 | 22,859 | 2,857 | 0.95 |
+
+- **Predicted:** tokens/s grows in line with the GPU count. **Measured:** it does, with 4 to 5% lost from one GPU to
+  two and nothing more up to eight.
+- **4 trainer GPUs:** 11,529 tokens/s, so a 2.17 M-token update takes 188 s and a 2.74 M one 238 s (predicted 191
+  and 241 from the one-GPU number).
+- The first try of this job put every rank on GPU 0 (the GPU was chosen inside Python, after CUDA had started) and
+  NCCL refused it; the rank's GPU is now set before Python starts.
+
+
+### 2026-11-15T18:35Z. Correction to the 18:31Z entry
+
+Each rank trained 155,434 tokens (17 rows), not 162,816: the entry's figure was written before the JSON was read. The
+table's tokens/s are the JSON's and stand.
+
+### 2026-11-15T18:48Z. Box setup time (user: "make sure the setup on the vm's is super fast")
+
+Source: `runs/logs/fs_setup.log` (the 8-GPU box, steps one after the other) and `runs/logs/fs_setuptest.log` with
+`runs/logs/setuptest_*.log` (Vast 60822288, one RTX 5090, wiped and set up again; destroyed 18:47Z, about $0.15).
+
+| Step on the GPU box | One after the other (vast_setup.sh) | Side by side (fast_setup.sh) |
+|---|---|---|
+| Code push | 19 s | 16 s |
+| R2 fetch | 85 s (wheelhouse + the E2B and E4B folders, 20 GB) | 9 s (wheelhouse), then the E4B folder in 56 s beside the envs |
+| Harness env | 27 s | 108 s, beside envs/verl |
+| envs/verl + sandbox hook | 39 s | 127 s, beside the harness env |
+| E4B weights from Hugging Face | 111 s (the file was already there from R2: a second download) | none |
+| Rows, test ids, graphs from here | 90 s (2,161 graph files) | 75 s (start adapter, rows, test ids; no graphs with GRAPHS=0) |
+| **Total** | **6 min 26 s** | **2 min 35 s** |
+
+- The Docker host took 2 min 5 s for its own role and about 30 s for the access step. Run beside the GPU box
+  (`pair_setup.sh`) only the access step adds to the total: about 3 min for the pair, against 9 min one after the
+  other. `pair_setup.sh` has not been run as a whole yet; its two halves have.
+- A first version of the side-by-side script took 8 min 26 s: it skipped the R2 model folders and pulled the E4B file
+  from Hugging Face, which gave 24 MB/s on that box. R2 gave about 235 MB/s on the 8-GPU box.
+- The two env builds side by side take as long as one after the other (they download the same large wheels at once).
+  What is left on the path is those two builds, about 2 min. Not tried: both envs packed once and fetched from R2.
+- `dock_setup.sh`'s address check failed on this pair: on a 41 ms link a refused login is gone before the host lists
+  its peers. The GPU box now holds a bare connection open for the listing.
+- Boot time is outside these scripts: the Vast box answered ssh 1 min 45 s after the rent call, the EC2 host about
+  2 min after its launch.

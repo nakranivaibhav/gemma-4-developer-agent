@@ -9,16 +9,18 @@
 #      VM sees the GPU box at (and its /24) and to port forwarding, and the alias gm-dock in the GPU box's ~/.ssh/config.
 #   3. check: the GPU box reaches the VM's Docker through an ssh socket forward, as the run will.
 # Nothing to undo on the VM: it is destroyed after the run.
-# usage: bash kits/swe-agent/remote/dock_setup.sh <dock user@host> <dock port> <gpu user@host> <gpu port>
+# usage: bash kits/swe-agent/remote/dock_setup.sh <dock user@host> <dock port> <gpu user@host> <gpu port> [all|role|access]
+#   role = step 1 only (needs nothing from the GPU box, so it can run while that box is set up); access = steps 2-3
 #   env SSH_KEY (default ~/.ssh/vast_rlbox): the key registered on the Vast account, for both boxes
 set -euo pipefail
-DOCK=$1; DPORT=$2; GPU=$3; GPORT=$4
+DOCK=$1; DPORT=$2; GPU=$3; GPORT=$4; PART=${5:-all}
 cd "$(dirname "$0")/../../.."
 KEY=${SSH_KEY:-$HOME/.ssh/vast_rlbox}
 OPT="-i $KEY -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30"
 D="ssh $OPT -p $DPORT $DOCK"; G="ssh $OPT -p $GPORT $GPU"
 say() { echo "DOCK $* $(date -u +%H:%M:%SZ)"; }
 
+if [ "$PART" != access ]; then
 say "push code"; bash kits/swe-agent/remote/push_code.sh "$DOCK" "$DPORT" docker
 say "box setup (docker role)"
 $D "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh docker"
@@ -28,16 +30,20 @@ $D "cd /root/gm && bash kits/swe-agent/remote/box_setup.sh docker"
 # (e4b_m2, 2026-11-14). New containers only; the rename's result is the same.
 $D 'echo Y > /sys/module/overlay/parameters/redirect_dir; echo "options overlay redirect_dir=on" > /etc/modprobe.d/gm-overlay.conf'
 $D 'v=$(systemd-detect-virt 2>/dev/null || true); echo "virt $v, docker $(docker version --format "{{.Server.Version}}"), $(nproc) cores, $(df -BG --output=avail /var/lib/docker | tail -1) free"'
+fi
+[ "$PART" != role ] || { say "DOCK_ROLE_DONE"; exit 0; }
 
 say "access for the GPU box"
 PUB=$($G 'test -f ~/.ssh/gm_dock || ssh-keygen -q -t ed25519 -N "" -C gm-dock -f ~/.ssh/gm_dock; cat ~/.ssh/gm_dock.pub')
 $G "grep -q '^Host gm-dock\$' ~/.ssh/config 2>/dev/null || printf 'Host gm-dock\n  HostName %s\n  Port %s\n  User root\n  IdentityFile ~/.ssh/gm_dock\n  StrictHostKeyChecking accept-new\n  ServerAliveInterval 30\n' '${DOCK#*@}' '$DPORT' >> ~/.ssh/config"
 # The address the VM sees: on 2026-11-14 the GPU box reached ipify from one address and the VM from another (a NAT
 # pool), so the key line allows what the VM's sshd sees while the GPU box tries to log in, plus that address's /24.
-( $G 'for i in 1 2 3; do timeout 6 ssh -o BatchMode=yes -o ConnectTimeout=5 -N gm-dock >/dev/null 2>&1; done' >/dev/null 2>&1 & )
+# The GPU box holds a bare TCP connection to the VM's ssh port open while the VM lists its peers: a login attempt is
+# refused within one round trip, and on a 41 ms link the VM's listing never caught one (2026-11-15).
+( $G "timeout 14 bash -c 'exec 3<>/dev/tcp/${DOCK#*@}/$DPORT; sleep 12'" >/dev/null 2>&1 & )
 sleep 3
 IPS=$($D 'me=${SSH_CLIENT%% *}; for i in 1 2 3 4 5 6; do ss -tn state established "( sport = :22 )" | awk "NR>1{print \$4}"; sleep 1; done \
-          | sed -E "s/:[0-9]+\$//" | sort -u | grep -vxF "$me"')
+          | sed -E "s/:[0-9]+\$//" | sort -u | grep -vxF "$me" || true')
 [ -n "$IPS" ] || { say "FAILED: the VM saw no connection from the GPU box"; exit 1; }
 FROM=$(for ip in $IPS; do echo "$ip,${ip%.*}.*"; done | paste -sd,)
 say "the VM sees the GPU box as: $(echo $IPS)"
