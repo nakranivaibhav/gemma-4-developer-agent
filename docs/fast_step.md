@@ -309,3 +309,44 @@ what the trainer pushed; `adapter_guard server` compares against a folder, and t
 
 **Run fs2** launched 19:19:02Z on the same pair: T23, `num_warmup_batches` 9, 700 slots, 8 links, 10 steps, 4 + 4.
 fs1's checkpoints were deleted on the box (a test's; its metrics and tries are kept).
+
+### 2026-11-15T19:55Z. Run fs2: T23 measured (item 1c part 2, continued)
+
+Source: `runs/rl/fast_step/fs2/` (metrics, fs2.log, fs2_gen_rate.txt, fs2_try_time.json, fs2_gpusamp.log, hostload
+log). Same pair of machines and settings as fs1, with T23, `num_warmup_batches` 9 (640 tries queued at the start),
+700 slots and 8 tunnel links. Launched 19:19:02Z, stopped by hand at 19:54Z during step 4's update.
+
+| Step | Wall | Wait for tries | Update | Tokens | Update tok/s | Staleness mean / worst | Groups evicted |
+|---|---|---|---|---|---|---|---|
+| 1 | 1,166 s | 932 s | 229 s | 1.87 M | 8,161 | 0 / 0 | 3 |
+| 2 | 237 s | 0 s | 233 s | 2.29 M | 9,838 | 1.0 / 1 | 46 |
+| 3 | 327 s | 0 s | 323 s | 3.34 M | 10,332 | 2.0 / 2 | 2 |
+
+- **T23, measured:** the update ran at 9,838 and 10,332 tokens/s on 4 GPUs, against 8,071 and 7,829 in fs1's steps 2
+  and 3 (+22% and +32%). Predicted from the simulation: +28%. The first update of a run is slower in both runs
+  (6,995 and 8,161). The 18:31Z bench read 11,529; the 10 to 15% left has no measured cause. The trainer GPUs drew
+  about 420 W of their 600 W limit during the update (`fs2_gpusamp.log`), with one row per forward.
+- **One step under 300 s** (step 2, 237 s). Step 3 trained 3.34 M tokens in 323 s: at 10,300 tokens/s an update fits
+  295 s up to 3.04 M tokens. The six warm steps of fs1 and fs2 trained 1.87, 2.29, 2.32, 3.01, 3.01 and 3.34 M
+  (mean 2.64 M; e4b_m2's steps 10 to 22: 2.17 M), so on this node a 4-GPU update is over 300 s on some steps.
+- **Tries:** 0 of 862 left out, no tunnel reopen. 33 of 87 finished groups mixed (37.9%; fs1 31.8%; both runs
+  together 67 of 194 = 34.5%, so 8 mixed groups need 23 groups = 185 tries).
+- **The bursts are still there:** containers on the host went 640 (19:25Z), 254 (19:38Z), 19 (19:41Z), 446 (19:43Z);
+  432 tries were queued at step 2, 80 at step 3, 88 at step 4.
+- **Output of the rollout servers against the model calls running** (`fs2_gen_rate.txt`, the first wave, 4 GPUs):
+
+| Calls running per GPU | 160 | 141 | 125 | 101 | 83 | 71 | 48 |
+|---|---|---|---|---|---|---|---|
+| Output tokens/s per GPU | 2,553 | 2,287 | 2,196 | 2,095 | 1,962 | 1,930 | 1,684 |
+
+  The 18:20Z bench read 2,115 at 100 and 2,549 at 200 in flight. 185 tries of 11,900 output tokens per 300 s are
+  7,340 tokens/s = 1,835 per GPU on 4, so the 4 rollout GPUs need about 70 or more calls running each, all the time.
+- **One try with 640 queued at once** (277 kept tries of steps 1 and 2): wall 641 s = 41 s before the first model
+  call + 564 s in model calls + 22 s in tool calls + 15 s after the last reply; 21 output tokens/s per running call.
+- **Docker host:** 644 containers at once (6.7 per vCPU), at most 54% CPU, load 50, 14 GB of RAM.
+- **Fix built: patch T24** (`patches/trainer.py`, test `tests/test_refill.py`): the pass that drops rejected groups
+  and asks for new prompts also runs every 5 s while the update runs (verl runs it only while the trainer waits for a
+  batch). Not yet measured in a run.
+
+**Run fs3** launched 19:54:31Z on the same pair: T23 + T24, `num_warmup_batches` 9, 700 slots, 8 links, 12 steps,
+4 + 4.
