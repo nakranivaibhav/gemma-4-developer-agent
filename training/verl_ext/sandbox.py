@@ -555,5 +555,9 @@ def clear_run(config) -> tuple[int, int]:
     ids = [p[0] for p in (line.split(maxsplit=1) for line in out.stdout.splitlines())
            if len(p) == 2 and ours.fullmatch(p[1])]
     if ids:
-        subprocess.run(["docker", "rm", "-f", *ids], env=env, capture_output=True, check=True)
+        # no check: a container another process removes meanwhile (the previous launch's own cleanup) fails the call
+        # with "No such container" and stopped a launch (2026-11-15); the error is printed instead
+        rm = subprocess.run(["docker", "rm", "-f", *ids], env=env, capture_output=True, text=True)
+        if rm.returncode:
+            print(f"verl_ext: docker rm -f exit {rm.returncode}: {rm.stderr.strip()[-300:]}", flush=True)
     return len(groups), len(ids)
