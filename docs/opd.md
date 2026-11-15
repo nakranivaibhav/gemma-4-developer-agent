@@ -573,3 +573,8 @@ Plan:
   file and refuses an edit that stops the file compiling. Replayed on 281 real rejected edits it applies 154. A
   whole-function rewrite was built first and dropped before any run: the function around a rejected edit is a
   median 49 lines.
+- 19:30Z: round 5 result (`e4bpe_r5a`, lean prompt): Kaggle 20.3% (48/237), outside 15.4% (25/162), 73/399 in
+  total, against 83/400 for the bundle and 84/400 for bundle + check. No gain. Tries without a history summary rose
+  from 39% to 65%, but their solve rate fell from 37.5% to 25%: fewer summaries did not mean more solves, so the
+  summary count is at least partly a marker of a try already going wrong. Round 6 (past thoughts dropped) started
+  19:28Z; round 7 (round 5 + `retry-edit`) follows it.
