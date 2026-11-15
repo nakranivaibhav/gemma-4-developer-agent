@@ -447,3 +447,34 @@ Plan:
   Not kits/swe-agent/teacher/proxy.py, which rewrites the prompt into a JSON reply format. Caveat: the provider's
   4-bit weights are not our QAT w4a16 checkpoint; the write-up reports API tries apart and together. GPU box
   60659046 stopped (disk kept, $0.116/h); restart: `vastai start instance 60659046`.
+- 12:56Z: **31B teacher on E4B's clock, final** (base 31B, merged prompt, 330 Kaggle-s counted at E4B's speed x 0.88,
+  test_v4 Kaggle lane, 119 tasks x 2 tries = 238 valid tries; rows in `results/opd_teacher_clock31.jsonl`):
+
+  | | 31B teacher | E4B step 0 (main) |
+  |---|---|---|
+  | solved inside the clock | **56.7%** (135 of 238) | 21.6% |
+  | graded at the cut | 64.7% | - |
+  | cut by the clock | **31.5%** | 4.9% |
+  | tool calls (median) | 31 | 12 |
+  | first edit (median call) | 14 | 5 |
+  | edited by call 12 (the prompt's rule) | 42.0% | - |
+  | ran past call 20 | 78.2% | - |
+
+  By pacing: edited by call 12 -> 74% solved, 16% cut (n=100); first edit after call 12 -> 47% solved, 41% cut
+  (n=129); never edited -> 11% solved (n=9). Per task: 57 solved in both tries, 21 in one, 41 in none.
+  Served two ways: 106 tries by our QAT w4a16 checkpoint on the GPU box (54 tasks, 62.3% solved) and 132 by
+  CoreWeave's fp4 endpoint through `or_passthrough.py` (67 tasks, 52.3% solved; 5,344 calls, none failed, $5.31).
+  The two sets are different tasks (the box's are the ones that finished first) and only 2 tasks have a try from
+  each, so the gap is not a measured provider difference. Reopen with a same-task A/B if API teachers are used again.
+  Adapter guard: every captured request (10,688 API, 12,692 box) asked for the base model.
+- 12:56Z: correction to the 12:18Z entry: "153 valid on 80 tasks" counted 49 rows that my own stop created (model
+  servers killed before the harness, so in-flight tries were written as 'Sandbox execution error'). Valid box tries:
+  106 on 54 tasks; the 21 tasks left without a valid try ran as a second API leg. Stop order from now on: harness
+  first, then the server.
+- 12:56Z: the model rarely knows where it is: `get_status` was called in 7 of 135 tries (first at median call 24), and
+  its reply reports the harness limits (100 tool calls, 45 minutes), not the prompt's 5.5 minutes.
+- **Run 2 is paused (user, 12:10Z).** Proposal on the table: do not start `e4b_opd_v2` as configured. Run 1 moved
+  toward the teacher (k1 0.62 -> 0.26) while tries cut by the clock went 23 -> 64 of 64; the teacher itself is cut on
+  31.5% of tries and the OPD loss holds no task outcome. First test one bundled prompt revision on the teacher through
+  the API (a few dollars, no GPU), e.g. the model writes its call number in each thought; start run 2 only if the
+  teacher's cut share falls (to ~15% or less) while it still solves about half. GPU box 60659046 is stopped.
