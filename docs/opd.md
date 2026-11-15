@@ -399,3 +399,10 @@ Plan:
   checks it differs from the kept arm in those keys only. `topology/separate_1p2_t1.yaml` (1 rollout, 2 trainer,
   1 teacher GPU) is there for E4B because one 32 GB GPU left 0.01 GB spare for the E4B actor at a 28,672-token row
   (docs/async_rl.md block G).
+- 02:25Z: user: keep the run going and keep monitoring; the two other Vast instances are the user's (not to be touched).
+  Step 10: 64 tries, loss 1.012, k1 0.31, 3,207 s. Found: when verl rotates checkpoints (keep 3) it deletes the
+  actor folder but leaves `transfer_queue/` (4-6 GB each), so the box disk lost ~6 GB a step (138 GB free at step 10).
+  Hourly monitor now copies each checkpoint's LoRA shards + configs + metrics to local data/gemma4/opd/e4b_opd_v1
+  (steps 2-4 and 8-10 so far; 5-7 were already rotated away) and deletes old `global_step_*` folders on the box only
+  when the local shard sizes match or only TransferQueue state is left; box 153 GB free after. Optimizer state is not
+  copied, so a resume after losing the box restarts Adam moments from the last local LoRA.
