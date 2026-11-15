@@ -211,3 +211,30 @@ job ran alone after them.
 
 Each rank trained 155,434 tokens (17 rows), not 162,816: the entry's figure was written before the JSON was read. The
 table's tokens/s are the JSON's and stand.
+
+### 2026-11-15T18:48Z. Box setup time (user: "make sure the setup on the vm's is super fast")
+
+Source: `runs/logs/fs_setup.log` (the 8-GPU box, steps one after the other) and `runs/logs/fs_setuptest.log` with
+`runs/logs/setuptest_*.log` (Vast 60822288, one RTX 5090, wiped and set up again; destroyed 18:47Z, about $0.15).
+
+| Step on the GPU box | One after the other (vast_setup.sh) | Side by side (fast_setup.sh) |
+|---|---|---|
+| Code push | 19 s | 16 s |
+| R2 fetch | 85 s (wheelhouse + the E2B and E4B folders, 20 GB) | 9 s (wheelhouse), then the E4B folder in 56 s beside the envs |
+| Harness env | 27 s | 108 s, beside envs/verl |
+| envs/verl + sandbox hook | 39 s | 127 s, beside the harness env |
+| E4B weights from Hugging Face | 111 s (the file was already there from R2: a second download) | none |
+| Rows, test ids, graphs from here | 90 s (2,161 graph files) | 75 s (start adapter, rows, test ids; no graphs with GRAPHS=0) |
+| **Total** | **6 min 26 s** | **2 min 35 s** |
+
+- The Docker host took 2 min 5 s for its own role and about 30 s for the access step. Run beside the GPU box
+  (`pair_setup.sh`) only the access step adds to the total: about 3 min for the pair, against 9 min one after the
+  other. `pair_setup.sh` has not been run as a whole yet; its two halves have.
+- A first version of the side-by-side script took 8 min 26 s: it skipped the R2 model folders and pulled the E4B file
+  from Hugging Face, which gave 24 MB/s on that box. R2 gave about 235 MB/s on the 8-GPU box.
+- The two env builds side by side take as long as one after the other (they download the same large wheels at once).
+  What is left on the path is those two builds, about 2 min. Not tried: both envs packed once and fetched from R2.
+- `dock_setup.sh`'s address check failed on this pair: on a 41 ms link a refused login is gone before the host lists
+  its peers. The GPU box now holds a bare connection open for the listing.
+- Boot time is outside these scripts: the Vast box answered ssh 1 min 45 s after the rent call, the EC2 host about
+  2 min after its launch.
