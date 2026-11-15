@@ -602,3 +602,5 @@ Plan:
   ranker over the issue's own tokens ranks the gold file in its first three for only 31 of 153 such tries; 25% of the
   gold hunks a try misses mention a function it changed; 75% of unsolved patched tries fail exactly as many tests as
   no patch at all; Kaggle issues carry no runnable example. No skill is built on the ranker or a callers listing.
+- 23:15Z: round 7 final (`e4b_pe_r7`, lean prompt + `retry-edit`): 18.3% (73 of 400; Kaggle 50 of 238, outside 23 of
+  162) against 73 of 399 for the lean prompt alone. Round 8 (bundle prompt at temperature 0.2) started 23:15Z.
