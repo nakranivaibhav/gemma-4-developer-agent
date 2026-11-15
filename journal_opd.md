@@ -40,3 +40,4 @@ apply here too.
 2026-11-15T02:25Z  NOTE — decision (user): keep the run going and keep monitoring; the other two Vast instances (60670128, 60670280) are the user's, not to be touched
 2026-11-15T02:40Z  NOTE — journal_opd.md started (user: a separate OPD journal for now); earlier lines filled in from docs/opd.md and the commits
 2026-11-15T03:05Z  NOTE — e4b_opd_v1 step 11: 64 tries, loss 1.017, k1 0.30, 2,685 s, actor 21.1 GB; no pull refused, revideo 238 GB free, box 153 GB free; local copy holds steps 2-4 and 8-11 (step 11 copied); credit $127.19 ($40 in ~10 h at $8.63/h)
+2026-11-15T04:05Z  NOTE — e4b_opd_v1 step 12: 63 of 64 tries, loss 0.938, k1 0.29, 3,196 s; no pull refused, revideo 239 GB free, box 151 GB free; step 12 copied locally; credit $118.60 ($40 in ~9 h at $8.63/h). Steps 10-12 average ~50 min: 28 steps left -> ~23 h, past the credit's zero (~17:45Z)
