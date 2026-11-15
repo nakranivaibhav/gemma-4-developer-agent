@@ -377,7 +377,8 @@ Plan:
 - Tick 00:03Z (2026-11-15): steps 6 / 7 trained 64 / 64 tries (so step 5's 44 was the first batch after the
   resume), loss 1.061 / 1.041, teacher k1 0.43 / 0.39 (0.62 at step 1: the student moves toward the teacher),
   2,027 / 1,836 s. Step 7 waited 12 s for rollout: the update (~30 min for 64 tries on two GPUs) now sets the
-  pace. No pull refused; revideo 221 GB free. ETA: 33 steps x ~31 min -> ~17:00Z. Fix: O1 patches the class Ray pickles (`actor_class` in
+  pace. No pull refused; revideo 221 GB free. ETA: 33 steps x ~31 min -> ~17:00Z.
+- Tick 01:03Z: step 8: 64 tries, loss 1.094, k1 0.36, 2,573 s. No pull refused; revideo 245 GB free. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
