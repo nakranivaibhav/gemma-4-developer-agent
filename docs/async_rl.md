@@ -1680,3 +1680,13 @@ Blocks A to F run on this machine; G is the rented box.
 4. **Staleness strategy:** `drop`; `wait` if the length bias (risk 3) shows.
 5. **Hardware for the long run:** chosen from the phase 6 measurements; price quote before renting.
 6. **Trainer box + rollout box on different machines:** deferred (4.3).
+7. **Docker for the sandboxes when the GPU box cannot run it** (2026-11-15, e4b_m2). A Vast GPU rental is itself an
+   unprivileged container: no Docker daemon, and `unshare -U`/`unshare -m` are refused, so rootless Docker/Podman,
+   Apptainer, enroot and SWE-MiniSandbox (arXiv 2602.11210, mount namespaces + chroot) do not work there. `chroot` and
+   ptrace do (tested on box 60670128), so udocker/PRoot could run the task images on the box, but there is no overlay
+   or `/dev/fuse` for copy-on-write: each try needs its own image copy (median image 2.37 GB, p90 4.27 GB on the Docker
+   VM) or a shared read-only image where `pip install` fails, unlike the Kaggle Docker scorer. Not pursued.
+   A command server on the Docker host (SWE-ReX style, one request per command): not pursued (user, 2026-11-15).
+   **Default for the next run (user, 2026-11-15): GPU box and Docker host in the same region, or a Vast full-VM GPU
+   box with Docker on it.** e4b_m2 paired a California box with a Quebec VM; the link fell to 255-400 ms round trip and
+   about 2 MB/s and was part of the step-26 stop (T22, 05:04Z).
