@@ -378,7 +378,12 @@ Plan:
   resume), loss 1.061 / 1.041, teacher k1 0.43 / 0.39 (0.62 at step 1: the student moves toward the teacher),
   2,027 / 1,836 s. Step 7 waited 12 s for rollout: the update (~30 min for 64 tries on two GPUs) now sets the
   pace. No pull refused; revideo 221 GB free. ETA: 33 steps x ~31 min -> ~17:00Z.
-- Tick 01:03Z: step 8: 64 tries, loss 1.094, k1 0.36, 2,573 s. No pull refused; revideo 245 GB free. Fix: O1 patches the class Ray pickles (`actor_class` in
+- Tick 01:03Z: step 8: 64 tries, loss 1.094, k1 0.36, 2,573 s. No pull refused; revideo 245 GB free.
+- **Morning state** (02:05Z): step 9 checkpointed: 64 tries, loss 1.025, k1 0.32, 2,392 s. Steps 7-9 average
+  ~38 min, so 31 steps left -> ~19-20 h, ending ~21:30Z. Vast credit $136.08 (196.37 at 19:07Z). Three instances
+  run on the account: this box (4x 5090, $3.049/h, since 14:47Z, ~$34 so far) and two not started here (8x 5090
+  $4.493/h and 1x RTX 2070S $1.083/h, since 16:36Z / 16:38Z). Together $8.63/h: the $40 floor at ~13:10Z and zero
+  at ~17:50Z, before this run ends, unless the other two stop. The overnight cron is deleted. Fix: O1 patches the class Ray pickles (`actor_class` in
   patches/agent_loop.py); test_opd.py checks that class, including after a cloudpickle round trip, and
   test_env.py's Ray-worker probe reads the same class. Rerun of the probe 17:43Z.
 - **Relay on revideo** (17:00Z): fresh direct connects from the box to revideo:22 still failed 6 of 10 at 16:58Z;
