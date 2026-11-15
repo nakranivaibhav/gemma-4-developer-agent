@@ -419,3 +419,5 @@ Plan:
 - 05:59Z: run stopped (user) after step 15 trained, last checkpoint step 14. Step 8 exported to
   data/gemma4/opd/e4b_opd_v1/adapter_s0008; its test_v4 eval is not started (revideo needed for other work). revideo
   freed: leftover container and 121 run images removed (481 GB free), relay and box key removed. Credit $101.66.
+- 06:02Z: correction: e4b_opd_v1 ran with the pe05 prompt (agents/rl_start_e4b_pe05_t1), not the Kaggle-merged prompt
+  (agents/rl_start_e4b_merge2, pub024 + pe_05) the user expected. Next E4B OPD run: start from merge2.
