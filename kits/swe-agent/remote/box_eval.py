@@ -31,8 +31,12 @@ import training.rl.loop as L  # noqa: E402
 from training.rl import publish, reward, rollout  # noqa: E402
 
 L.gpu.wait_free = lambda *a, **k: None                   # the trainer holds the other GPUs on purpose
-FLOOR_GB = 150          # free disk kept on the Docker host for the RL run's own image pulls
-CHUNK_GB = 40           # compressed GB of outside test images per chunk
+# Free disk kept on the Docker host, and compressed GB of outside test images per chunk (a chunk waits for
+# FLOOR_GB + 3 x its GB free). The run's sampler keeps its own image cache down to its floor (50 GB + 15 GB per pull in
+# flight) and evicts from it when short, so free disk sits near ~100-200 GB while it trains: with 150 + 3 x 40 the
+# outside lane of e4b_m2's step-10 check waited at 212 GB free (2026-11-15). 81 images, 132 GB, 4.3 GB at most.
+FLOOR_GB = float(os.environ.get("FLOOR_GB", "40"))
+CHUNK_GB = float(os.environ.get("CHUNK_GB", "20"))
 CONC = int(os.environ.get("CONC", "32"))
 DOCK = os.environ.get("DOCK", "gm-dock")
 LANES = os.environ.get("LANES", "kaggle outside").split()
