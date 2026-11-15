@@ -106,6 +106,12 @@ def classify(row: dict, outcome: str = "strict") -> Outcome:
         raise ValueError(f"outcome {outcome!r}: one of {OUTCOMES}")
     if "error" in row and "resolved" not in row:        # run_tasks.py caught an exception: no result at all
         return Outcome(None, "runner_crash")
+    # A tool call that failed on the Docker connection (trace_stats.infra_tool_errors; run_tasks.py already retried
+    # what was safe to retry): the try saw a broken sandbox, so its outcome says nothing about the policy. Checked before
+    # the clock cut, because the error itself costs calls and time. 2026-11-15 (e4b_m2): in a link outage 74% of step
+    # 25's tries had one, they were scored 0 and trained on (6.5% solved vs 15% for clean tries).
+    if (row.get("trace_stats") or {}).get("infra_tool_errors"):
+        return Outcome(None, "infra:tool_connection")
     err = row.get("harness_error")
     rk = row.get("resolved_kaggle")
     # A Kaggle-clock cut is checked BEFORE the infra patterns (fixed 2026-11-04). The clock stops the agent by expiring

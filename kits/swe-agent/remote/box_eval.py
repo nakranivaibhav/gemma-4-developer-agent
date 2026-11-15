@@ -13,9 +13,15 @@ usage (repo root, on the box): DOCKER_HOST=unix://<sock>|tcp://127.0.0.1:<port> 
     uv run python kits/swe-agent/remote/box_eval.py <agent_dir> <model_dir> <name> [adapter_dir]
 -> runs/rl/<name>/eval_p0000/eval.json, and an EVAL_DONE line.  env CONC (default 32): tries at once.
 env LANES (default "kaggle outside"): the lanes to run, e.g. LANES=kaggle to redo only the Kaggle lane under a new name.
+Also runs ON the Docker host itself (dock_kaggle.sh, the Kaggle lane): DOCKER_HOST=unix:///var/run/docker.sock, the model
+server reached through a reverse tunnel at SERVE_PORT, and the harness env's python instead of uv.
 """
+import glob
+import hashlib
 import json
 import os
+import re
+import urllib.request
 import shutil
 import subprocess
 import sys
@@ -40,8 +46,55 @@ CHUNK_GB = float(os.environ.get("CHUNK_GB", "20"))
 CONC = int(os.environ.get("CONC", "32"))
 DOCK = os.environ.get("DOCK", "gm-dock")
 LANES = os.environ.get("LANES", "kaggle outside").split()
-KIDS, KJSONL = "data/outside/test_v4/test_v4_kaggle.ids", "data/outside/test_v4/test_v4_kaggle.jsonl"
+KIDS = os.environ.get("KAGGLE_IDS", "data/outside/test_v4/test_v4_kaggle.ids")   # another list: a smoke test
+KJSONL = "data/outside/test_v4/test_v4_kaggle.jsonl"
 OIDS, OJSONL = "data/outside/test_v4/test_v4_outside.ids", "data/outside/test_v4/test_v4_outside.jsonl"
+
+
+# The adapter guard (2026-11-15: another session found a test that silently ran the base model). The server at
+# SERVE_PORT also serves the base model under its own name, so a request naming that model gets base weights and no
+# error. Before the eval: the agent's adapter name must be served, from a folder whose weights are byte-equal to the
+# agent's. After it: every request the log proxy saw must name that adapter.
+def adapter_name(agent_dir):
+    m = re.search(r"^adapter:\s*(\S+)", (Path(agent_dir) / "agent.yaml").read_text(), re.M)
+    return m.group(1) if m else None
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def check_served_adapter(agent_dir):
+    name = adapter_name(agent_dir)
+    port = os.environ.get("SERVE_PORT", "8200")
+    served = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=30))["data"]
+    if name is None:
+        print(f"ADAPTER_CHECK no adapter in {agent_dir}/agent.yaml: this eval runs the BASE model", flush=True)
+        return None
+    roots = [m.get("root") for m in served if m["id"] == name]
+    assert roots, f"ADAPTER_CHECK the server at :{port} does not serve {name!r} (serves {[m['id'] for m in served]})"
+    want = md5(Path(agent_dir) / "adapters" / name / "adapter_model.safetensors")
+    got = md5(Path(roots[0]) / "adapter_model.safetensors")
+    assert got == want, f"ADAPTER_CHECK the server's {name!r} ({roots[0]}) is not this agent's adapter: {got} != {want}"
+    print(f"ADAPTER_CHECK served {name!r} from {roots[0]}, weights md5 {want[:12]} = the agent's", flush=True)
+    return name
+
+
+def requests_by_model(name):
+    """Model names on every request the log proxy recorded for this eval's runs (runs/rl_<name>_*/proxy_settings.jsonl)."""
+    c = {}
+    for f in glob.glob(str(ROOT / f"runs/rl_{name}_*/proxy_settings.jsonl")):
+        for line in open(f):
+            try:
+                m = json.loads(line).get("model")
+            except ValueError:
+                continue
+            c[m] = c.get(m, 0) + 1
+    return c
 
 
 def log(s):
@@ -155,6 +208,7 @@ def main():
     else:
         shutil.copytree(C.ROOT / agent, sd / "agent", ignore=shutil.ignore_patterns("__pycache__"))
         sha = None
+    want = check_served_adapter(sd / "agent")
     print(f"EVAL_START agent={agent} adapter={adapter} model={model} {L.utc()}", flush=True)
     kids = rollout.task_ids(KIDS)
     # every Kaggle task's repo snapshot must be on this box (2026-11-14: 25 of 129 were, and 94 tries failed one by one)
@@ -171,8 +225,15 @@ def main():
                                                           "solved_at_cut", "cut")}
     n_ok = tot["tries"] - tot["excluded"]
     out = {**tot, "rate": round(tot["solved_in_clock"] / n_ok, 4) if n_ok else None, "parts": parts, "agent": agent,
-           "adapter": adapter, "policy_sha": sha, "model": model, "test": "test_v4"}
+           "adapter": adapter, "policy_sha": sha, "model": model, "test": "test_v4", "served_adapter": want,
+           "requests_by_model": requests_by_model(name)}
     (sd / "eval.json").write_text(json.dumps(out))
+    other = {m: n for m, n in out["requests_by_model"].items() if m != want}
+    if want and (other or not out["requests_by_model"]):
+        print(f"ADAPTER_CHECK_FAILED requests not on {want!r}: {other or 'no proxy log found'} - scores NOT valid "
+              f"(runs/rl/{name}/eval_p0000/eval.json kept for inspection)", flush=True)
+        sys.exit(3)
+    print(f"ADAPTER_CHECK all {sum(out['requests_by_model'].values())} requests on {want!r}", flush=True)
     keys = ("tries", "excluded", "solved_in_clock", "solved_at_cut", "cut", "rate")
     print("EVAL_DONE " + json.dumps({x: out[x] for x in keys}) + " " +
           json.dumps({p: {x: d[x] for x in keys} for p, d in parts.items()}), flush=True)

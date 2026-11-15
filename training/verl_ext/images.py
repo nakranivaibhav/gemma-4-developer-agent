@@ -259,9 +259,10 @@ class Images:
 
     async def evict(self, need_gb: float) -> float | None:
         """Remove this run's images, oldest use first, until the host has need_gb free. -> the last free reading."""
-        used = await self.in_use()
-        if used is None:
-            return await self.free_disk(True)
+        # an unread container list (a slow or dropped tunnel) evicts anyway: `docker rmi` without -f refuses an image
+        # that any container still has. 2026-11-15 (e4b_m2): the list failed during a link outage, no image was removed,
+        # every pull failed for disk and the run stopped (T22)
+        used = await self.in_use() or set()
         pulled = await asyncio.to_thread(self.record.update)
         for img in sorted(pulled, key=pulled.get):
             free = await self.free_disk(True)

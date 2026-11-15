@@ -245,3 +245,40 @@ def test_build_passes_the_outcome_and_penalties_still_apply(tmp_path):
     assert [r.reward for r in rollouts.build(rows, cap, "aaaa", nudge_penalty=0.2, root=tmp_path)] == [-0.2]
     ro = rollouts.build(rows, cap, "aaaa", nudge_penalty=0.2, root=tmp_path, outcome="at_cut")
     assert [r.reward for r in ro] == pytest.approx([0.8]) and ro[0].outcome.kind == "cut_solved" and not ro[0].exclude
+
+
+def test_tool_connection_error_excludes_the_try_even_when_cut_or_solved():
+    # 2026-11-15 (e4b_m2 step 25): a link outage broke tool calls mid-try; such tries were scored 0 and trained on
+    for kw in ({"resolved_kaggle": False}, {"resolved_kaggle": True}, {"resolved_kaggle": False, "cut": True}):
+        r = ledger_row("r", "t", **kw)
+        r["trace_stats"] = {"tool_errors": 3, "infra_tool_errors": 1}
+        assert reward.classify(r, "at_cut") == reward.Outcome(None, "infra:tool_connection")
+
+
+def test_tool_errors_of_the_policys_own_do_not_exclude():
+    r = ledger_row("r", "t", resolved_kaggle=False)
+    r["trace_stats"] = {"tool_errors": 5, "infra_tool_errors": 0}
+    assert reward.classify(r) == reward.Outcome(0.0, "unsolved")
+
+
+def test_trace_stats_infra_tool_error_shapes():
+    import json, sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "kits" / "swe-agent" / "run"))
+    from trace_stats import infra_tool_error
+
+    def err(error_type, msg, **details):
+        d = {"status": "error", "error_type": error_type, "error_message": msg}
+        if details:
+            d["details"] = details
+        return json.dumps(d)
+    # real shapes from e4b_m2 step 25
+    assert infra_tool_error(json.dumps({"status": "error", "error_type": "ConnectionError", "error": ""}))
+    assert infra_tool_error(err("FileReadError", "('Connection aborted.', FileNotFoundError(2, 'No such file or directory'))"))
+    assert infra_tool_error(err("FileEditError", "('Connection aborted.', ConnectionRefusedError(111, 'Connection refused'))"))
+    assert infra_tool_error(err("GitDiffError", "git diff failed with exit code -1: ('Connection aborted.', ConnectionResetError(104))"))
+    assert infra_tool_error(err("CommandError", "('Connection aborted.', RemoteDisconnected('Remote end closed'))", exit_code=-1))
+    # the agent's own: a test that prints a refused connection, an edit miss, a success that mentions connections
+    assert not infra_tool_error(err("CommandError", "E requests ('Connection aborted.', ConnectionRefusedError(111))", exit_code=1))
+    assert not infra_tool_error(err("FileEditError", "Failed to replace: old_string not found."))
+    assert not infra_tool_error(json.dumps({"status": "ok", "stdout": "('Connection aborted.' in tests/test_connection.py"}))

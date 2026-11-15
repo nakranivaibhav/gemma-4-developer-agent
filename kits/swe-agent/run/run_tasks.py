@@ -199,6 +199,52 @@ if True:  # every sandbox carries its run id (label swegemma_run), so a stopped 
         return _orig_run(self, *a, **k)
 
     _dc.ContainerCollection.run = _run_with_shares
+
+if True:  # retry a sandbox call that failed on the Docker connection, where a retry cannot run anything twice.
+    # swegemma 0.2.10 has no retry: one dropped connection (an ssh tunnel reopening, a link outage) became a tool
+    # error the agent had to work around; on 2026-11-15 (e4b_m2 step 25) 74% of tries had one. What still fails after
+    # the retries is counted by trace_stats (infra_tool_errors) and training excludes that try (reward.classify).
+    #  - copies in and out (read_file, edit_file, write_file): a read, or the same content written again, is harmless
+    #    to repeat: retried on any connection error;
+    #  - exec (run_command, submit_patch's git diff): retried when the container lookup raised (nothing ran yet) or the
+    #    exec failed before connecting (refused, ssh socket gone). A reset mid-exec is NOT retried: the command may
+    #    already have run (a sed -i, an append), so that try is excluded instead.
+    import swegemma.sandbox.docker as _sd
+
+    _CONN = re.compile(r"Connection aborted|Connection refused|Connection reset|RemoteDisconnected|BrokenPipe"
+                       r"|Error while fetching server API version|UnixHTTPConnectionPool")
+    _NOT_CONNECTED = re.compile(r"ConnectionRefusedError|FileNotFoundError\(2|Error while fetching server API version")
+    _WAITS = (2, 4, 8, 16, 30)  # ~60 s in all; wall time only (the Kaggle clock counts tokens and tool calls)
+
+    def _conn_error(e):
+        import requests
+
+        return isinstance(e, requests.exceptions.ConnectionError) or bool(_CONN.search(f"{type(e).__name__} {e}"))
+
+    def _retrying(name, orig, retry_result=None):
+        def wrapper(self, *a, **k):
+            for i, wait in enumerate((*_WAITS, None)):
+                try:
+                    res = orig(self, *a, **k)
+                except Exception as e:
+                    if wait is None or not _conn_error(e):
+                        raise
+                    why = f"{type(e).__name__}: {str(e)[:120]}"
+                else:
+                    if wait is None or retry_result is None or not retry_result(res):
+                        return res
+                    why = (getattr(res, "stderr", "") or "")[:120]
+                print(f"DOCKER_RETRY {name} try {i + 1}: {why}; again in {wait} s", file=sys.stderr, flush=True)
+                time.sleep(wait)
+        return wrapper
+
+    def _exec_not_connected(res):
+        return getattr(res, "exit_code", None) == -1 and bool(_NOT_CONNECTED.search(getattr(res, "stderr", "") or ""))
+
+    _CM = _sd.ContainerManager
+    _CM.exec = _retrying("exec", _CM.exec, _exec_not_connected)
+    _CM._copy_from_container = _retrying("copy_from", _CM._copy_from_container)
+    _CM._copy_to_container = _retrying("copy_to", _CM._copy_to_container)
 tasks = {t.instance_id: t for t in load_tasks(TASKS_JSONL)}
 evaluator = Evaluator(cfg)
 evaluator.docker.config.network_mode = NETWORK  # the harness default is 'none'
