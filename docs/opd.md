@@ -411,3 +411,4 @@ Plan:
   to "Rerun of the probe 17:43Z." belongs to the 17:40Z "Cause found" entry; it landed there by an edit slip.
 - 04:05Z: step 12: 63 tries, loss 0.938, k1 0.29, 3,196 s; credit $118.60. Steps 10-12 average ~50 min, so the
   28 left take ~23 h; credit at $8.63/h reaches zero ~17:45Z, ~12 steps short.
+- 05:06Z: step 13: 64 tries, loss 0.892, k1 0.28, 2,748 s; credit $109.74.
