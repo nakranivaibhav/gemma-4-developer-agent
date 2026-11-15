@@ -2,6 +2,8 @@
 
     envs/verl/bin/python -m training.verl_ext.ref.gpu_bench update --adapter DIR --out FILE [--tokens 300000]
     envs/verl/bin/python -m training.verl_ext.ref.gpu_bench serve  --adapter DIR --out FILE [--in-flight 32 100 200]
+    envs/verl/bin/python -m torch.distributed.run --standalone --nproc_per_node=N --no-python \
+        bash training/verl_ext/ref/gpu_bench_rank.sh update --adapter DIR --out FILE     # N trainer GPUs (item 1c)
 
 Both read the frozen slice (runs/rl/ref/e4b_v9_s0014_g4: run 9's step 14, real rows and real requests) and serve or
 train DIR's adapter (adapter_config.json + adapter_model.safetensors); its sha256 goes into FILE.
@@ -11,7 +13,10 @@ row per micro-batch, gradient checkpointing, bf16) on the slice's first trained 
 are passed (median row 11,249 tokens). Per row a forward without gradients rebuilds its kept sets, as
 test_actor_parity.py does ("score"); then two timed passes of forward + backward over all rows with one optimizer
 step each, after a warm-up step that creates AdamW's states. tokens/s = the rows' tokens (prompt and response, as
-verl's perf/total_num_tokens counts them) / seconds.
+verl's perf/total_num_tokens counts them) / seconds. Under torch.distributed.run each rank takes one GPU (the Nth of
+CUDA_VISIBLE_DEVICES, set by gpu_bench_rank.sh before Python starts: set here it came too late and every rank landed
+on the first GPU; seen as cuda:0, as a verl worker sees its GPU) and trains the SAME rows, so the ranks keep step
+(FSDP2's gathers are collective) and N GPUs do N times the tokens of one: tokens/s per GPU against N is the scaling.
 
 serve: the rollout server (serve.harness_server through ref/vllm_v5, --max-logprobs 65, max_num_seqs 200) answers the
 slice's 341 captured requests, each held to exactly 512 output tokens with the 65 top log-probs and V5's cut, at each
@@ -27,6 +32,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -48,15 +54,29 @@ def stamp(adapter: Path) -> dict:
             "adapter": str(adapter), "adapter_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}
 
 
+@contextmanager
+def ranks():
+    """torch.distributed.run's process group, as verl starts its trainer workers' (gloo for CPU tensors, NCCL for GPU)."""
+    import torch.distributed as dist
+
+    dist.init_process_group("cpu:gloo,cuda:nccl")
+    try:
+        yield
+    finally:
+        dist.destroy_process_group()
+
+
 def update(adapter: Path, tokens: int) -> dict:
+    world, rank = int(os.environ.get("WORLD_SIZE", "1")), int(os.environ.get("LOCAL_RANK", "0"))
     import torch
+    import torch.distributed as dist
 
     from training.verl_ext.tests.actor_rows import batch, fsdp_actor
     from training.verl_ext.tests.conftest import _one_rank
 
     os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)         # as verl's workers start (conftest.one_gpu_group)
     torch.cuda.set_device(0)
-    with _one_rank("cpu:gloo,cuda:nccl"):
+    with (ranks() if world > 1 else _one_rank("cpu:gloo,cuda:nccl")):
         eng, loss_fn, _, _ = fsdp_actor([f"actor_rollout_ref.model.lora_adapter_path={adapter}"])
         from training import gemma_lora
         from training.rl import config as C
@@ -89,18 +109,23 @@ def update(adapter: Path, tokens: int) -> dict:
         passes = []
         for _ in range(2):
             torch.cuda.synchronize()
+            dist.barrier()
             torch.cuda.reset_peak_memory_stats()
             t0 = time.time()
             with eng.train_mode():
-                eng.forward_backward_batch(batch(rows), loss_fn)
+                eng.forward_backward_batch(batch(rows, global_batch_size=world * len(rows)), loss_fn)
                 eng.optimizer_step()
             torch.cuda.synchronize()
+            dist.barrier()
             s = time.time() - t0
-            passes.append({"seconds": round(s, 1), "tokens_per_s": round(n / s),
+            passes.append({"seconds": round(s, 1), "tokens_per_s": round(world * n / s),
+                           "tokens_per_s_per_gpu": round(n / s),
                            "peak_allocated_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)})
-            print("UPDATE", json.dumps(passes[-1]), flush=True)
+            if rank == 0:
+                print("UPDATE", json.dumps({"gpus": world, **passes[-1]}), flush=True)
         lengths = sorted(len(r["input_ids"]) for r in rows)
-        return {"rows": len(rows), "tokens": n, "trained_targets": int(sum(int(r["loss_mask"].sum()) for r in rows)),
+        return {"gpus": world, "rows_per_gpu": len(rows), "tokens_per_gpu": n,
+                "trained_targets_per_gpu": int(sum(int(r["loss_mask"].sum()) for r in rows)),
                 "row_tokens_min_median_max": [lengths[0], lengths[len(lengths) // 2], lengths[-1]],
                 "score_seconds": round(score_s, 1), "score_tokens_per_s": round(n / score_s), "passes": passes}
 
@@ -129,13 +154,15 @@ def main() -> None:
     ap.add_argument("job", choices=("update", "serve"))
     ap.add_argument("--adapter", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--tokens", type=int, default=300_000, help="update: train rows until this many tokens")
+    ap.add_argument("--tokens", type=int, default=300_000, help="update: each GPU trains rows until this many tokens")
     ap.add_argument("--in-flight", type=int, nargs="+", default=[32, 100, 200], help="serve: requests at once")
     ap.add_argument("--gpu-util", default="0.88", help="serve: vLLM's gpu_memory_utilization (the run's 0.88)")
     a = ap.parse_args()
     adapter = a.adapter.resolve()
     record = {"job": a.job, **stamp(adapter)}
     record.update(update(adapter, a.tokens) if a.job == "update" else serve(adapter, a.in_flight, a.gpu_util))
+    if int(os.environ.get("LOCAL_RANK", "0")):
+        return                                              # rank 0 writes
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(record, indent=1))
     print(f"wrote {a.out}")
