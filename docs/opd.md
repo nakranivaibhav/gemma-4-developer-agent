@@ -424,3 +424,12 @@ Plan:
 - 06:29Z: check 2 (teacher scores its own samples, training/verl_ext/env/teacher_self_check.py): PASS. 24 real run contexts
   (2.3k-14.8k tokens), 4,199 tokens: mean |sampled - scored| 0.0047 (max 0.29) vs 0.271 one token off; same vocab.
   The k1 drop and the outcome drop are not a log-prob or offset bug.
+- 08:45Z: adapter guard (user: "be super sure that whenever we test we are using the trained adapter in place and not
+  the base model"). training/verl_ext/env/adapter_guard.py, required by clock_eval.sh through EXPECT=trained|zero|base:
+  (1) reads the adapter weights before the server starts (a zero-init LoRA, lora_B all zeros, IS the base model, so
+  "an adapter is loaded" is not enough), (2) the server's /v1/models lists the adapter, (3) after the eval every
+  captured request asked for it. Any mismatch fails the eval. Checked on real files: rl_start_e4b_merge2's adapter
+  (md5 9380d465) is zero (0 of 258 lora_B nonzero), v1's step-8 export trained (258 of 258); on the live box the E4B
+  Kaggle eval sent 3,483 of 3,483 requests to main_lora and the 31B 315 of 315 to its base model; cross-wired cases fail.
+  So the E4B clock eval is the step-0 point of run 2 (= base model behaviour), not a trained model. Checkpoint evals:
+  an agent folder with that checkpoint in adapters/main_lora and EXPECT=trained.
