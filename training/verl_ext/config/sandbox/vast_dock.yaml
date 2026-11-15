@@ -6,6 +6,7 @@
 ext:
   sandbox:
     host: gm-dock                  # ssh alias of the Docker host
+    tunnel_links: 4                # ssh connections per worker behind its socket (sandbox.Links; ~290 ms link)
     slots: 300                     # containers at once
     prefetch: 80                   # images pulled ahead of the deck
     pull_par: 8                    # parallel image pulls

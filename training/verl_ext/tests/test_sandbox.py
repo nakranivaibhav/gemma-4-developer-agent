@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
+import threading
 import time
 
 import pytest
@@ -218,15 +220,16 @@ def test_the_keeper_reopens_a_dead_ssh_until_close(monkeypatch):
 
 def test_tunnel_opens_keeps_and_reopens(monkeypatch, fake_ssh):
     """The first check opens the tunnel (pass_pipeline.sh's ssh arguments); a check within check_s is skipped; one
-    slow answer with the ssh alive keeps the connection; `retries` failed pings reopen it; an ssh that exited is
-    reopened without pinging."""
+    slow answer with the ssh alive keeps the connection; a check of `retries` failed pings keeps it too until Docker
+    has not answered for stale_s, then it is reopened; an ssh that exited is reopened without pinging."""
     answers = iter([True,                    # open: up
                     False, True,             # a slow answer, then up: kept
-                    False, False, False,     # three failed pings: reopened
+                    False, False, False,     # a failed check: kept (not stale yet)
+                    False, False, False,     # failed again, stale_s after the first: reopened
                     True,                    # up once reopened
                     True])                   # up once reopened after the ssh exited
     monkeypatch.setattr(sandbox.Tunnel, "answers", lambda self: next(answers))
-    t = sandbox.Tunnel("gm-aws", check_s=0.2, wait_s=5, retries=3, retry_s=0.01)
+    t = sandbox.Tunnel("gm-aws", check_s=0.2, wait_s=5, retries=3, retry_s=0.01, stale_s=0.2)
     t.ensure()
     sock = sandbox.socket_path("gm-aws")
     assert [s.argv for s in fake_ssh.started] == [[
@@ -239,7 +242,11 @@ def test_tunnel_opens_keeps_and_reopens(monkeypatch, fake_ssh):
     assert len(fake_ssh.started) == 1                    # kept
     time.sleep(0.25)
     t.ensure()
+    assert len(fake_ssh.started) == 1 and t.bad_since is not None   # failed pings, ssh alive: kept
+    time.sleep(0.25)
+    t.ensure()
     assert len(fake_ssh.started) == 2 and fake_ssh.started[0].code == -15 and t.proc is fake_ssh.started[1]
+    assert t.bad_since is None
     fake_ssh.started[1].code = 255                       # the ssh exits
     time.sleep(0.25)
     t.ensure()
@@ -375,3 +382,58 @@ def test_clear_run_kills_its_harnesses_and_removes_its_containers(tmp_path, monk
         for p in procs:
             p.kill()
             p.wait()
+
+
+def fake_docker(path, seen, tag):
+    """A unix socket at `path` that answers each connection as Docker's /_ping does, noting `tag` in `seen`."""
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(16)
+
+    def serve():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            with c:
+                c.recv(1024)
+                seen.append(tag)
+                c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+    threading.Thread(target=serve, daemon=True).start()
+    return srv
+
+
+def test_links_spread_connections_and_skip_a_refusing_link(monkeypatch, fake_ssh):
+    """Links: n tunnels, each its own ssh and socket; a Docker call through the one socket reaches a link, calls go
+    round the links, a link whose socket refuses is skipped, opens counts every link, close removes the sockets."""
+    monkeypatch.setattr(sandbox.Tunnel, "answers", lambda self: True)
+    links = sandbox.Links("links-test", 3)
+    try:
+        links.ensure()
+        assert len(fake_ssh.started) == 3 and links.opens == 3 and links.alive()
+        assert [s.argv[-2] for s in fake_ssh.started] == [f"{t.sock}:/var/run/docker.sock" for t in links.links]
+        seen = []
+        servers = [fake_docker(t.sock, seen, i) for i, t in enumerate(links.links)]
+        for _ in range(6):
+            assert sandbox.docker_ping(links.sock)
+        assert sorted(seen) == [0, 0, 1, 1, 2, 2]
+        servers[1].close()
+        os.unlink(links.links[1].sock)
+        seen.clear()
+        for _ in range(4):
+            assert sandbox.docker_ping(links.sock)
+        assert sorted(set(seen)) == [0, 2] and len(seen) == 4
+        for s in servers:
+            s.close()
+    finally:
+        links.close()
+    assert not os.path.exists(links.sock) and not any(os.path.exists(t.sock) for t in links.links)
+
+
+def test_make_tunnel():
+    assert sandbox.make_tunnel(None, 4) is None
+    assert type(sandbox.make_tunnel("mk-test", 1)) is sandbox.Tunnel
+    t = sandbox.make_tunnel("mk-test", 2)
+    assert type(t) is sandbox.Links and len(t.links) == 2
+    t.close()

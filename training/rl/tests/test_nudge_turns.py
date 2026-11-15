@@ -13,7 +13,7 @@ from training.rl.tests.test_train_core import Tiny, grads_of, seg
 from training.rl.train_step import target_adv, trained
 
 TC, SUBMIT, READ = 900, 901, 902                 # <|tool_call>, "call:submit_patch", "call:read_file" (synthetic)
-NAMES = {TC: "<|tool_call>", SUBMIT: "call:submit_patch{}", READ: "call:read_file{}"}
+NAMES = {TC: "<|tool_call>", SUBMIT: "call:submit_patch{}<tool_call|>", READ: "call:read_file{}<tool_call|>"}
 
 
 def decode(ids):
@@ -36,6 +36,27 @@ def test_no_submit_ending_marks_every_text_call():
 def test_a_tool_call_that_is_not_submit_does_not_end_the_window():
     calls = [call([1], [10, TC, READ]), call([1], [30])]
     assert reward.nudge_turns(calls, TC, decode) == [1]
+
+
+def test_a_tool_call_the_parser_cannot_read_is_a_nudge_turn():
+    """e4b_m2 step 27's broken calls (no `run_command{command:`), an unclosed call and a call in an unclosed brace
+    hold <|tool_call> but no call vLLM's gemma4 parser reads: nudged. A well-formed call to any name is not."""
+    texts = {700: 'call:git diff --short && git diff<|"|>}<tool_call|>',
+             701: 'call:git:diff<|"|>}<tool_call|>',
+             702: 'call:run_command{command:<|"|>pytest -x<|"|>}',                      # cut before the close
+             703: 'call:run_command{command:<|"|>git diff<|"|>}<tool_call|>',
+             704: 'call:git{}<tool_call|>'}                                             # unknown tool: an error, not a nudge
+    dec = lambda ids: "".join(texts.get(i) or NAMES.get(i, f"<{i}>") for i in ids)
+    calls = [call([1], [10, CH, TC, 700]), call([1], [11, CH, TC, 701]), call([1], [12, CH, TC, 702]),
+             call([1], [13, CH, TC, 703]), call([1], [14, CH, TC, 704])]
+    assert reward.nudge_turns(calls, TC, dec) == [0, 1, 2]
+
+
+def test_a_broken_submit_does_not_end_the_window():
+    texts = {705: 'call:submit_patch<|"|>}<tool_call|>'}
+    dec = lambda ids: "".join(texts.get(i) or NAMES.get(i, f"<{i}>") for i in ids)
+    calls = [call([1], [10, TC, 705]), call([1], [11, 30]), call([1], [12, TC, SUBMIT]), call([1], [13, 31])]
+    assert reward.nudge_turns(calls, TC, dec) == [0, 1]
 
 
 def test_answer_start_is_after_the_last_thought():

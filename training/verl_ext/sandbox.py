@@ -5,7 +5,8 @@
   2-thread cap. Docker host: null = this machine's docker.sock; an ssh alias = DOCKER_HOST=unix://<this process's
   tunnel socket>, the alias named in OUTSIDE_REMOTE as the sampler named it.
 - `Tunnel`: that socket, forwarded over one ssh connection to the host's /var/run/docker.sock, as
-  kits/swe-agent/outside/pass_pipeline.sh opens it. docker-py, which the harness uses, refuses an ssh:// host without
+  kits/swe-agent/outside/pass_pipeline.sh opens it. `Links` (ext.sandbox.tunnel_links > 1): several such tunnels
+  behind that one socket, each new Docker connection to the least busy one. docker-py, which the harness uses, refuses an ssh:// host without
   paramiko, which envs/harness does not have ("Install paramiko package to enable ssh:// support").
 - `Slots`: at most ext.sandbox.slots containers at once over all agent-loop workers (each worker gets its share), and
   no try starts while the Docker host's free RAM or free disk is under the config's floor: this machine's, or the
@@ -149,7 +150,7 @@ def remove_stale_sockets(host: str) -> list[str]:
     """Tunnel socket files to `host` whose process is gone (a killed worker leaves its file behind)."""
     gone = []
     for path in glob.glob(socket_path(host).rsplit("_", 1)[0] + "_*.sock"):
-        pid = path.removesuffix(".sock").rsplit("_", 1)[1]
+        pid = path.rsplit("_", 1)[1].split(".")[0]      # <base>_<pid>.sock, or a link's <base>_<pid>.l<i>.sock
         if pid.isdigit() and not pid_alive(int(pid)):
             try:
                 os.unlink(path)
@@ -161,13 +162,20 @@ def remove_stale_sockets(host: str) -> list[str]:
 
 class Tunnel:
     """This process's ssh tunnel to a remote Docker host: one connection for all of this worker's containers.
-    `ensure()` checks (at most every check_s seconds) that Docker answers through it and (re)opens it when the ssh has
-    exited, or when Docker has not answered `retries` pings `retry_s` apart: one slow answer does not drop a working
-    connection that every running try of this worker uses (block D review)."""
+    `ensure()` checks (at most every check_s seconds) that Docker answers through it. It reopens the tunnel when the ssh
+    has exited, or when Docker has not answered for `stale_s` seconds although the ssh is alive (each check: `retries`
+    pings `retry_s` apart). A reopen kills every Docker call in flight through the tunnel and leaves out every try
+    of this worker that is running (agent_loop: opens changed), so slow pings alone never reopen it.
+    2026-11-15 (e4b_m2, a ~300 ms link, ~130-700 KB/s per connection): with the reopen at the first check of 3 failed
+    pings, two of four workers reopened every 2-6 min (a busy ssh connection queues the small ping behind the data)
+    and 125 of 250 tries were left out. ssh itself exits after ServerAliveInterval x ServerAliveCountMax = 120 s
+    without an answer, which `keep` then reopens."""
 
-    def __init__(self, host: str, check_s: float = 10, wait_s: float = 60, retries: int = 3, retry_s: float = 5):
-        self.host, self.sock, self.check_s, self.wait_s = host, socket_path(host), check_s, wait_s
-        self.retries, self.retry_s = retries, retry_s
+    def __init__(self, host: str, check_s: float = 10, wait_s: float = 60, retries: int = 3, retry_s: float = 5,
+                 stale_s: float = 120, sock: str | None = None):
+        self.host, self.sock, self.check_s, self.wait_s = host, sock or socket_path(host), check_s, wait_s
+        self.retries, self.retry_s, self.stale_s = retries, retry_s, stale_s
+        self.bad_since: float | None = None     # first failed check while the ssh is alive, since the last good one
         self.proc: subprocess.Popen | None = None
         self.ok_at = -float("inf")
         self.opens = 0                          # tunnels opened: a try that saw it change ran across a drop
@@ -209,11 +217,24 @@ class Tunnel:
         with self.lock:
             if time.monotonic() - self.ok_at < self.check_s:
                 return
-            if not (self.alive() and self.answers_soon()):
-                self.open()
+            if not self.alive():
+                self.open("no ssh yet" if self.proc is None else f"the ssh exited ({self.proc.poll()})")
+            elif self.answers_soon():
+                self.bad_since = None
+            else:
+                now = time.monotonic()
+                self.bad_since = self.bad_since or now
+                if now - self.bad_since >= self.stale_s:
+                    self.open(f"Docker has not answered for {now - self.bad_since:.0f} s")
+                else:
+                    log.warning("verl_ext sandbox: Docker on %s slow to answer through the tunnel for %.0f s; kept",
+                                self.host, now - self.bad_since)
             self.ok_at = time.monotonic()
 
-    def open(self) -> None:
+    def open(self, reason: str = "") -> None:
+        if self.opens:
+            log.warning("verl_ext sandbox: reopening the tunnel to %s: %s", self.host, reason)
+        self.bad_since = None
         self.stop_ssh()
         if not self.wanted:
             self.wanted = True
@@ -254,6 +275,139 @@ class Tunnel:
             os.unlink(self.sock)
 
 
+class Links:
+    """`n` ssh tunnels (`Tunnel`, each its own socket and TCP connection) behind this process's one socket: each new
+    Docker connection goes to the link with the fewest open connections (ties: the next in turn), or to the next one if
+    it refuses (a link reopening). Bytes are piped both ways untouched, half-closes included (`docker run` half-closes
+    once its request is sent, then reads the output), by an asyncio loop in a daemon thread.
+    Why: on a link with a long round trip and some loss, one TCP connection is held to a small congestion window, and
+    every try of a worker waits behind the others' output on it. 2026-11-15, box -> Docker VM at ~290 ms: one
+    connection ~130 KB/s, 4 together ~470 KB/s, 8 together ~1.3 MB/s.
+    Same face as `Tunnel` for Slots, images and the agent loop: sock, ensure, opens (any link reopened: a try that saw
+    it change is left out, as with one tunnel), alive (the balancer and every link up), close."""
+
+    def __init__(self, host: str, n: int, **kw):
+        self.host, self.sock = host, socket_path(host)
+        base = self.sock.removesuffix(".sock")
+        self.links = [Tunnel(host, sock=f"{base}.l{i}.sock", **kw) for i in range(n)]
+        self.conns = [0] * n
+        self.turn = 0
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.server = None
+        self.thread: threading.Thread | None = None
+        self.live: set = set()     # strong references to running handlers (tcp_balance.py: GC'd mid-copy otherwise)
+        self.lock = threading.Lock()
+        atexit.register(self.close)
+
+    @property
+    def opens(self) -> int:
+        return sum(t.opens for t in self.links)
+
+    def alive(self) -> bool:
+        return self.thread is not None and self.thread.is_alive() and all(t.alive() for t in self.links)
+
+    def ensure(self) -> None:
+        """Each link checked and (re)opened as `Tunnel.ensure` does, then the balancer started if it is not up. Raises
+        only if no link opens: a link that cannot open now is retried by its own keeper."""
+        errors = []
+        for t in self.links:
+            try:
+                t.ensure()
+            except Exception as e:
+                errors.append(e)
+        if len(errors) == len(self.links):
+            raise errors[0]
+        for e in errors:
+            log.warning("verl_ext sandbox: one tunnel link to %s did not open: %r", self.host, e)
+        with self.lock:
+            if self.thread is None or not self.thread.is_alive():
+                self.start()
+
+    def start(self) -> None:
+        ready = threading.Event()
+
+        def run():
+            self.loop = asyncio.new_event_loop()
+            if os.path.exists(self.sock):
+                os.unlink(self.sock)
+            self.server = self.loop.run_until_complete(asyncio.start_unix_server(self.handle, path=self.sock))
+            ready.set()
+            self.loop.run_forever()
+
+        self.thread = threading.Thread(target=run, daemon=True, name=f"links-{self.host}")
+        self.thread.start()
+        if not ready.wait(30):
+            raise RuntimeError(f"the tunnel balancer for {self.host} did not start at {self.sock}")
+        log.warning("verl_ext sandbox: %d ssh tunnels to %s's Docker behind %s", len(self.links), self.host, self.sock)
+
+    def ranked(self) -> list[int]:
+        n = len(self.links)
+        order = [(self.turn + i) % n for i in range(n)]
+        self.turn = (self.turn + 1) % n
+        return sorted(order, key=lambda i: self.conns[i])     # stable: ties keep the turn order
+
+    async def handle(self, cr, cw) -> None:
+        me = asyncio.current_task()
+        self.live.add(me)
+        try:
+            await self.connect(cr, cw)
+        finally:
+            self.live.discard(me)
+
+    async def connect(self, cr, cw) -> None:
+        for i in self.ranked():
+            try:
+                br, bw = await asyncio.open_unix_connection(self.links[i].sock)
+                break
+            except OSError:
+                continue
+        else:
+            cw.close()
+            return
+        self.conns[i] += 1
+        try:
+            await asyncio.gather(pipe(cr, bw, cw), pipe(br, cw, bw))
+        finally:
+            for w in (bw, cw):
+                w.close()
+            self.conns[i] -= 1
+
+    def close(self) -> None:
+        """At exit: stop the balancer and every link, remove the socket."""
+        if self.loop is not None and self.loop.is_running():
+            def stop():
+                for task in list(self.live):
+                    task.cancel()
+                self.loop.call_later(0.1, self.loop.stop)
+            self.loop.call_soon_threadsafe(stop)
+            self.thread.join(5)
+        for t in self.links:
+            t.close()
+        if os.path.exists(self.sock):
+            os.unlink(self.sock)
+
+
+async def pipe(reader, writer, other) -> None:
+    """Copy until EOF, then pass the EOF on as a half-close (the other direction stays open). An error (a reset, a
+    link gone) closes both directions, so the other one cannot wait forever. As kits/swe-agent/remote/tcp_balance.py."""
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+        if writer.can_write_eof():
+            writer.write_eof()
+    except Exception:
+        writer.close()
+        other.close()
+
+
+def make_tunnel(host: str | None, links: int = 1):
+    """No host: None (this machine's Docker). One link: a `Tunnel` at this process's socket. More: `Links`."""
+    if not host:
+        return None
+    return Tunnel(host) if links <= 1 else Links(host, links)
+
+
 class Slots:
     """async with slots: one container slot, once the Docker host has its free RAM and disk floors (and, with a
     remote host, this machine its free RAM floor: the harness runs here), and Docker answers through the tunnel.
@@ -261,7 +415,7 @@ class Slots:
     machine); harness_ram_gb: what its harness takes here when the host is remote."""
 
     def __init__(self, n: int, ram_free_gb: float, disk_free_gb: float, host: str | None = None,
-                 tunnel: Tunnel | None = None, check_s: float = 10, try_ram_gb: float = 0.0,
+                 tunnel: Tunnel | Links | None = None, check_s: float = 10, try_ram_gb: float = 0.0,
                  local_ram_free_gb: float = 0.0, harness_ram_gb: float = 0.0, wait_max_s: float = 1800,
                  log_every_s: float = 60):
         self.sem = asyncio.Semaphore(max(1, n))
@@ -277,7 +431,7 @@ class Slots:
         workers = max(1, int(config.actor_rollout_ref.rollout.agent.num_workers))
         host = sb.get("host")
         return cls(int(sb.slots) // workers, float(sb.ram_free_gb), float(sb.disk_free_gb), host,
-                   Tunnel(host) if host else None, try_ram_gb=float(sb.try_ram_gb),
+                   make_tunnel(host, int(sb.get("tunnel_links", 1))), try_ram_gb=float(sb.try_ram_gb),
                    local_ram_free_gb=float(sb.get("local_ram_free_gb", 0)),
                    harness_ram_gb=float(sb.get("harness_ram_gb", 0)), wait_max_s=float(sb.wait_max_s))
 
