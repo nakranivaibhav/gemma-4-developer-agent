@@ -1,0 +1,9 @@
+# analysis/train_cut: the train tasks as one table, and a Kaggle-shaped cut of them
+
+| file | what it does |
+|---|---|
+| `pool.py` | every train task that is ready to use (judged fair, repo not a test repo, PR-form text on hand) as `runs/analysis/train_cut/pool.csv`, and the judged train set with two additions as `data/outside/relevant_judged_v3/` |
+| `kaggle_target.py` | Kaggle's 119 sample tasks on the same measures, counts only, as `runs/analysis/train_cut/kaggle_target.json` |
+| `cut.py` | the cut of 1,000 to 1,200 tasks picked to match Kaggle's profile (`runs/analysis/train_cut/cut_v1.*`) |
+
+`runs/` and `data/` are local only. Run each script with `python3 -I <script> <main checkout>`.
