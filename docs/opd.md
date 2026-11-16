@@ -610,3 +610,6 @@ Plan:
   179 of 306 unsolved outside tries that edited the right file, a name the gold patch relies on (a helper, constant,
   exception) was never shown to the model, and in 124 of those it lives in the gold-patch files. Round 9 therefore
   also gets a one-command outline of the file before its first edit (now three coupled changes against round 1).
+- 00:14Z: round 8 final (`e4b_pe_r8`, bundle prompt at temperature 0.2): 21.0% (84 of 400; Kaggle 58 of 238, outside
+  26 of 162) against 83 of 400 at 0.7; paired +0.2 points, P(better) 0.53. No measured difference; the sampler
+  stays at 0.7.
