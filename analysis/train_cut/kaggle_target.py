@@ -13,8 +13,10 @@ import csv
 import glob
 import json
 import statistics as S
+import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # for python3 -I
 from pool import fix_shape
 
 M = sys.argv[1]
@@ -43,7 +45,7 @@ def main():
     for t in tasks:
         i = t["instance_id"]
         files, hunks = fix_shape(t["patch"])
-        text = t["problem_statement"]
+        text = t["problem_statement"].split("\nRequirements:")[0]     # Kaggle's own text: 35 of our copies end with a note of ours
         recs.append(dict(lab[i], size_bin=rows[i]["size_bin"], files=files, hunks=hunks, words=len(text.split()), code_block=int("```" in text),
                          vague=int(lab[i]["location_given"] in ("none", "behaviour_only") and lab[i]["fix_spec"] == "vague"),
                          small=int(rows[i]["size_bin"] in SMALL)))

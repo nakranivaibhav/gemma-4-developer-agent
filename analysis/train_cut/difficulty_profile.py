@@ -13,8 +13,10 @@ import glob
 import json
 import re
 import statistics as S
+import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # for python3 -I
 from pool import fix_shape
 
 M = sys.argv[1]
@@ -90,7 +92,7 @@ def main():
         if i in krows:
             files, hunks = fix_shape(t["patch"])
             kag.append(dict(kl[i], id=i, difficulty=int(kl[i]["difficulty"]), old=int(old[i]), tok=int(krows[i]["tok_added"] or 0), files=files,
-                            hunks=hunks, words=len(t["problem_statement"].split()), tests=0))
+                            hunks=hunks, words=len(t["problem_statement"].split("\nRequirements:")[0].split()), tests=0))
     show("KAGGLE: the 119 sample tasks, same labeller (tests to pass not counted here)", kag)
 
     # --- which features split 4-5 from 3 on train

@@ -17,7 +17,8 @@ Additions to relevant_judged_v2 -> relevant_judged_v3:
   step 2   fair tasks whose PR text gives no place for the change and a vague spec, at most --cap a repo
 
 usage: python3 -I analysis/train_cut/pool.py <main checkout> [--cap 30]
-writes <main>/runs/analysis/train_cut/pool.csv, <main>/data/outside/relevant_judged_v3/ and prints the counts.
+writes <main>/runs/analysis/train_cut/pool.csv and pool.jsonl (the rows), <main>/data/outside/relevant_judged_v3/
+and prints the counts.
 """
 import argparse
 import collections as C
@@ -134,6 +135,9 @@ def main():
         w = csv.DictWriter(f, COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(sorted(pool.values(), key=lambda p: p["id"]))
+    with open(out + "pool.jsonl", "w") as f:        # the same tasks as rows, with the text each one is shown with
+        for p in sorted(pool.values(), key=lambda p: p["id"]):
+            f.write(json.dumps(p["row"]) + "\n")
     v3 = M + "/data/outside/relevant_judged_v3/"
     os.makedirs(v3, exist_ok=True)
     keep = [p for p in pool.values() if p["in_v3"]]
