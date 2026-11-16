@@ -5,6 +5,15 @@ appear only as counts. Numbers come from analysis/test_v5/ (build.py, freeze.py,
 -->
 # test_v5: a test set meant to read closer to the leaderboard
 
+## Correction (2026-11-16): two labellers
+The Kaggle difficulty mix used below (13% / 26% / 26% / 21% / 13%) comes from an older labelling pass
+(`results/task_map/labels.jsonl`). The outside and train tasks were labelled by another labeller
+(`training/judge/triage_prompt.md`). That labeller, run on the same 119 Kaggle tasks (`runs/judge/triage_v2_cal`),
+gives 29% / 33% / 19% / 14% / 4%: about one level lower (71 tasks lower, 3 higher). So on one scale Kaggle is 38% at
+difficulty 3-5 and 18% at 4-5, and the outside lane below (61% at 3-5) is harder than Kaggle by label, not equal to it.
+The per-difficulty solve rates in the first table also use the older labels for the Kaggle column. Numbers:
+`analysis/train_cut/difficulty_profile.py`. The lane has no score yet; its mix is open for a rebalance.
+
 ## Why a new set
 - Every submission scored a quarter to under half of its local number on the public leaderboard (base E4B + prompt:
   about 0.22 locally, 0.06 on the LB).
