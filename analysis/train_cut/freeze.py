@@ -1,4 +1,4 @@
-"""Freeze the two train sets as they are on disk: relevant_judged_v3 (the big set) and cut_v1 (the small set).
+"""Freeze the two train sets as they are on disk: train_v4 (the big set) and train_small_v4 (the small set).
 
 Checks first, and stops on any failure:
   - ids and rows agree, no id twice;
@@ -17,8 +17,8 @@ import json
 import shutil
 import sys
 
-SETS = {"relevant_judged_v3": ("relevant_judged_v3.jsonl", "relevant_judged_v3.ids", "added.tsv"),
-        "cut_v1": ("cut_v1.jsonl", "cut_v1.ids")}
+SETS = {"train_v4": ("train_v4.jsonl", "train_v4.ids", "added.tsv"),
+        "train_small_v4": ("train_small_v4.jsonl", "train_small_v4.ids")}
 
 
 def sha(path):
@@ -49,14 +49,14 @@ def main():
         assert not [r for r in rows if r["repo"] in test_repos], "%s: a row comes from a test repo" % name
         assert not [r for r in rows if base(r["instance_id"]) in test_ids], "%s: a row is a test task" % name
         ids_of[name] = set(ids)
-    assert ids_of["cut_v1"] <= ids_of["relevant_judged_v3"], "the cut is not inside the big set"
+    assert ids_of["train_small_v4"] <= ids_of["train_v4"], "the cut is not inside the big set"
 
     for name, files in SETS.items():
         rows = [json.loads(l) for l in open(D + name + "/" + name + ".jsonl")]
         diff = C.Counter(table[r["instance_id"]]["difficulty"] if r["instance_id"] in table else "not in the table" for r in rows)
         info = {"name": name, "frozen": when, "tasks": len(rows), "repos": len({r["repo"] for r in rows}),
                 "difficulty": dict(sorted(diff.items())),
-                "built_by": "analysis/train_cut/pool.py --cap 30" if name == "relevant_judged_v3" else "analysis/train_cut/cut.py --n 1100 --cap 4",
+                "built_by": "analysis/train_cut/pool.py --cap 30" if name == "train_v4" else "analysis/train_cut/cut.py --n 1100 --cap 4",
                 "test_set": {"name": "test_v5", "frozen": test["frozen"]},
                 "rules": "every task judged fair; no test_v5 task and no task of a repo of its outside lane; the 50 Kaggle sample tasks "
                          "listed for train are not in (kept as a reserve); every text is the fair text (author's, note folded in, or written)",
@@ -64,9 +64,9 @@ def main():
         json.dump(info, open(D + name + "/FROZEN.json", "w"), indent=1)
         print("%s frozen %s: %d tasks, %d repos, difficulty %s, ids sha256 %s" % (
             name, when, info["tasks"], info["repos"], info["difficulty"], info["files"][name + ".ids"][:16]))
-    shutil.copy(D + "relevant_judged_v3/relevant_judged_v3.ids", "tasks/test_v5_lists/train_relevant_judged_v3.ids")
-    shutil.copy(D + "cut_v1/cut_v1.ids", "tasks/test_v5_lists/train_cut_v1.ids")
-    shutil.copy(D + "relevant_judged_v3/added.tsv", "tasks/test_v5_lists/train_added_v3.tsv")
+    shutil.copy(D + "train_v4/train_v4.ids", "tasks/test_v5_lists/train_v4.ids")
+    shutil.copy(D + "train_small_v4/train_small_v4.ids", "tasks/test_v5_lists/train_small_v4.ids")
+    shutil.copy(D + "train_v4/added.tsv", "tasks/test_v5_lists/train_v4_added.tsv")
 
 
 if __name__ == "__main__":

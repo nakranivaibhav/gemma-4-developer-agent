@@ -1,4 +1,4 @@
-"""A train set of about 1,100 tasks, cut from the judged train set (relevant_judged_v3), whose mix is as close as
+"""A train set of about 1,100 tasks, cut from the judged train set (train_v4), whose mix is as close as
 that set allows to Kaggle's 119 sample tasks. It is a subset of the judged set, so a run on the cut against a run on
 the whole set compares the selection and nothing else.
 
@@ -18,11 +18,11 @@ is the task that is closest on the other measures.
 Ties go to: a task made after Gemma 4's training data ends, the repo with the fewest picks so far, the author's
 own text before a folded or written one, then the id. A repo gives at most --cap tasks of difficulty 1-3; its
 difficulty 4-5 tasks are not limited, because the judged set has only about 200 of them.
-Left out before picking: tasks outside relevant_judged_v3, tasks of the same kind as a Kaggle task kept as test,
+Left out before picking: tasks outside train_v4, tasks of the same kind as a Kaggle task kept as test,
 and fixes with no source file.
 teacher_solved, same_kind and what earlier runs used play no part in the pick.
 
-usage: python3 -I analysis/train_cut/cut.py <main checkout> [--n 1100] [--cap 4] [--name cut_v1]
+usage: python3 -I analysis/train_cut/cut.py <main checkout> [--n 1100] [--cap 4] [--name train_small_v4]
 writes <main>/data/outside/<name>/<name>.ids and <name>.jsonl (the task rows, from pool.jsonl),
 <main>/runs/analysis/train_cut/<name>.csv (the table's rows + pick + why) and prints the match.
 """
@@ -109,7 +109,7 @@ def main():
     ap.add_argument("main")
     ap.add_argument("--n", type=int, default=1100)
     ap.add_argument("--cap", type=int, default=4)
-    ap.add_argument("--name", default="cut_v1")
+    ap.add_argument("--name", default="train_small_v4")
     a = ap.parse_args()
     if os.path.exists("%s/data/outside/%s/FROZEN.json" % (a.main, a.name)):
         raise SystemExit("%s is frozen (freeze.py); pick another --name for a new cut" % a.name)

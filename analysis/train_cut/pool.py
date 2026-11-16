@@ -11,13 +11,13 @@ same_kind: the judge called the task the same kind of change as a Kaggle sample 
 of the 69 Kaggle tasks kept in test_v5. The table has no task text. Labels are the PR row's (tasks/train_v3.csv); a written text has its issue row's labels.
 Fix measures (files, hunks) leave out test and doc files.
 
-Additions to relevant_judged_v2 -> relevant_judged_v3:
+Additions to relevant_judged_v2 -> train_v4:
   step 1   fair difficulty 3-5 tasks left out only by the 20-a-repo limit, sqlglot left out; and the
            difficulty 3-5 tasks whose written text was judged fair
   step 2   fair tasks whose PR text gives no place for the change and a vague spec, at most --cap a repo
 
 usage: python3 -I analysis/train_cut/pool.py <main checkout> [--cap 30]
-writes <main>/runs/analysis/train_cut/pool.csv and pool.jsonl (the rows), <main>/data/outside/relevant_judged_v3/
+writes <main>/runs/analysis/train_cut/pool.csv and pool.jsonl (the rows), <main>/data/outside/train_v4/
 and prints the counts.
 """
 import argparse
@@ -61,8 +61,8 @@ def main():
     ap.add_argument("main")
     ap.add_argument("--cap", type=int, default=30)
     a = ap.parse_args()
-    if os.path.exists(a.main + "/data/outside/relevant_judged_v3/FROZEN.json"):
-        raise SystemExit("relevant_judged_v3 is frozen (freeze.py); this script builds it, so it does not run. A new set needs a new name")
+    if os.path.exists(a.main + "/data/outside/train_v4/FROZEN.json"):
+        raise SystemExit("train_v4 is frozen (freeze.py); this script builds it, so it does not run. A new set needs a new name")
     M = a.main
     labels = {r["id"]: r for r in csv.DictReader(open(M + "/tasks/train_v3.csv"))}
     rows = {}
@@ -140,15 +140,15 @@ def main():
     with open(out + "pool.jsonl", "w") as f:        # the same tasks as rows, with the text each one is shown with
         for p in sorted(pool.values(), key=lambda p: p["id"]):
             f.write(json.dumps(p["row"]) + "\n")
-    v3 = M + "/data/outside/relevant_judged_v3/"
+    v3 = M + "/data/outside/train_v4/"
     os.makedirs(v3, exist_ok=True)
     keep = [p for p in pool.values() if p["in_v3"]]
     # v2 rows that are no longer in the table stay in the set as they are
     extra = [t for b, t in v2.items() if b not in pool]
-    with open(v3 + "relevant_judged_v3.jsonl", "w") as f:
+    with open(v3 + "train_v4.jsonl", "w") as f:
         for t in [p["row"] for p in keep] + extra:
             f.write(json.dumps(t) + "\n")
-    open(v3 + "relevant_judged_v3.ids", "w").write("".join(t["instance_id"] + "\n" for t in [p["row"] for p in keep] + extra))
+    open(v3 + "train_v4.ids", "w").write("".join(t["instance_id"] + "\n" for t in [p["row"] for p in keep] + extra))
     open(v3 + "added.tsv", "w").write("".join("%s\t%s\n" % (p["id"], p["added_by"]) for p in keep if p["added_by"]))
 
     def mix(ps):
@@ -163,7 +163,7 @@ def main():
     print("  fair but no text yet:", dict(needs), "| v2 rows not in the table (kept as they are):", len(extra))
     print("  difficulty 1 to 5: %s | no place + vague spec: %d" % (mix(ps), vague_n(ps)))
     for name, sel in (("relevant_judged_v2", [p for p in ps if p["in_v2"]]), ("step 1", [p for p in ps if p["added_by"] == "step 1"]),
-                      ("step 2", [p for p in ps if p["added_by"] == "step 2"]), ("relevant_judged_v3", keep)):
+                      ("step 2", [p for p in ps if p["added_by"] == "step 2"]), ("train_v4", keep)):
         small = sum(p["size_bin"] in ("<=50", "51-200") for p in sel)
         print("%-20s %5d tasks | difficulty %s | no place + vague spec %4d | fix of 200 tokens or less %4d | text %s" % (
             name, len(sel), mix(sel), vague_n(sel), small, dict(C.Counter(p["text"] for p in sel))))

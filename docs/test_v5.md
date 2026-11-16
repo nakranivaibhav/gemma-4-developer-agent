@@ -64,12 +64,12 @@ score yet.
 - `data/outside/test_v5/train_drop.ids`: the 884 train_v3 rows (563 tasks) of the 121 test repos.
 - `data/outside/test_v5/sft_drop.ids`: 187 tasks of those repos that have rows in some SFT training file.
 - `data/outside/relevant_judged_v2/relevant_judged_v2.{jsonl,ids}`: the judged train set after the change.
-- `data/outside/relevant_judged_v3/` and `data/outside/cut_v1/`: the two train sets, frozen 2026-11-16T13:21Z on the
+- `data/outside/train_v4/` and `data/outside/train_small_v4/`: the two train sets, frozen 2026-11-16T13:21Z on the
   user's word, each with a `FROZEN.json` of file hashes (`analysis/train_cut/freeze.py`). The big set has 2,935 tasks
   in 1,220 repos (difficulty 641 / 984 / 1,092 / 191 / 12, plus 15 older rows kept as they were). The cut has 1,100
   of those tasks in 809 repos (330 / 385 / 225 / 148 / 12). Neither holds a test_v5 task or a task of a test repo.
   The 50 Kaggle tasks listed for train are not in; they stay a reserve. Tracked id lists:
-  `tasks/test_v5_lists/train_relevant_judged_v3.ids` and `train_cut_v1.ids`.
+  `tasks/test_v5_lists/train_v4.ids` and `train_small_v4.ids`.
 
 ## The train set after
 
@@ -86,7 +86,7 @@ score yet.
 - The user decided on 2026-11-16 to keep the train tasks marked "same kind" as a kept Kaggle test task.
 
 ## What each pipeline has to change
-*Updated 2026-11-16 after the train sets were frozen: the train sets are now `relevant_judged_v3` and `cut_v1`, and
+*Updated 2026-11-16 after the train sets were frozen: the train sets are now `train_v4` and `train_small_v4`, and
 the 50 Kaggle tasks are a reserve, in neither set. Where this section says `relevant_judged_v2` plus the 50 Kaggle
 tasks, read one of those two sets. The current picture is in [splits.md](splits.md).*
 

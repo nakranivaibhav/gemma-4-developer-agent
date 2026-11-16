@@ -9,7 +9,7 @@ Three sources, cheapest first:
   new      a fair task that has no PR text yet: one is written, vague from the start
 
 Counts only. Writes the rewrite candidates to <main>/runs/analysis/train_cut/vague_candidates.csv.
-usage: python3 -I analysis/train_cut/vague_scan.py <main checkout> [--name cut_v1] [--cap 4]
+usage: python3 -I analysis/train_cut/vague_scan.py <main checkout> [--name train_small_v4] [--cap 4]
 """
 import argparse
 import collections as C
@@ -52,7 +52,7 @@ def show_need(name, n, target):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("main")
-    ap.add_argument("--name", default="cut_v1")
+    ap.add_argument("--name", default="train_small_v4")
     ap.add_argument("--cap", type=int, default=4)
     a = ap.parse_args()
     W = a.main + "/runs/analysis/train_cut/"
@@ -75,7 +75,7 @@ def main():
         if int(r["files"]) == 0:
             return "fix touches no source file"
         if r["in_v3"] != "1":
-            return "not in relevant_judged_v3"
+            return "not in train_v4"
         if per_repo[r["repo"]] >= a.cap:
             return "its repo has %d tasks in the cut" % a.cap
         return "free to take (the pick chose another task)"

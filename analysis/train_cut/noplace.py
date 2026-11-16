@@ -223,7 +223,7 @@ if __name__ == "__main__":
     ap.add_argument("main")
     ap.add_argument("--run", required=True)
     ap.add_argument("--stage", choices=["inputs", "write", "check", "export", "report"], required=True)
-    ap.add_argument("--cut", default="cut_v1")
+    ap.add_argument("--cut", default="train_small_v4")
     ap.add_argument("--difficulty", default="45")
     ap.add_argument("--tamper", choices=["add", "rename"])
     ap.add_argument("--keys-file")

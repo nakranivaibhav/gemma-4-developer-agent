@@ -11,8 +11,13 @@ and the build scripts refuse to run again.
 | set | what it is for | tasks | repos | folder |
 |---|---|---|---|---|
 | `test_v5` | scoring every model and prompt | 199 | 121 (outside part) | `data/outside/test_v5/` |
-| `relevant_judged_v3` | the big train set | 2,935 | 1,220 | `data/outside/relevant_judged_v3/` |
-| `cut_v1` | the small train set, picked from the big one | 1,100 | 809 | `data/outside/cut_v1/` |
+| `train_v4` | the big train set | 2,935 | 1,220 | `data/outside/train_v4/` |
+| `train_small_v4` | the small train set, picked from the big one | 1,100 | 809 | `data/outside/train_small_v4/` |
+
+Names: `train_v1` to `train_v3` are the older, unfiltered task pools and are not train sets to use now. Until
+2026-11-16 the two sets here were called `relevant_judged_v3` (now `train_v4`) and `cut_v1` (now
+`train_small_v4`); the journal uses the old names before that date. The small set carries the big set's number
+because it is cut from it.
 
 ## Test: `test_v5`
 
@@ -22,7 +27,7 @@ and the build scripts refuse to run again.
 - Difficulty of the outside tasks, level 1 to 5: 38 / 43 / 35 / 13 / 1.
 - It has no scores yet. The first ones are base E4B and base 31B, whose leaderboard scores we know (0.06 and 0.10).
 
-## Train: `relevant_judged_v3` (big) and `cut_v1` (small)
+## Train: `train_v4` (big) and `train_small_v4` (small)
 
 - Every task was judged fair: the text gives enough to pass the hidden tests.
 - Difficulty, level 1 to 5:
@@ -41,7 +46,7 @@ and the build scripts refuse to run again.
 
 ## What a training session has to do
 
-1. Train only from `relevant_judged_v3` or `cut_v1`.
+1. Train only from `train_v4` or `train_small_v4`.
 2. Remove old rows that are now test tasks or from test repos: `data/outside/test_v5/train_drop.ids` for RL and OPD
    task lists, `data/outside/test_v5/sft_drop.ids` for SFT data (187 tasks).
 3. Score on `test_v5`. Do not use test_v4 or dev200 for new decisions.
@@ -50,7 +55,7 @@ and the build scripts refuse to run again.
 ## Where the lists are in git
 
 `data/` is not in git. Tracked copies of the id lists are in `tasks/test_v5_lists/`:
-`train_relevant_judged_v3.ids`, `train_cut_v1.ids`, `kaggle_to_train.ids` (the reserve) and `train_drop_repos.txt` (the test repos).
+`train_v4.ids`, `train_small_v4.ids`, `kaggle_to_train.ids` (the reserve) and `train_drop_repos.txt` (the test repos).
 `tasks/test_v5.csv` has one row per test task.
 
 More detail: [test_v5.md](test_v5.md) for the test set, `analysis/train_cut/README.md` for the train sets.
