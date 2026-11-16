@@ -19,6 +19,8 @@
 #   EXPECT (required): trained | zero | base - what the eval claims to measure. training/verl_ext/env/adapter_guard.py
 #   checks it three times (adapter weights before the server, the server's model list, every captured request after)
 #   and fails the eval on any mismatch: a zero-init LoRA is the base model, so "an adapter is loaded" is not enough.
+#   TEST: the test set, a folder of data/outside (default test_v4 through box_eval.py; any other, e.g. TEST=test_v5,
+#   through training/verl_ext/env/test_eval.py, which runs box_eval.py on that set's files).
 #   To eval a training checkpoint: an agent folder whose adapters/main_lora holds that checkpoint, EXPECT=trained.
 # -> runs/rl/<name>/eval_p0000/eval.json (copied back from the VM in dock mode) and a CLOCK_EVAL done line.
 set -uo pipefail
@@ -29,6 +31,8 @@ $GUARD files "$AGENT" "${EXPECT:-unset}" || exit 1
 [ "$EXPECT" = base ] && export ENABLE_LORA=0
 WHERE=${WHERE:-dock}; DOCK=${DOCK:-gm-dock}; NTUN=${NTUN:-8}
 export CONC=${CONC:-16} LANES=${LANES:-kaggle} OUTSIDE_NO_GRAPH=1
+EVALPY=kits/swe-agent/remote/box_eval.py
+[ "${TEST:-test_v4}" = test_v4 ] || { export TEST; EVALPY=training/verl_ext/env/test_eval.py; }
 mkdir -p runs/logs
 say() { echo "CLOCK_EVAL $(date -u +%FT%H:%MZ) $*"; }
 R() { ssh -o BatchMode=yes -o ConnectTimeout=30 "$DOCK" "$@"; }
@@ -73,7 +77,7 @@ AD=; [ -d "$AGENT/adapters/main_lora" ] && AD=$AGENT/adapters/main_lora
 if [ "$WHERE" = box ]; then
   say "eval $NAME on the box, lanes $LANES, $CONC at once"
   DOCKER_HOST=tcp://127.0.0.1:$DPORT DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL \
-    uv run python kits/swe-agent/remote/box_eval.py "$AGENT" "$MODEL" "$NAME" $AD
+    uv run python $EVALPY "$AGENT" "$MODEL" "$NAME" $AD
   rc=$?
   $GUARD capture "$AGENT" runs/rl_"$NAME"_*/requests.jsonl.gz || rc=1
   say "done exit $rc $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" 2>/dev/null | tail -1 | cut -c1-300)"
@@ -94,15 +98,15 @@ up=0
 for _ in $(seq 30); do R "curl -s -m 5 127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && { up=1; break; }; sleep 10; done
 [ "$up" = 1 ] || { say "$DOCK cannot reach the server through the reverse tunnel"; exit 1; }
 
-say "eval $NAME on $DOCK, lanes $LANES, $CONC at once"
+say "eval $NAME on $DOCK, test ${TEST:-test_v4}, lanes $LANES, $CONC at once"
 PASS="LANES='$LANES' CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT"
 PASS="$PASS MODEL_DIR=$MODEL ${ENABLE_LORA:+ENABLE_LORA=$ENABLE_LORA} ${KAGGLE_IDS:+KAGGLE_IDS=$KAGGLE_IDS}"
 PASS="$PASS ${KAGGLE_CLOCK:+KAGGLE_CLOCK=$KAGGLE_CLOCK} ${KAGGLE_CLOCK_SPEED:+KAGGLE_CLOCK_SPEED=$KAGGLE_CLOCK_SPEED}"
 # CHUNK_GB: outside images per chunk (box_eval.py). With every image already on the VM, a large value runs one chunk.
-PASS="$PASS ${CHUNK_GB:+CHUNK_GB=$CHUNK_GB}"
+PASS="$PASS ${CHUNK_GB:+CHUNK_GB=$CHUNK_GB} ${TEST:+TEST=$TEST}"
 R "cd /root/gm && mkdir -p runs/logs && rm -f /tmp/$NAME.done && $PASS setsid -f nohup envs/harness/bin/python \
   tools/run_with_watchdog.py --log runs/logs/$NAME.log --marker /tmp/$NAME.done --idle-seconds 14400 -- \
-  envs/harness/bin/python kits/swe-agent/remote/box_eval.py $AGENT $MODEL $NAME $AD > /dev/null 2>&1 < /dev/null" \
+  envs/harness/bin/python $EVALPY $AGENT $MODEL $NAME $AD > /dev/null 2>&1 < /dev/null" \
   || { say "could not start the eval on $DOCK"; exit 1; }
 until R "test -f /tmp/$NAME.done" 2>/dev/null; do sleep 60; done
 
