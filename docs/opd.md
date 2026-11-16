@@ -635,3 +635,9 @@ Plan:
   against 7%) but not two-file edits (44 against 47 tries). Thinking tokens measured: the 4096 budget binds in under
   1% of calls. Running next: the start prompt in this lane (for a paired bundle-vs-start number), then a thinking
   budget of 1024.
+- 05:14Z: start prompt in this lane: 21.0% (84 of 400; Kaggle 57 of 238, outside 27 of 162). The bundle prompt is +0.4
+  points against it (P(better) 0.58): not told apart. The user stopped the prompt loop; the thinking-budget arm was
+  built and not run. Plain report: `docs/pe_report.md`.
+- 05:22Z: teardown on the user's word: run data copied to `runs/pe_vm/` (12 GB, verified), then both of this session's
+  Vast instances destroyed (Docker VM and the stopped 4x5090 box). Nothing is running; OPD run 2 stays paused until
+  the user says otherwise.

@@ -28,7 +28,7 @@ round 11 on.
 
 | round | agent | change | Kaggle | outside | both | paired difference | P(better) | reading |
 |---|---|---|---|---|---|---|---|---|
-| 0 | `e4b_pe_r0` | start prompt (= `rl_start_e4b_merge2`) | 57 of 238 | running | - | Kaggle +0.0 for the bundle | 0.49 | bundle = start prompt on Kaggle (interim) |
+| 0 | `e4b_pe_r0` | start prompt (= `rl_start_e4b_merge2`) | 57 of 238 | 27 of 162 | 84 of 400 | bundle pooled +0.4 against it | 0.58 | bundle = start prompt (Kaggle +0.0, outside +0.9) |
 | 1 | `e4b_pe_r1` | bundle prompt | 54 of 238 | 29 of 162 | 83 of 400 | reference | - | - |
 | 2 | `e4b_pe_r2` | bundle + `check` skill that runs tests | 46 of 238 | 38 of 162 | 84 of 400 | +0.2 | 0.53 | no difference; lanes disagree (Kaggle -3.4, outside +5.6) |
 | 3, 4 | `e4b_pe_r3`, `r4` | check-skill variants | 25 of 124, 10 of 62 | - | - | - | - | stopped early by me, not readable |
@@ -39,7 +39,7 @@ round 11 on.
 | 9 | `e4b_pe_r9` | bundle + spec list in call 1 + static `check` skill + outline bullet | 54 of 238 | 26 of 162 | 80 of 400 | -0.8 | 0.32 | no difference |
 | 10 | `e4b_pe_r10` | bundle + file outline as a fixed call | 60 of 238 | 28 of 162 | 88 of 400 | +1.2 | 0.71 | step not followed (1 of 399 tries): a second sample of the bundle |
 | 11 | `e4b_pe_r11` | bundle + worked example | 52 of 238 | 36 of 162 | 88 of 400 | +0.6 | 0.63 | no difference; lanes disagree (Kaggle -2.1, outside +4.6) |
-| 12 | `e4b_pe_r12` | bundle, thinking budget 1024 | queued | queued | - | - | - | - |
+| 12 | `e4b_pe_r12` | bundle, thinking budget 1024 | not run | not run | - | - | - | built; the user stopped the loop before it ran |
 
 Pooled at 4 tries per task: bundle prompt (rounds 1 + 10) 171 of 800 against lean prompt (rounds 5 + 7) 146 of 800,
 +3.1 points (90% interval +0.6 to +5.6), P(better) 0.98. The bundle prompt is kept over the lean prompt.
@@ -86,7 +86,8 @@ These are correlations inside one prompt, not effects of a change.
 
 ## Where this leaves the choice of prompt
 
-- Bundle prompt against start prompt: equal on the Kaggle lane so far (23.9% each; round 0 still running).
+- Bundle prompt against start prompt: not told apart (171 of 800 against 84 of 400, +0.4 points, 90% interval -2.2
+  to +2.9). The start prompt stays the E4B start agent.
 - No prompt or skill variant has beaten the bundle prompt beyond what a round resolves.
 - The failure counts above point at what the model writes at the right place (several-hunk fixes, wrong fix at the
   gold lines, names it never looked up) more than at what the prompt tells it to do.
