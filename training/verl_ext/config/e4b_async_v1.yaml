@@ -6,7 +6,7 @@ defaults:
   - model: e4b_qat_lora64
   - topology: separate_2p2
   - sandbox: ec2
-  - tasks: outside_v3_l12
+  - tasks: train_v4               # the big train set (docs/splits.md); the older tasks files no longer load
   - _self_
 hydra:
   searchpath: [pkg://verl.trainer.config]

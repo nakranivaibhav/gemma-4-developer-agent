@@ -1,4 +1,7 @@
 # @package _global_
+# NOT A TRAIN SET SINCE 2026-11-16: it holds tasks from repos of test_v5's outside lane, and the deck refuses to load
+# it (deck.read_pool). Train from tasks/train_v4.yaml or tasks/train_small_v4.yaml (docs/splits.md). Kept as the
+# record of the runs that used it.
 data:
   train_files: training/rl/pools/outside_train_v3_v1_l12.txt   # read by our deck dataset (D1)
   val_files: ${data.train_files}   # verl builds a val set at start even with validation off (v1 trainer_base.py:719)

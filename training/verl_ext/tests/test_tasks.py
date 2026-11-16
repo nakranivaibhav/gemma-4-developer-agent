@@ -16,7 +16,11 @@ def pool_files(cfg) -> list[str]:
     return [files] if isinstance(files, str) else list(files)
 
 
-@pytest.mark.parametrize("name", OPTIONS["tasks"])
+CURRENT = ["train_v4", "train_small_v4"]                       # the train sets (docs/splits.md, frozen 2026-11-16)
+OLD = sorted(set(OPTIONS["tasks"]) - set(CURRENT))             # sets of earlier runs: tasks from test_v5's repos
+
+
+@pytest.mark.parametrize("name", CURRENT)
 def test_pool_is_train_only(name):
     cfg = compose([f"tasks={name}"])
     ids = [t for f in pool_files(cfg) for t in S.read_ids(ROOT / f)]
@@ -24,6 +28,21 @@ def test_pool_is_train_only(name):
     S.check_outside_train_only(ids)               # no outside test task, no test repo, no holdout-like repo
     assert not set(ids) & S.kaggle_test_ids()     # no Kaggle test task
     assert cfg.ext.tasks.kaggle_frac == 0         # every Kaggle task is test since test_v4 (2026-11-06)
+
+
+@pytest.mark.parametrize("name", OLD)
+def test_an_old_set_does_not_load(name):
+    """Every tasks file from before test_v5 holds tasks of a test_v5 repo (some are test tasks themselves): the
+    check refuses its list, and so does the deck a run builds from it."""
+    cfg = compose([f"tasks={name}"])
+    with pytest.raises(ValueError, match="outside train candidates include"):
+        S.check_outside_train_only([t for f in pool_files(cfg) for t in S.read_ids(ROOT / f)])
+    with pytest.raises(ValueError, match="outside train candidates include"):
+        deck([f"tasks={name}"])
+
+
+def test_the_default_set_is_train_v4():
+    assert compose().data.train_files == "tasks/test_v5_lists/train_v4.ids"
 
 
 def pool() -> list[str]:
@@ -184,8 +203,8 @@ def test_a_run_longer_than_the_list_starts_again_from_its_beginning(tmp_path):
     from verl.utils.dataset.rl_dataset import collate_fn
 
     f = tmp_path / "pool.txt"
-    f.write_text("\n".join(S.read_ids(ROOT / compose([RELEVANT]).data.train_files)[:5]) + "\n")
-    d, cfg = deck([RELEVANT], files=str(f))
+    f.write_text("\n".join(pool()[:5]) + "\n")
+    d, cfg = deck(files=str(f))
 
     class Trainer:                                    # the two attributes the fetch reads
         def __init__(self):
@@ -204,10 +223,10 @@ def test_a_run_longer_than_the_list_starts_again_from_its_beginning(tmp_path):
     assert deal(again, 4) == d.tasks[2:] + d.tasks[:1]
 
 
-@pytest.mark.parametrize("tasks", ["tasks=relevant_pr_1000", "tasks=relevant_judged"])
+@pytest.mark.parametrize("tasks", ["tasks=train_v4", "tasks=train_small_v4"])
 def test_the_epoch_guard_does_not_end_a_60_step_run(tasks):
-    """verl stops at total_epochs, counted as steps // (tasks // train_batch_size): 8 groups a step over 1,000 tasks
-    is 125 steps an epoch, so 60 steps stay in epoch 0 however often the list is dealt."""
+    """verl stops at total_epochs, counted as steps // (tasks // train_batch_size): 8 groups a step over 1,100 tasks
+    is 137 steps an epoch, so 60 steps stay in epoch 0 however often the list is dealt."""
     cfg = compose([tasks, "data.train_batch_size=8"])
     n = sum(len(S.read_ids(ROOT / f)) for f in pool_files(cfg))
     assert n // cfg.data.train_batch_size * cfg.trainer.total_epochs >= cfg.trainer.total_training_steps == 60
@@ -320,15 +339,66 @@ def test_judged_rows_file_holds_every_task():
     assert all(json.loads(tr.line(t)) == rows[t] for t in list(written)[:5] + ids[:5])
 
 
-def test_judged_config_deals_the_three_files_as_one_list():
-    """One set for every model: the three files shuffled as one list, so the similar and the hard tasks are spread
-    over the deal. Order "blocks" stays an option: block 1 first and as alone, then the similar part, then the hard."""
-    from training.verl_ext.deck import deal_order
+# ------------------------------------------------------------------- the current train sets (docs/splits.md)
+def sha256(path) -> str:
+    import hashlib
 
-    d, cfg = deck([JUDGED])
-    parts = [S.read_ids(ROOT / f) for f in pool_files(cfg)]
-    ids = [t for p in parts for t in p]
-    assert d.tasks == deal_order(ids) and sorted(d.tasks) == sorted(ids) and len(ids) == 2557
-    assert all(set(d.tasks[:200]) & set(p) for p in parts)
-    blocks, _ = deck([JUDGED, "ext.tasks.order=blocks"])
-    assert blocks.tasks == [t for p in parts for t in deal_order(p)]
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("name, n", [("train_v4", 2935), ("train_small_v4", 1100)])
+def test_a_train_set_is_the_frozen_one(name, n):
+    """The list a run deals (tracked in git) and its task file (local) are the frozen files: the hashes of
+    data/outside/<set>/FROZEN.json. One row a task, in the list's order, each with an image, and a try's harness is
+    handed that row by its id."""
+    import json
+
+    from training.verl_ext import sandbox
+
+    cfg = compose([f"tasks={name}"])
+    assert cfg.data.train_files == f"tasks/test_v5_lists/{name}.ids"
+    ids = S.read_ids(ROOT / cfg.data.train_files)
+    frozen = json.loads((ROOT / f"data/outside/{name}/FROZEN.json").read_text())
+    assert frozen["name"] == name and frozen["tasks"] == len(ids) == len(set(ids)) == n
+    assert sha256(ROOT / cfg.data.train_files) == frozen["files"][f"{name}.ids"]
+    path = ROOT / cfg.ext.tasks.outside_jsonl
+    assert sha256(path) == frozen["files"][f"{name}.jsonl"]
+    rows = {r["instance_id"]: r for r in map(json.loads, open(path))}
+    assert list(rows) == ids and all(r["docker_image"] for r in rows.values())
+    assert len({r["docker_image"] for r in rows.values()}) == n                 # one image a task
+    tr = sandbox.TaskRows(path)
+    assert all(json.loads(tr.line(t)) == rows[t] for t in ids[:5] + ids[-5:])
+    d, _ = deck([f"tasks={name}"])
+    assert sorted(d.tasks) == sorted(ids) and d.tasks != ids
+
+
+def test_the_small_set_is_cut_from_the_big_one():
+    """Every task of train_small_v4 is a task of train_v4, with the same row. Neither holds a test_v5 task, a task
+    of a test_v5 repo (tasks/test_v5_lists/train_drop_repos.txt) or a Kaggle reserve task."""
+    import json
+
+    big, small = (S.read_ids(ROOT / f"tasks/test_v5_lists/{n}.ids") for n in CURRENT)
+    assert set(small) < set(big)
+    rows = [{r["instance_id"]: r for r in map(json.loads, open(ROOT / f"data/outside/{n}/{n}.jsonl"))} for n in CURRENT]
+    assert all(rows[1][t] == rows[0][t] for t in small)
+    test_repos = set(S.read_ids(ROOT / "tasks/test_v5_lists/train_drop_repos.txt"))
+    assert len(test_repos) == 121 and not {r["repo"] for r in rows[0].values()} & test_repos
+    test = set(S.read_ids(ROOT / "data/outside/test_v5/test_v5_outside.ids"))
+    base = {t.removesuffix("_pr") for t in test}
+    assert len(test) == 130 and not {t for t in big if t.removesuffix("_pr") in base}
+    assert not set(big) & set(S.read_ids(ROOT / "tasks/test_v5_lists/kaggle_to_train.ids"))
+
+
+@pytest.mark.parametrize("name", CURRENT)
+def test_the_image_list_is_the_runs_own_deal(name):
+    """env/prepull.sh's list (python -m training.verl_ext.images <tasks file>) names the images in the order the
+    run's deck deals their tasks, for a tasks file of its own and for one built on another (train_small_v4)."""
+    import json
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, "-m", "training.verl_ext.images", f"training/verl_ext/config/tasks/{name}.yaml"],
+                         cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+    d, cfg = deck([f"tasks={name}"])
+    image = {r["instance_id"]: r["docker_image"] for r in map(json.loads, open(ROOT / cfg.ext.tasks.outside_jsonl))}
+    assert out == [image[t] for t in d.tasks]

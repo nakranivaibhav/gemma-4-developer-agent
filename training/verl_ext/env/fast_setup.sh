@@ -16,9 +16,10 @@
 #   3. the GPUs are listed. The Docker host is wired after this by kits/swe-agent/remote/dock_setup.sh (pair_setup.sh
 #      runs both).
 # usage: bash training/verl_ext/env/fast_setup.sh <user@host> <ssh port>        env SSH_KEY (default ~/.ssh/vast_rlbox)
-#   env POOL, ROWS: the run's pool files (space-separated) and task file. The judged set (tasks=relevant_judged):
-#   POOL="$(ls training/verl_ext/pools/outside_train_v3_pr_{relevant_fair,similar,hard}.txt)"
-#   ROWS=data/outside/relevant_judged/relevant_judged.jsonl
+#   env POOL, ROWS: the run's pool files (space-separated) and task file. Default: train_v4 (tasks=train_v4, the
+#   config's default). The small set (tasks=train_small_v4): POOL=tasks/test_v5_lists/train_small_v4.ids
+#   ROWS=data/outside/train_small_v4/train_small_v4.jsonl. The test ids of every data/outside/test_v*/ go too: the
+#   deck's train-only check reads them on the box.
 #   env AGENT: the run's start agent folder, default the pe05 one.
 #   env GRAPHS=0: send the rows and test ids only, for a run with OUTSIDE_NO_GRAPH=1 (the 2,161 graph files took
 #   3 min of upload from here).
@@ -29,8 +30,8 @@ HOST=$1; PORT=$2
 cd "$(dirname "$0")/../../.."
 KEY=${SSH_KEY:-$HOME/.ssh/vast_rlbox}
 SSH="ssh -i $KEY -p $PORT -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30"
-POOL=${POOL:-training/rl/pools/outside_train_v3_v1_l12.txt}   # tasks/outside_v3_l12.yaml data.train_files
-ROWS=${ROWS:-data/outside/train_v3/train_v3.jsonl}            # ... ext.tasks.outside_jsonl
+POOL=${POOL:-tasks/test_v5_lists/train_v4.ids}                # tasks/train_v4.yaml data.train_files
+ROWS=${ROWS:-data/outside/train_v4/train_v4.jsonl}            # ... ext.tasks.outside_jsonl
 AGENT=${AGENT:-agents/rl_start_e4b_pe05}
 say() { echo "FAST_SETUP $* $(date -u +%H:%M:%SZ)"; }
 

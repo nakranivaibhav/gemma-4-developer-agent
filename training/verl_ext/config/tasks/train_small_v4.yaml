@@ -1,0 +1,11 @@
+# @package _global_
+# The small train set, train_small_v4 (docs/splits.md, frozen 2026-11-16): 1,100 of train_v4's tasks from 809 repos,
+# with Kaggle's difficulty mix and at most 4 tasks of difficulty 1 to 3 a repo. Every other key is
+# tasks/train_v4.yaml's; the task file is the small set's own (the same rows as the big set's).
+defaults:
+  - train_v4
+data:
+  train_files: tasks/test_v5_lists/train_small_v4.ids
+ext:
+  tasks:
+    outside_jsonl: data/outside/train_small_v4/train_small_v4.jsonl

@@ -9,14 +9,18 @@
 #   2. a reverse tunnel: DOCK's 127.0.0.1:SERVE_PORT -> this box's model server (reopens itself);
 #   3. box_eval.py LANES=kaggle on DOCK, detached under its watchdog (an ssh drop does not end it); wait for its marker;
 #   4. its results (ledger, eval.json, log) come back to the same paths here.
-# The Docker host needs the code (push_code.sh docker), data/outside/test_v4 and the Kaggle snapshots in data/snapshots.
+# The Docker host needs the code (push_code.sh docker), the test set's folder (data/outside/<TEST>) and the Kaggle
+# snapshots in data/snapshots.
 # usage (repo root, on the GPU box): bash kits/swe-agent/remote/dock_kaggle.sh <agent_dir> <adapter_dir> <model_dir> <name>
 #   env DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), KAGGLE_IDS (default: the 119 test tasks),
-#   BWLIMIT (KB/s for the copy, default 500)
+#   BWLIMIT (KB/s for the copy, default 500), TEST (default test_v4; any other set runs through
+#   training/verl_ext/env/test_eval.py, as clock_eval.sh; box_probe.sh passes its own, default test_v5)
 set -uo pipefail
 AGENT=$1; AD=$2; MODEL=$3; NAME=$4
 cd "$(dirname "$0")/../../.."
 DOCK=${DOCK:-gm-dock}; PORT=${SERVE_PORT:-8200}; CONC=${CONC:-32}; BW=${BWLIMIT:-500}
+TEST=${TEST:-test_v4}; EVALPY=kits/swe-agent/remote/box_eval.py
+[ "$TEST" = test_v4 ] || EVALPY=training/verl_ext/env/test_eval.py
 say() { echo "DOCK_KAGGLE $(date -u +%FT%H:%MZ) $*"; }
 R() { ssh -o BatchMode=yes -o ConnectTimeout=30 "$DOCK" "$@"; }
 retry() { for _ in $(seq 10); do "$@" && return 0; sleep 30; done; return 1; }
@@ -47,14 +51,14 @@ say "reverse tunnel up; eval $NAME on $DOCK"
 
 # a relaunch of the test loop while an eval of this name still runs there: wait for that one (a second would share its
 # run ids and ledger)
-if R "ps -eo args | grep -q '[b]ox_eval.py .* $NAME '" 2>/dev/null; then
+if R "ps -eo args | grep -q '[_]eval.py .* $NAME '" 2>/dev/null; then
   say "an eval of $NAME already runs on $DOCK: waiting for it"
 else
 retry R "cd /root/gm && mkdir -p runs/logs && rm -f /tmp/$NAME.done && \
-  LANES=kaggle CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT \
+  TEST=$TEST LANES=kaggle CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT \
   MODEL_DIR=$MODEL ${KAGGLE_IDS:+KAGGLE_IDS=$KAGGLE_IDS} setsid -f nohup envs/harness/bin/python tools/run_with_watchdog.py \
   --log runs/logs/$NAME.log --marker /tmp/$NAME.done --idle-seconds 14400 -- \
-  envs/harness/bin/python kits/swe-agent/remote/box_eval.py $AGENT $MODEL $NAME $AD > /dev/null 2>&1 < /dev/null" \
+  envs/harness/bin/python $EVALPY $AGENT $MODEL $NAME $AD > /dev/null 2>&1 < /dev/null" \
   || { say "FAILED: could not start the eval on $DOCK"; exit 1; }
 fi
 until R "test -f /tmp/$NAME.done" 2>/dev/null; do sleep 120; done

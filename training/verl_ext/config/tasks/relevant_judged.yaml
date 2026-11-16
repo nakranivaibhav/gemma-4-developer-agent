@@ -1,4 +1,7 @@
 # @package _global_
+# NOT A TRAIN SET SINCE 2026-11-16: it holds tasks from repos of test_v5's outside lane, and the deck refuses to load
+# it (deck.read_pool). Train from tasks/train_v4.yaml or tasks/train_small_v4.yaml (docs/splits.md). Kept as the
+# record of the runs that used it.
 # The Kaggle-shaped set, judged (docs/train_set_relevant.md sections 11-13, built 2026-11-14): one set for every
 # model, 978 + 690 + 889 = 2,557 tasks. File 1 is the first 1,000 minus the tasks an Opus judge called unfair. File 2
 # is the similar part: tasks the judge called fair and the same kind of change as a Kaggle task. File 3 is the hard

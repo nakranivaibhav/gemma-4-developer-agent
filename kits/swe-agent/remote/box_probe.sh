@@ -4,24 +4,29 @@
 #   - as soon as runs/rl/<exp>/global_step_<N>/actor is whole, export its LoRA (a loop of its own, every 60 s: the run
 #     keeps only its newest 3 checkpoints, and a test takes longer than that); step 0 = the start agent's own adapter;
 #   - one test at a time: a vLLM server for that adapter on the probe GPU (serve_fast.sh, plain decoding as the evals),
-#     then test_v4's two lanes, then the server stops:
+#     then the test set's two lanes (env TEST, default test_v5, docs/splits.md), then the server stops:
 #       Kaggle lane  ON the Docker host (dock_kaggle.sh: the repo snapshots stay there, only model requests cross the
 #                    link; 2026-11-15 the box -> Docker host link fell to ~2 MB/s and the snapshot copies starved the
-#                    run) -> runs/rl/test_v4_<exp>_s<NNNN>k/, marker <adapter>.kaggle_done; KAGGLE_ON_DOCK=0 runs it
+#                    run) -> runs/rl/<test>_<exp>_s<NNNN>k/, marker <adapter>.kaggle_done; KAGGLE_ON_DOCK=0 runs it
 #                    here instead (box_eval.py LANES=kaggle, into the outside lane's folder);
-#       outside lane here (box_eval.py LANES=outside, images pulled on the Docker host) -> runs/rl/test_v4_<exp>_s<NNNN>/,
+#       outside lane here (box_eval.py LANES=outside, images pulled on the Docker host) -> runs/rl/<test>_<exp>_s<NNNN>/,
 #                    marker <adapter>.outside_done;
 #     <adapter>.scored once both are done (a lane that failed twice: <adapter>.kaggle_failed, counted as done).
 # Monitor only: no checkpoint is picked by these scores here. Ends after the last step in STEPS is scored, or when the
 # run's marker exists and every exported adapter is scored.
 # usage (repo root, on the box): bash kits/swe-agent/remote/box_probe.sh <exp> <agent_dir> <model_dir> <gpu> <steps...>
 #   env DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), RUN_MARKER (default /tmp/<exp>.done),
-#       LANES (default "kaggle outside": the lanes each step gets), KAGGLE_ON_DOCK (default 1)
+#       LANES (default "kaggle outside": the lanes each step gets), KAGGLE_ON_DOCK (default 1),
+#       TEST (default test_v5; a folder of data/outside with the four files test_eval.py names. test_v4 runs
+#       box_eval.py itself, as the runs before 2026-11-16 did)
 set -uo pipefail
 EXP=$1; AGENT=$2; MODEL=$3; GPU=$4; shift 4; STEPS="$*"
 cd "$(dirname "$0")/../../.."
 DOCK=${DOCK:-gm-dock}; PORT=${SERVE_PORT:-8200}; RUN_MARKER=${RUN_MARKER:-/tmp/$EXP.done}
 WANT=" ${LANES:-kaggle outside} "; KDOCK=${KAGGLE_ON_DOCK:-1}; unset LANES
+export TEST=${TEST:-test_v5}; EVALPY=training/verl_ext/env/test_eval.py
+[ "$TEST" = test_v4 ] && EVALPY=kits/swe-agent/remote/box_eval.py
+ls "data/outside/$TEST/${TEST}"_{kaggle,outside}.{ids,jsonl} > /dev/null || { echo "PROBE no test set $TEST here"; exit 2; }
 done_k() { [ -f "$1.kaggle_done" ] || [ -f "$1.kaggle_failed" ] || [[ "$WANT" != *" kaggle "* ]]; }
 done_o() { [ -f "$1.outside_done" ] || [[ "$WANT" != *" outside "* ]]; }
 export CONC=${CONC:-32} OUTSIDE_NO_GRAPH=1     # the agents here have no code-graph tools (outside.py stream_graph)
@@ -87,7 +92,7 @@ while :; do
     [ -f "$ad/adapter_model.safetensors" ] && [ ! -f "$ad.scored" ] && { next=$n; break; }
   done
   if [ -n "$next" ]; then
-    ad=$(ad_of "$next"); NAME=test_v4_${EXP}_s$(printf %04d "$next"); agent_dir=$OUT/agent_s$(printf %04d "$next")
+    ad=$(ad_of "$next"); NAME=${TEST}_${EXP}_s$(printf %04d "$next"); agent_dir=$OUT/agent_s$(printf %04d "$next")
     if ! tunnel; then say "Docker host $DOCK not reachable; retry in 5 min"; sleep 300; continue; fi
     rm -rf "$agent_dir"
     uv run python -I -c "import sys; sys.path.insert(0, '.'); from pathlib import Path; from training.rl import publish; \
@@ -105,7 +110,7 @@ publish.make_agent(Path('$AGENT').resolve(), Path('$ad').resolve(), Path('$agent
     here() {   # box_eval.py on this box, one lane
       DOCKER_HOST=$DH DOCK=$DOCK SERVE_PORT=$PORT MODEL_DIR=$MODEL LANES=$1 \
         uv run tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" --idle-seconds 14400 -- \
-        uv run python kits/swe-agent/remote/box_eval.py "$agent_dir" "$MODEL" "$NAME" "$ad"
+        uv run python $EVALPY "$agent_dir" "$MODEL" "$NAME" "$ad"
       say "eval step $next $1 lane exit $? $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" | tail -1 | cut -c1-400)"
       grep -aq EVAL_DONE "runs/logs/$NAME.log"
     }

@@ -29,6 +29,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 3 | 16 groups per update on one 16x RTX 5090 box (8 + 8), pass line 600 s a step (user go 2026-11-16: "Yes go") | run 2026-11-16 (fs5): line not met. Steps 2 and 4 at 500 and 412 s, step 3 at 1,591 s; the update holds 16,100 to 16,500 tokens/s; the new Docker host's image supply and a stall of its Docker daemon starved generation. Reopen with the images on the host before the run |
 | 3b | Item 3 again with the images on the Docker host before the run and Docker on local NVMe (user go 2026-11-16: "the new cap is approved go") | run 2026-11-16 (fs6): line met. Steps 2 to 7 at 465, 446, 422, 378, 308, 323 s (six in a row under 600 s), 1 of 3,776 tries left out, no tunnel reopen, staleness 1.0 to 2.2 mean and 3 worst |
 | 3c | Two fixes before a long run: the free-disk reading on Docker's own disk, failed image pulls pulled again (user, 2026-11-16: "do this first") | code and tests done 2026-11-16; not yet run on a rented host |
+| 3d | RL moved to the new split (docs/splits.md): train from train_v4 / train_small_v4, probe on test_v5 | code and tests done 2026-11-16; not yet run on a rented box |
 
 ## Spend
 
@@ -785,4 +786,55 @@ run's "free disk" log line there.
 - Two ways: a host with more local disk (i4i.24xlarge: 4 x 3,750 GB, $3.13 to $3.36/h spot in ap-southeast-1 at
   05:50Z against $1.90 for the c6id), with nothing to evict; or pull only the first part ahead and let the run pull
   and evict the rest with `image_keep_s` under its 7,200 s (not tested).
+
+### 2026-11-16T17:41Z. Item 3d: RL on the new split (code only, no rental)
+
+The split was frozen today (docs/splits.md): test_v5 (130 outside + 69 Kaggle tasks), train_v4 (2,935 tasks),
+train_small_v4 (1,100 of them). Every fast-step test above, and e4b_m2, dealt the judged set of 2,557 tasks.
+
+**What the old set holds, counted against the new lists:**
+
+| | tasks |
+|---|---|
+| Judged set (tasks=relevant_judged) | 2,557 |
+| ... also in train_v4 | 2,373 |
+| ... from a repo of test_v5's outside lane, so no train task now | 184 |
+| ... of those, a test_v5 task itself (same task, with or without `_pr`) | 33 |
+| train_v4 tasks the judged set did not have | 562 |
+
+- The deck's own check (`deck.read_pool`) reads every `data/outside/test_v*/*.ids`, test_v5's included, so since
+  the freeze it refuses the three older tasks files: 181 listed ids for relevant_judged, 65 for relevant_pr_1000,
+  260 for outside_v3_l12. A run started from them stops at load. train_v4 and train_small_v4 pass.
+- **e4b_m2's step-20 adapter** (the fast-step start adapter, and one candidate start for the long run): its 160
+  trained groups hold 9 tasks from test_v5 repos and no test_v5 task (`trained.jsonl` groups mapped to tasks through
+  `tries/step_*/*/ledger.jsonl`). Through step 31: 12 of 242 tasks. By the split's rule a score of that adapter on
+  test_v5's outside lane is not a clean one. Its Kaggle-lane score is not touched by this. The zero adapter has no
+  such tasks behind it.
+- The fast-step adapters were thrown away with their boxes; the timings do not depend on which tasks trained.
+
+**Changed:**
+- `config/tasks/train_v4.yaml` and `train_small_v4.yaml`: the list is the frozen one tracked in git
+  (`tasks/test_v5_lists/<set>.ids`), the task file `data/outside/<set>/<set>.jsonl`. `e4b_async_v1.yaml` takes
+  `tasks: train_v4` by default. The three older tasks files carry a note that they no longer load.
+- `env/fast_setup.sh` sends train_v4's list and task file by default; `env/prepull.sh` builds train_v4's image list.
+- `kits/swe-agent/remote/box_probe.sh` (the test check during a run) takes `TEST`, default test_v5, and runs it
+  through `env/test_eval.py`; `dock_kaggle.sh` passes it to the Docker host. Results go to
+  `runs/rl/<test>_<exp>_s<NNNN>/`. The box and the Docker host need `data/outside/test_v5/`'s four files (ids and
+  jsonl of both lanes); the launch script has to copy them, `fast_setup.sh` sends the ids only.
+- Tests (`test_tasks.py`, 36 with `test_prepull.py`; 908 over the config, deck, sandbox, image and pull tests): each
+  set's list and task file are the frozen files by sha256 (`FROZEN.json`), one row and one image a task; the small
+  set is cut from the big one with the same rows; neither holds a test_v5 task, a task of the 121 test repos or a
+  Kaggle reserve task; the older tasks files are refused by the check and by the deck; the image list is the run's
+  deal. `box_probe.sh` and `dock_kaggle.sh` are syntax-checked only.
+
+**Predicted for one pass, from fs6 by task count** (fs6: 28% of full groups mixed, 16 mixed groups a step, 390 s a
+step, $0.26 a minute; the mixed share was read on the old set with the step-20 adapter and moves with both):
+
+| | tasks | mixed groups | steps | wall | cost | images |
+|---|---|---|---|---|---|---|
+| train_v4 | 2,935 | about 820 | about 51 | about 6 h | about $95 | about 7.8 TB |
+| train_small_v4 | 1,100 | about 310 | about 19 | about 2.5 h | about $40 | about 2.9 TB |
+
+The small set's images fit fs6's 5.2 TB host whole. Its difficulty mix has more level 4 and 5 tasks (160 of 1,100
+against 203 of 2,935), so its mixed share is the less sure of the two.
 

@@ -1,0 +1,24 @@
+# @package _global_
+# The big train set, train_v4 (docs/splits.md, frozen 2026-11-16): 2,935 tasks from 1,220 repos, every one judged
+# fair. It is the judged set (tasks/relevant_judged.yaml, 2,557 tasks) minus its 184 tasks from a repo of test_v5's
+# outside lane, plus 562 tasks. No test_v5 task, no task of a test repo, none of the 50 Kaggle reserve tasks: the deck
+# checks this again at load (deck.read_pool) against every data/outside/test_v*/*.ids.
+# The list is the frozen one, tracked in git (tasks/test_v5_lists/train_v4.ids); the task file is local only
+# (data/outside/train_v4/, with FROZEN.json holding both files' hashes; tests/test_tasks.py checks them).
+# One file, order "shuffle": the list shuffled once. The small set cut from this one: tasks/train_small_v4.yaml.
+data:
+  train_files: tasks/test_v5_lists/train_v4.ids   # read by our deck dataset (D1)
+  val_files: ${data.train_files}   # verl builds a val set at start even with validation off (v1 trainer_base.py:719)
+  custom_cls: {path: training/verl_ext/deck.py, name: TaskDeck}   # the task deck (D1)
+  shuffle: false                   # the deck owns the order
+  dataloader_num_workers: 0        # as tasks/outside_v3_l12.yaml
+  deck: ${ext.tasks}               # the deck reads its settings from the data config verl hands it
+ext:
+  tasks:
+    outside_jsonl: data/outside/train_v4/train_v4.jsonl
+    kaggle_frac: 0.0
+    retire_window: 3
+    retire_lanes: [kaggle]
+    order: shuffle
+    sort_seed: 0
+    max_groups_per_step: 80

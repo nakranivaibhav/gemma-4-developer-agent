@@ -22,7 +22,7 @@ def test_harness_env_is_the_samplers():
     """Run 9's sampler's outside-lane env (training/rl/sampler.py:486-491): the task file, the Docker host, the cap.
     A remote host is reached through this process's tunnel socket: docker-py takes no ssh:// host here."""
     local = sandbox.harness_env(compose(["sandbox=local"]))
-    assert local == {"TASKS_JSONL": str(ROOT / "data/outside/train_v3/train_v3.jsonl"), "OUTSIDE_THREAD_CAP": "1"}
+    assert local == {"TASKS_JSONL": str(ROOT / "data/outside/train_v4/train_v4.jsonl"), "OUTSIDE_THREAD_CAP": "1"}
     remote = sandbox.harness_env(compose(["sandbox=ec2"]))
     sock = sandbox.socket_path("gm-aws")
     assert remote == {**local, "DOCKER_HOST": f"unix://{sock}", "OUTSIDE_REMOTE": "gm-aws"} and len(sock) < 108
@@ -367,7 +367,7 @@ def test_task_rows(tmp_path):
     cfg = compose()
     big = sandbox.TaskRows(ROOT / cfg.ext.tasks.outside_jsonl)
     pool = (ROOT / cfg.data.train_files).read_text().split()
-    assert set(pool) <= set(big.span) and len(pool) > 4000
+    assert set(pool) == set(big.span) and len(pool) == 2935          # train_v4: the task file holds the list, no more
 
 
 def test_task_file_folder_changes_nothing():

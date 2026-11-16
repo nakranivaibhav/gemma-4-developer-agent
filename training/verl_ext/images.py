@@ -325,5 +325,10 @@ if __name__ == "__main__":
 
     if len(sys.argv) != 2:
         sys.exit("usage: python -m training.verl_ext.images training/verl_ext/config/tasks/<tasks>.yaml")
-    cfg = OmegaConf.load(sys.argv[1])
-    print("\n".join(deck_images(list(cfg.data.train_files), cfg.ext.tasks.order, ROOT / cfg.ext.tasks.outside_jsonl)))
+    path = Path(sys.argv[1])
+    cfg = OmegaConf.load(path)
+    for base in cfg.pop("defaults", []):                       # a tasks file built on another one (train_small_v4)
+        cfg = OmegaConf.merge(OmegaConf.load(path.with_name(f"{base}.yaml")), cfg)
+    files = cfg.data.train_files
+    files = [files] if isinstance(files, str) else list(files)
+    print("\n".join(deck_images(files, cfg.ext.tasks.order, ROOT / cfg.ext.tasks.outside_jsonl)))
