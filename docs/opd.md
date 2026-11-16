@@ -618,3 +618,6 @@ Plan:
   2 of 254 tries, and the share of patches carrying the issue's exact strings did not rise (36 of 60 against 40 of
   56). Round 10 (`e4b_pe_r10`) makes the outline a fixed call in the call plan, as the only change against the
   bundle prompt; it runs after round 9.
+- 01:20Z: round 9 final (`e4b_pe_r9`): 20.0% (80 of 400; Kaggle 54 of 238, outside 26 of 162) against 83 of 400 for the
+  bundle prompt; paired -0.8 points, P(better) 0.32. The spec list (271 of 400 tries) and the static check (246
+  tries) were used and did not move the solved count; the outline command ran in 3 tries.
