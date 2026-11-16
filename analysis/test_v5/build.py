@@ -60,7 +60,8 @@ def main():
     for l in open(M + "/data/outside/train_v3/train_v3.jsonl"):
         t = json.loads(l)
         d = tasks.setdefault(base(t["instance_id"]), {"repo": t["repo"], "created": (t.get("created_at") or "")[:10], "rows": {}})
-        d["rows"]["pr" if t["instance_id"].endswith("_pr") else "issue"] = (t["instance_id"], t.get("note") or "none")
+        form = t.get("text_form") or ("pr" if t["instance_id"].endswith("_pr") else "issue")   # a V2 task has one row, a PR text
+        d["rows"][form] = (t["instance_id"], t.get("note") or "none")
     in_repo = C.Counter(d["repo"] for d in tasks.values())
     judge = C.defaultdict(list)
     for r in csv.DictReader(open(M + "/results/second_block_judge.csv")):

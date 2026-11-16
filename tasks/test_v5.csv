@@ -1,0 +1,200 @@
+id,block,source,repo,category,difficulty,tok_added,text,created,used_before
+rich_2725,K,kaggle_holdout,Textualize/rich,bug_fix,2,50,pr_text,2024-07-01,test_v4
+rich_2943,K,kaggle_holdout,Textualize/rich,bug_fix,2,6,pr_text,2024-07-01,test_v4
+rich_3006,K,kaggle_holdout,Textualize/rich,bug_fix,1,10,pr_text,2023-07-29,test_v4
+rich_3043,K,kaggle_holdout,Textualize/rich,bug_fix,3,3,pr_text,2023-07-29,test_v4
+rich_3052,K,kaggle_holdout,Textualize/rich,feature,3,321,pr_text+note,2024-07-01,test_v4
+rich_3061,K,kaggle_holdout,Textualize/rich,bug_fix,5,617,pr_text+note,2023-07-29,test_v4
+rich_3063,K,kaggle_holdout,Textualize/rich,bug_fix,3,22,pr_text,2023-07-29,test_v4
+rich_3064,K,kaggle_holdout,Textualize/rich,bug_fix,3,93,pr_text+note,2023-07-29,test_v4
+rich_3067,K,kaggle_holdout,Textualize/rich,bug_fix,1,42,pr_text,2023-07-31,test_v4
+rich_3105,K,kaggle_holdout,Textualize/rich,bug_fix,5,39,pr_text+note,2023-11-07,test_v4
+rich_3130,K,kaggle_holdout,Textualize/rich,bug_fix,3,71,pr_text,2023-09-17,test_v4
+rich_3180,K,kaggle_holdout,Textualize/rich,bug_fix,5,866,pr_text,2023-11-14,test_v4
+rich_3278,K,kaggle_holdout,Textualize/rich,bug_fix,2,11,pr_text,2024-07-01,test_v4
+rich_3296,K,kaggle_holdout,Textualize/rich,bug_fix,3,22,pr_text,2024-07-01,test_v4
+rich_3454,K,kaggle_holdout,Textualize/rich,bug_fix,1,42,pr_text,2024-08-26,test_v4
+rich_3469,K,kaggle_holdout,Textualize/rich,bug_fix,4,13,pr_text+note,2024-08-26,test_v4
+rich_3470,K,kaggle_holdout,Textualize/rich,bug_fix,4,13,pr_text+note,2024-08-26,test_v4
+rich_3471,K,kaggle_holdout,Textualize/rich,bug_fix,3,11,pr_text,2024-08-26,test_v4
+rich_3480,K,kaggle_holdout,Textualize/rich,bug_fix,3,31,pr_text,2024-09-06,test_v4
+rich_3506,K,kaggle_holdout,Textualize/rich,bug_fix,4,115,pr_text,2024-09-28,test_v4
+rich_3518,K,kaggle_holdout,Textualize/rich,bug_fix,1,15,pr_text,2024-10-04,test_v4
+rich_3521,K,kaggle_holdout,Textualize/rich,bug_fix,4,185,pr_text,2024-10-04,test_v4
+rich_3535,K,kaggle_holdout,Textualize/rich,bug_fix,4,91,pr_text+note,2024-10-22,test_v4
+rich_3675,K,kaggle_holdout,Textualize/rich,feature,4,244,pr_text+note,2025-03-28,test_v4
+rich_3676,K,kaggle_holdout,Textualize/rich,feature,4,131,pr_text+note,2025-03-28,test_v4
+rich_3718,K,kaggle_holdout,Textualize/rich,bug_fix,3,49,pr_text,2025-06-24,test_v4
+rich_3772,K,kaggle_holdout,Textualize/rich,bug_fix,4,265,pr_text,2025-06-19,test_v4
+rich_3777,K,kaggle_holdout,Textualize/rich,feature,2,96,pr_text,2025-06-23,test_v4
+rich_3782,K,kaggle_holdout,Textualize/rich,bug_fix,5,239,pr_text+note,2025-06-23,test_v4
+rich_3882,K,kaggle_holdout,Textualize/rich,bug_fix,1,13,pr_text,2026-01-23,test_v4
+rich_3894,K,kaggle_holdout,Textualize/rich,bug_fix,2,42,pr_text,2026-01-23,test_v4
+rich_3905,K,kaggle_holdout,Textualize/rich,bug_fix,1,44,pr_text,2026-01-23,test_v4
+rich_3934,K,kaggle_holdout,Textualize/rich,bug_fix,3,122,pr_text+note,2026-01-22,test_v4
+rich_3935,K,kaggle_holdout,Textualize/rich,bug_fix,4,78,pr_text,2026-01-23,test_v4
+rich_3938,K,kaggle_holdout,Textualize/rich,bug_fix,5,340,pr_text+note,2026-01-23,test_v4
+rich_3944,K,kaggle_holdout,Textualize/rich,bug_fix,4,4,pr_text+note,2026-01-24,test_v4
+rich_3953,K,kaggle_holdout,Textualize/rich,bug_fix,4,136,pr_text+note,2026-02-01,test_v4
+rich_4006,K,kaggle_holdout,Textualize/rich,bug_fix,4,475,pr_text+note,2026-02-19,test_v4
+rich_4070,K,kaggle_holdout,Textualize/rich,perf,3,606,pr_text,2026-04-11,test_v4
+rich_4075,K,kaggle_holdout,Textualize/rich,bug_fix,3,80,pr_text,2026-04-11,test_v4
+rich_4077,K,kaggle_holdout,Textualize/rich,bug_fix,2,23,pr_text,2026-04-12,test_v4
+rich_4079,K,kaggle_holdout,Textualize/rich,bug_fix,3,40,pr_text,2026-04-12,test_v4
+fastapi_15661,K,kaggle_kept,fastapi/fastapi,tooling_ci,5,1935,pr_text+note,2026-05-31,test_v4
+fastapi_15745,K,kaggle_kept,fastapi/fastapi,refactor,5,10579,pr_text,2026-06-14,test_v4
+fastapi_15800,K,kaggle_kept,fastapi/fastapi,feature,5,5918,pr_text,2026-06-20,test_v4
+fastapi_14262,K,kaggle_kept,fastapi/fastapi,feature,5,1952,pr_text+note,2025-11-03,test_v4
+fastapi_15023,K,kaggle_kept,fastapi/fastapi,docs,4,163,pr_text+note,2026-02-27,test_v4
+fastapi_14962,K,kaggle_kept,fastapi/fastapi,perf,4,488,pr_text+note,2026-02-22,test_v4
+fastapi_15785,K,kaggle_kept,fastapi/fastapi,feature,4,645,pr_text+note,2026-06-18,test_v4
+fastapi_15280,K,kaggle_kept,fastapi/fastapi,feature,3,407,pr_text+note,2026-04-01,test_v4
+fastapi_14487,K,kaggle_kept,fastapi/fastapi,docs,3,71,pr_text+note,2025-12-10,test_v4
+fastapi_12942,K,kaggle_kept,fastapi/fastapi,bug_fix,3,26,pr_text,2025-10-08,test_v4
+fastapi_14266,K,kaggle_kept,fastapi/fastapi,bug_fix,3,85,pr_text,2025-10-31,test_v4
+requests_7328,K,kaggle_kept,psf/requests,bug_fix,3,7,pr_text,2026-04-05,test_v4
+fastapi_14794,K,kaggle_kept,fastapi/fastapi,enhancement,2,52,pr_text,2026-02-05,test_v4
+fastapi_14360,K,kaggle_kept,fastapi/fastapi,bug_fix,2,13,pr_text,2025-12-02,test_v4
+fastapi_14791,K,kaggle_kept,fastapi/fastapi,enhancement,2,27,pr_text+note,2026-02-04,test_v4
+fastapi_11194,K,kaggle_kept,fastapi/fastapi,bug_fix,2,36,pr_text,2025-09-20,test_v4
+fastapi_14616,K,kaggle_kept,fastapi/fastapi,bug_fix,2,92,pr_text,2026-02-05,test_v4
+fastapi_14485,K,kaggle_kept,fastapi/fastapi,bug_fix,2,127,pr_text,2025-12-10,test_v4
+fastapi_14458,K,kaggle_kept,fastapi/fastapi,bug_fix,2,62,pr_text,2025-12-05,test_v4
+fastapi_14297,K,kaggle_kept,fastapi/fastapi,bug_fix,2,77,pr_text,2025-12-02,test_v4
+fastapi_9555,K,kaggle_kept,fastapi/fastapi,bug_fix,2,220,pr_text,2025-12-02,test_v4
+fastapi_14873,K,kaggle_kept,fastapi/fastapi,bug_fix,2,132,pr_text,2026-02-09,test_v4
+fastapi_5077,K,kaggle_kept,fastapi/fastapi,bug_fix,2,51,pr_text,2025-12-02,test_v4
+requests_7502,K,kaggle_kept,psf/requests,bug_fix,2,40,pr_text,2026-06-08,test_v4
+fastapi_14492,K,kaggle_kept,fastapi/fastapi,docs,1,11,pr_text,2026-02-04,test_v4
+fastapi_9425,K,kaggle_kept,fastapi/fastapi,enhancement,1,12,pr_text,2025-09-20,test_v4
+fastapi_14463,K,kaggle_kept,fastapi/fastapi,bug_fix,1,16,pr_text,2026-02-04,test_v4
+unit8co__darts-2985_pr,O,outside_v5,unit8co/darts,feature,5,8483,pr+folded,2026-01-08,collection
+deepset-ai__haystack-8997_pr,O,outside_v5,deepset-ai/haystack,bug_fix,4,1078,pr+folded,2025-03-06,no run
+imperialcollegelondon__pyrealm-593_pr,O,outside_v5,ImperialCollegeLondon/pyrealm,feature,4,7310,pr+folded,2026-01-19,collection
+stellarmesh__stellarmesh-51_pr,O,outside_v5,stellarmesh/stellarmesh,feature,4,2600,pr,2025-09-05,collection
+ocr-d__core-1329,O,outside_v5,OCR-D/core,feature,4,4557,pr+folded,2025-05-07,collection
+holoviz__param-1117_pr,O,outside_v5,holoviz/param,perf,4,419,pr,2026-03-25,collection
+graphistry__pygraphistry-1277_pr,O,outside_v5,graphistry/pygraphistry,feature,4,402,pr,2026-05-04,collection
+cubed-dev__cubed-799_pr,O,outside_v5,cubed-dev/cubed,feature,4,1355,pr+folded,2025-09-09,collection
+jax-ml__jax-27803,O,outside_v5,jax-ml/jax,bug_fix,4,763,pr,2025-04-07,collection
+sunpy__sunpy-8548_interface_pr,O,outside_v5,sunpy/sunpy,feature,4,591,pr,2026-03-21,collection
+stanfordnlp__dspy-8432,O,outside_v5,stanfordnlp/dspy,bug_fix,4,165,pr,2025-06-20,collection
+python-markdown__markdown-1587_pr,O,outside_v5,Python-Markdown/markdown,bug_fix,4,222,pr,2026-01-20,collection
+canonical__operator-1631,O,outside_v5,canonical/operator,enhancement,4,2438,pr+folded,2025-03-14,collection
+pymc-devs__pytensor-1668_pr,O,outside_v5,pymc-devs/pytensor,enhancement,4,1181,pr+written,2025-10-15,collection
+oemof__tespy-921_pr,O,outside_v5,oemof/tespy,bug_fix,3,99,pr,2026-03-26,no run
+qutip__qutip-2672,O,outside_v5,qutip/qutip,bug_fix,3,125,pr+folded,2025-03-31,no run
+unionai-oss__pandera-1936_pr,O,outside_v5,unionai-oss/pandera,bug_fix,3,133,pr+folded,2025-03-06,no run
+scitools__iris-6529,O,outside_v5,SciTools/iris,bug_fix,3,99,pr+folded,2025-06-24,no run
+scikit-build__scikit-build-core-1052,O,outside_v5,scikit-build/scikit-build-core,feature,3,1711,pr+note,2025-04-23,no run
+callowayproject__bump-my-version-326,O,outside_v5,callowayproject/bump-my-version,bug_fix,3,103,pr+folded,2025-03-22,no run
+pytest-dev__pyfakefs-1123,O,outside_v5,pytest-dev/pyfakefs,bug_fix,3,19,pr,2025-02-22,no run
+pyccel__pyccel-2418_pr,O,outside_v5,pyccel/pyccel,bug_fix,3,86,pr,2025-08-14,no run
+sktime__sktime-8358,O,outside_v5,sktime/sktime,feature,3,176,pr+folded,2025-06-10,no run
+twisted__towncrier-696,O,outside_v5,twisted/towncrier,enhancement,3,159,pr+folded,2025-03-31,no run
+calliope-project__calliope-854_pr,O,outside_v5,calliope-project/calliope,bug_fix,3,274,pr+folded,2025-12-05,collection
+materialsproject__fireworks-548_pr,O,outside_v5,materialsproject/fireworks,feature,3,671,pr,2025-09-02,collection
+cea-hpc__clustershell-592_pr,O,outside_v5,cea-hpc/clustershell,feature,3,98,pr,2025-08-08,"collection, SFT rows"
+skrub-data__skrub-1899_pr,O,outside_v5,skrub-data/skrub,bug_fix,3,262,pr,2026-02-12,collection
+youssofal__mtplx-21_pr,O,outside_v5,youssofal/MTPLX,bug_fix,3,848,pr,2026-05-07,"collection, SFT rows"
+dagster-io__dagster-33605_pr,O,outside_v5,dagster-io/dagster,bug_fix,3,122,pr,2026-03-15,"collection, SFT rows"
+iluvcapra__pycmx-15_pr,O,outside_v5,iluvcapra/pycmx,bug_fix,3,190,pr+folded,2025-12-15,"collection, SFT rows"
+timvink__mkdocs-git-revision-date-localized-plugin-165_pr,O,outside_v5,timvink/mkdocs-git-revision-date-localized-plugin,enhancement,3,648,pr+folded,2025-03-04,"collection, SFT rows"
+openmdao__aviary-807,O,outside_v5,OpenMDAO/Aviary,bug_fix,3,427,pr,2025-06-27,collection
+opsmill__infrahub-8407_pr,O,outside_v5,opsmill/infrahub,bug_fix,3,99,pr,2026-02-17,collection
+opsmill__infrahub-8423_pr,O,outside_v5,opsmill/infrahub,bug_fix,3,296,pr,2026-02-19,"collection, SFT rows"
+piskvorky__smart_open-889_pr,O,outside_v5,piskvorky/smart_open,bug_fix,3,720,pr,2025-10-11,"collection, SFT rows"
+spack__spack-52244_pr,O,outside_v5,spack/spack,feature,3,339,pr,2026-04-13,collection
+scipy__scipy-24454_pr,O,outside_v5,scipy/scipy,bug_fix,3,230,pr,2026-01-28,"collection, SFT rows"
+zwicker-group__py-pde-733_pr,O,outside_v5,zwicker-group/py-pde,bug_fix,3,199,pr+folded,2025-12-01,"collection, SFT rows"
+pydicom__pynetdicom-996,O,outside_v5,pydicom/pynetdicom,feature,3,4027,pr+folded,2025-05-11,collection
+zigpy__zha-device-handlers-4130,O,outside_v5,zigpy/zha-device-handlers,feature,3,4008,pr+folded,2025-06-17,collection
+koaning__scikit-lego-738,O,outside_v5,koaning/scikit-lego,feature,3,667,pr,2025-03-27,"collection, SFT rows"
+koaning__scikit-lego-736,O,outside_v5,koaning/scikit-lego,bug_fix,3,408,pr,2025-03-16,collection
+py-cov-action__python-coverage-comment-action-573,O,outside_v5,py-cov-action/python-coverage-comment-action,bug_fix,3,399,pr+folded,2025-07-13,collection
+marimo-team__marimo-6819_pr,O,outside_v5,marimo-team/marimo,bug_fix,3,382,pr,2025-10-16,collection
+PennLINC__xcp_d-1433_pr,O,outside_v5,PennLINC/xcp_d,bug_fix,3,437,pr+folded,2025-04-16,"collection, SFT rows"
+SciTools__iris-6719_pr,O,outside_v5,SciTools/iris,bug_fix,3,77,pr,2025-09-22,"collection, SFT rows"
+vacanza__holidays-2521,O,outside_v5,vacanza/holidays,feature,3,2276,pr+folded,2025-05-02,collection
+unit8co__darts-2716_pr,O,outside_v5,unit8co/darts,feature,3,507,pr+folded,2025-03-05,"collection, SFT rows"
+pymodbus-dev__pymodbus-2593,O,outside_v5,pymodbus-dev/pymodbus,bug_fix,3,313,pr+folded,2025-03-03,collection
+iris-hep__func_adl-176_pr,O,outside_v5,iris-hep/func_adl,feature,3,820,pr+folded,2025-03-11,collection
+stan-dev__cmdstanpy-783,O,outside_v5,stan-dev/cmdstanpy,enhancement,3,252,pr+folded,2025-04-01,"collection, SFT rows"
+openmdao__dymos-1146,O,outside_v5,OpenMDAO/dymos,refactor,3,1160,pr,2025-03-06,collection
+qutech__qupulse-889_pr,O,outside_v5,qutech/qupulse,feature,3,681,pr,2025-02-14,"collection, SFT rows"
+hgrecco__pint-pandas-287_pr,O,outside_v5,hgrecco/pint-pandas,bug_fix,3,94,pr+folded,2025-08-16,"collection, SFT rows"
+jelmer__dulwich-1558,O,outside_v5,jelmer/dulwich,feature,3,1504,pr+folded,2025-05-28,collection
+jelmer__dulwich-1578,O,outside_v5,jelmer/dulwich,bug_fix,3,467,pr,2025-06-08,collection
+copier-org__copier-2646_pr,O,outside_v5,copier-org/copier,bug_fix,3,313,pr,2026-04-30,"collection, SFT rows"
+copier-org__copier-2007,O,outside_v5,copier-org/copier,bug_fix,3,588,pr+folded,2025-03-03,collection
+python__typing_extensions-614,O,outside_v5,python/typing_extensions,bug_fix,3,440,pr,2025-06-03,collection
+python__typing_extensions-611,O,outside_v5,python/typing_extensions,enhancement,3,62,pr+folded,2025-05-29,collection
+pyjanitor-devs__pyjanitor-1593_pr,O,outside_v5,pyjanitor-devs/pyjanitor,feature,3,810,pr+folded,2026-02-11,"collection, SFT rows"
+mikedh__trimesh-2363,O,outside_v5,mikedh/trimesh,feature,3,2898,pr,2025-02-26,collection
+pymc-devs__pymc-7763,O,outside_v5,pymc-devs/pymc,feature,3,440,pr+folded,2025-04-25,collection
+tox-dev__sphinx-autodoc-typehints-537,O,outside_v5,tox-dev/sphinx-autodoc-typehints,bug_fix,3,326,pr+folded,2025-04-16,collection
+tox-dev__pipdeptree-488,O,outside_v5,tox-dev/pipdeptree,feature,3,928,pr+folded,2025-07-05,collection
+vyperlang__vyper-4677_pr,O,outside_v5,vyperlang/vyper,bug_fix,3,601,pr,2025-06-05,"collection, SFT rows"
+pytest-dev__pyfakefs-1163,O,outside_v5,pytest-dev/pyfakefs,bug_fix,3,453,pr,2025-04-16,collection
+python-markdown__markdown-1529,O,outside_v5,Python-Markdown/markdown,bug_fix,3,126,pr,2025-04-26,collection
+genericmappingtools__pygmt-4463_pr,O,outside_v5,GenericMappingTools/pygmt,feature,3,2383,pr+folded,2026-03-21,"collection, SFT rows"
+scipp__plopp-459_pr,O,outside_v5,scipp/plopp,bug_fix,3,1152,pr,2025-06-18,"collection, SFT rows"
+cs-si__eodag-2176_pr,O,outside_v5,CS-SI/eodag,bug_fix,3,185,pr,2026-05-11,"collection, SFT rows"
+CS-SI__eodag-1717_pr,O,outside_v5,CS-SI/eodag,bug_fix,3,168,pr,2025-07-01,collection
+tornadoweb__tornado-3521,O,outside_v5,tornadoweb/tornado,bug_fix,3,54,pr,2025-07-22,collection
+pdm-project__pdm-3575_pr,O,outside_v5,pdm-project/pdm,bug_fix,3,98,pr,2025-07-21,"collection, SFT rows"
+tefra__xsdata-1126_pr,O,outside_v5,tefra/xsdata,bug_fix,3,234,pr+folded,2025-03-08,"collection, SFT rows"
+nilearn__nilearn-5169_pr,O,outside_v5,nilearn/nilearn,feature,3,1092,pr+folded,2025-02-20,"collection, SFT rows"
+celestoai__smolvm-172_pr,O,outside_v5,CelestoAI/SmolVM,feature,3,2560,pr+written,2026-04-18,collection
+libp2p__py-libp2p-750,O,outside_v5,libp2p/py-libp2p,bug_fix,3,79,issue+note,2025-07-07,"collection, SFT rows"
+oOo0oOo__leanclient-24_pr,O,outside_v5,oOo0oOo/leanclient,bug_fix,1,237,pr,2025-12-14,no run
+cneud__alto-tools-29_pr,O,outside_v5,cneud/alto-tools,bug_fix,1,0,pr,2025-02-10,no run
+google__secops-wrapper-119_pr,O,outside_v5,google/secops-wrapper,bug_fix,1,110,pr,2025-09-17,no run
+ethereum__eth-account-317_pr,O,outside_v5,ethereum/eth-account,bug_fix,1,110,pr,2025-03-21,no run
+beever-ai__beever-atlas-102_pr,O,outside_v5,Beever-AI/beever-atlas,bug_fix,1,270,pr,2026-04-29,no run
+MahjongRepository__mahjong-62_pr,O,outside_v5,MahjongRepository/mahjong,bug_fix,1,297,pr,2025-05-09,no run
+milvus-io__pymilvus-3273_pr,O,outside_v5,milvus-io/pymilvus,bug_fix,1,69,pr,2026-02-10,no run
+academysoftwarefoundation__opentimelineio-1862,O,outside_v5,AcademySoftwareFoundation/OpenTimelineIO,bug_fix,1,46,pr,2025-03-30,no run
+django-guardian__django-guardian-904_pr,O,outside_v5,django-guardian/django-guardian,bug_fix,1,16,pr,2025-09-06,no run
+agentscope-ai__qwenpaw-3278_pr,O,outside_v5,agentscope-ai/QwenPaw,bug_fix,1,358,pr+folded,2026-04-12,no run
+Cambridge-ICCS__TCTrack-119_pr,O,outside_v5,Cambridge-ICCS/TCTrack,enhancement,1,27,pr,2025-12-08,no run
+stuartmaxwell__djpress-117_pr,O,outside_v5,stuartmaxwell/djpress,deprecation_removal,1,120,pr+folded,2025-04-04,no run
+scikit-hep__cabinetry-506_pr,O,outside_v5,scikit-hep/cabinetry,bug_fix,1,44,pr,2025-02-25,no run
+cal-itp__benefits-3198_pr,O,outside_v5,cal-itp/benefits,bug_fix,1,0,pr,2025-09-23,no run
+cal-itp__benefits-3330_pr,O,outside_v5,cal-itp/benefits,bug_fix,1,88,pr,2025-11-20,no run
+pypest__pyemu-588_pr,O,outside_v5,pypest/pyemu,bug_fix,1,7,pr,2025-05-02,no run
+microsoft__botbuilder-python-2216,O,outside_v5,microsoft/botbuilder-python,bug_fix,1,45,pr,2025-03-17,no run
+AbsaOSS__generate-release-notes-207_pr,O,outside_v5,AbsaOSS/generate-release-notes,bug_fix,2,309,pr+folded,2025-11-06,no run
+scott-huberty__eyelinkio-22_pr,O,outside_v5,scott-huberty/eyelinkio,feature,2,135,pr,2025-02-05,no run
+intel__code-base-investigator-178_pr,O,outside_v5,intel/code-base-investigator,enhancement,2,63,pr,2025-03-21,no run
+PlasmaControl__DESC-1901_pr,O,outside_v5,PlasmaControl/DESC,bug_fix,2,68,pr,2025-09-08,no run
+tskit-dev__tskit-3274_pr,O,outside_v5,tskit-dev/tskit,bug_fix,2,21,pr,2025-09-19,no run
+meilisearch__meilisearch-mcp-39_pr,O,outside_v5,meilisearch/meilisearch-mcp,feature,2,207,pr+folded,2025-06-06,no run
+oracle__macaron-1136_pr,O,outside_v5,oracle/macaron,bug_fix,2,696,pr,2025-08-01,no run
+quantumlib__ReCirq-410_pr,O,outside_v5,quantumlib/ReCirq,bug_fix,2,148,pr+folded,2025-08-01,no run
+sktime__skpro-574_pr,O,outside_v5,sktime/skpro,bug_fix,2,328,pr,2025-08-01,no run
+pydy__pydy-525_pr,O,outside_v5,pydy/pydy,feature,2,856,pr+folded,2025-09-03,no run
+microsoft__qcodes-8039_pr,O,outside_v5,microsoft/Qcodes,bug_fix,2,111,pr,2026-04-13,no run
+dstl__Stone-Soup-1167_pr,O,outside_v5,dstl/Stone-Soup,bug_fix,2,23,pr,2025-05-15,no run
+aws-powertools__powertools-lambda-python-7315_pr,O,outside_v5,aws-powertools/powertools-lambda-python,bug_fix,2,438,pr,2025-09-04,no run
+octodns__octodns-1300_pr,O,outside_v5,octodns/octodns,enhancement,2,133,pr,2025-09-08,no run
+hiero-ledger__hiero-sdk-python-2007_interface_pr,O,outside_v5,hiero-ledger/hiero-sdk-python,feature,2,172,pr,2026-03-20,no run
+pasqal-io__Pulser-865_pr,O,outside_v5,pasqal-io/Pulser,feature,2,421,pr+folded,2025-05-16,no run
+pasqal-io__Pulser-936_pr,O,outside_v5,pasqal-io/Pulser,bug_fix,2,43,pr,2025-09-18,no run
+useblocks__sphinx-needs-1428,O,outside_v5,useblocks/sphinx-needs,bug_fix,2,19,pr,2025-03-24,no run
+expectedparrot__edsl-2151_pr,O,outside_v5,expectedparrot/edsl,bug_fix,2,561,pr+folded,2025-08-16,no run
+mwouts__itables-352_pr,O,outside_v5,mwouts/itables,bug_fix,2,94,pr,2025-02-22,no run
+line__line-bot-sdk-python-981_interface_pr,O,outside_v5,line/line-bot-sdk-python,feature,2,2687,pr+folded,2026-04-01,no run
+quantecon__quantecon.py-769,O,outside_v5,QuantEcon/QuantEcon.py,bug_fix,2,6,pr,2025-06-22,no run
+meltano__meltano-9950_pr,O,outside_v5,meltano/meltano,enhancement,2,399,pr+folded,2026-04-10,no run
+docling-project__docling-2998_pr,O,outside_v5,docling-project/docling,bug_fix,2,1073,pr+folded,2026-02-16,no run
+packit__packit-2556,O,outside_v5,packit/packit,feature,2,399,pr+folded,2025-03-16,no run
+galileo-galilei__kedro-mlflow-633,O,outside_v5,Galileo-Galilei/kedro-mlflow,feature,2,376,pr,2025-02-14,no run
+galileo-galilei__kedro-mlflow-640,O,outside_v5,Galileo-Galilei/kedro-mlflow,feature,2,101,pr+folded,2025-02-18,no run
+zwicker-group__py-pde-712_pr,O,outside_v5,zwicker-group/py-pde,feature,2,1117,pr+folded,2025-09-05,no run
+developmentseed__titiler-1115,O,outside_v5,developmentseed/titiler,enhancement,2,953,pr+folded,2025-03-31,no run
+diaoul__subliminal-1217,O,outside_v5,Diaoul/subliminal,bug_fix,2,1401,pr+folded,2025-03-03,no run
+diaoul__subliminal-1225,O,outside_v5,Diaoul/subliminal,feature,2,1414,pr,2025-03-10,no run
+airtai__faststream-2073,O,outside_v5,airtai/faststream,enhancement,2,21,pr,2025-02-18,no run
+pyinfra-dev__pyinfra-1630_pr,O,outside_v5,pyinfra-dev/pyinfra,feature,2,438,pr+folded,2026-03-24,no run
+strands-agents__sdk-python-994_pr,O,outside_v5,strands-agents/sdk-python,bug_fix,2,292,pr,2025-10-07,no run
