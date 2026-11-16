@@ -64,8 +64,12 @@ score yet.
 - `data/outside/test_v5/train_drop.ids`: the 884 train_v3 rows (563 tasks) of the 121 test repos.
 - `data/outside/test_v5/sft_drop.ids`: 187 tasks of those repos that have rows in some SFT training file.
 - `data/outside/relevant_judged_v2/relevant_judged_v2.{jsonl,ids}`: the judged train set after the change.
-- `data/outside/relevant_judged_v3/` and `data/outside/cut_v1/`: the judged set with more hard and vague-text tasks
-  (2,920 tasks) and the 1,100-task cut of it (`analysis/train_cut/`). Both are rebuilt whenever the test repos change.
+- `data/outside/relevant_judged_v3/` and `data/outside/cut_v1/`: the two train sets, frozen 2026-11-16T13:21Z on the
+  user's word, each with a `FROZEN.json` of file hashes (`analysis/train_cut/freeze.py`). The big set has 2,935 tasks
+  in 1,220 repos (difficulty 641 / 984 / 1,092 / 191 / 12, plus 15 older rows kept as they were). The cut has 1,100
+  of those tasks in 809 repos (330 / 385 / 225 / 148 / 12). Neither holds a test_v5 task or a task of a test repo.
+  The 50 Kaggle tasks listed for train are not in; they stay a reserve. Tracked id lists:
+  `tasks/test_v5_lists/train_relevant_judged_v3.ids` and `train_cut_v1.ids`.
 
 ## The train set after
 

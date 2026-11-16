@@ -61,6 +61,8 @@ def main():
     ap.add_argument("main")
     ap.add_argument("--cap", type=int, default=30)
     a = ap.parse_args()
+    if os.path.exists(a.main + "/data/outside/relevant_judged_v3/FROZEN.json"):
+        raise SystemExit("relevant_judged_v3 is frozen (freeze.py); this script builds it, so it does not run. A new set needs a new name")
     M = a.main
     labels = {r["id"]: r for r in csv.DictReader(open(M + "/tasks/train_v3.csv"))}
     rows = {}

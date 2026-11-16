@@ -111,6 +111,8 @@ def main():
     ap.add_argument("--cap", type=int, default=4)
     ap.add_argument("--name", default="cut_v1")
     a = ap.parse_args()
+    if os.path.exists("%s/data/outside/%s/FROZEN.json" % (a.main, a.name)):
+        raise SystemExit("%s is frozen (freeze.py); pick another --name for a new cut" % a.name)
     out = a.main + "/runs/analysis/train_cut/"
     pool = list(csv.DictReader(open(out + "pool.csv")))
     kag = kaggle_counts(json.load(open(out + "kaggle_target.json")))
