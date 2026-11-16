@@ -63,6 +63,14 @@ fi
 
 # another session's server or ssh forward on the port would answer the checks below in our server's place
 (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { say "port $PORT is already in use on this machine; pass a free port"; exit 1; }
+# A base-model run names the model by the harness's own path to it (Path(MODEL_DIR).resolve()), which on the VM is
+# /root/gm/<model>, not this machine's path: the server answers to both names (2026-11-16: the first test_v5 run
+# lost 127 tries to NotFoundError). An adapter run names the adapter and needs nothing.
+VMODEL=
+if [ "$WHERE" = dock ] && [ "$EXPECT" = base ]; then
+  case $MODEL in /*) VMODEL=$MODEL ;; *) VMODEL=/root/gm/$MODEL ;; esac
+  export MODEL_EXTRA="${MODEL_EXTRA:-} --served-model-name $(realpath "$MODEL") $VMODEL"
+fi
 say "server: $AGENT on $MODEL, GPUs $GPUS, port $PORT"
 CUDA_VISIBLE_DEVICES=$GPUS SERVE_PORT=$PORT MAX_NUM_SEQS=$CONC SPEC= MODEL_DIR=$MODEL \
   setsid bash kits/swe-agent/serve/serve_fast.sh "$AGENT" > "runs/logs/serve_$NAME.log" 2>&1 < /dev/null &
@@ -72,6 +80,8 @@ for _ in $(seq 180); do curl -s -m 2 "127.0.0.1:$PORT/v1/models" >/dev/null && {
   kill -0 "$SRV" 2>/dev/null || break; sleep 5; done
 [ "$up" = 1 ] || { say "server did not start (runs/logs/serve_$NAME.log)"; exit 1; }
 $GUARD server "$AGENT" "$PORT" || exit 1
+[ -z "$VMODEL" ] || curl -s -m 5 "127.0.0.1:$PORT/v1/models" | grep -qF "\"id\":\"$VMODEL\"" \
+  || { say "the server does not answer to $VMODEL"; exit 1; }
 AD=; [ -d "$AGENT/adapters/main_lora" ] && AD=$AGENT/adapters/main_lora
 
 if [ "$WHERE" = box ]; then
