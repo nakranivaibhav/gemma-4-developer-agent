@@ -86,6 +86,10 @@ score yet.
 - The user decided on 2026-11-16 to keep the train tasks marked "same kind" as a kept Kaggle test task.
 
 ## What each pipeline has to change
+*Updated 2026-11-16 after the train sets were frozen: the train sets are now `relevant_judged_v3` and `cut_v1`, and
+the 50 Kaggle tasks are a reserve, in neither set. Where this section says `relevant_judged_v2` plus the 50 Kaggle
+tasks, read one of those two sets. The current picture is in [splits.md](splits.md).*
+
 **SFT**
 1. Train only on tasks of `relevant_judged_v2` and the 50 Kaggle tasks; no task of a repo in `train_drop_repos.txt`.
 2. Before the next training build, drop the rows of the tasks in `sft_drop.ids` from the collected data
