@@ -16,7 +16,8 @@ is the task that is closest on the other measures.
   not matched, only shown: names stated (15 Kaggle tasks do not state a name their tests need; every train task
       was judged fair, so matching it would mean picking the tasks the labeller doubts), code block
 Ties go to: a task made after Gemma 4's training data ends, the repo with the fewest picks so far, the author's
-own text before a folded or written one, then the id. A repo gives at most --cap tasks.
+own text before a folded or written one, then the id. A repo gives at most --cap tasks of difficulty 1-3; its
+difficulty 4-5 tasks are not limited, because the judged set has only about 200 of them.
 Left out before picking: tasks outside relevant_judged_v3, tasks of the same kind as a Kaggle task kept as test,
 and fixes with no source file.
 teacher_solved, same_kind and what earlier runs used play no part in the pick.
@@ -79,6 +80,7 @@ def distance(rows, kag, m):
 
 
 def pick(pool, kag, n, cap):
+    hard = lambda p: p["difficulty"] in "45"            # not held back by the repo limit
     keys = {p["id"]: [(m, f(p), w) for m, (w, f) in MEASURES.items() if w] for p in pool}
     want = {(m, k): v / 119 * n for m in kag for k, v in kag[m].items()}
     have, per_repo, left, cut = C.Counter(), C.Counter(), list(pool), []
@@ -97,8 +99,8 @@ def pick(pool, kag, n, cap):
         cut.append(dict(best, pick=len(cut) + 1, why="below Kaggle's share when picked: " + ("; ".join(fills) or "nothing (fill)")))
         for m, k, w in keys[best["id"]]:
             have[(m, k)] += 1
-        per_repo[best["repo"]] += 1
-        left = [p for p in left if p is not best and per_repo[p["repo"]] < cap]
+        per_repo[best["repo"]] += not hard(best)
+        left = [p for p in left if p is not best and (hard(p) or per_repo[p["repo"]] < cap)]
     return cut
 
 
@@ -127,7 +129,7 @@ def main():
         f.writelines(l for l in open(out + "pool.jsonl") if json.loads(l)["instance_id"] in ids)
 
     v3 = [p for p in pool if p["in_v3"] == "1"]
-    print("%s: %d tasks of %d ready (%d in the pool) | at most %d a repo" % (a.name, len(cut), len(ready), len(pool), a.cap))
+    print("%s: %d tasks of %d ready (%d in the pool) | at most %d a repo at difficulty 1-3" % (a.name, len(cut), len(ready), len(pool), a.cap))
     for name, rows in (("cut", cut), ("v3", v3), ("pool", pool)):
         repos = C.Counter(p["repo"] for p in rows)
         print("  %-4s %5d tasks | %4d repos, biggest %3d | after Jan 2025 %4.1f%% | teacher solve on this text %4.1f%%, rows in an SFT file %4.1f%% | text %s" % (
