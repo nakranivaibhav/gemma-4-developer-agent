@@ -23,6 +23,8 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `paired.py` | paired comparison of two arms over shared tasks: bootstrap over tasks, P(A > B), by lane |
 | `info_gap.py`, `info_gap2.py` | do the existing names a gold patch relies on reach the model (tool results, issue); `info_gap2.py` looks each name up in the task image (outside lane) |
 | `r9_use.py` | how a run of e4b_pe_r9 / r10 used the spec list, the static check skill and the file outline command |
+| `locate_eval2.py` | the file ranker replayed on the term lists the model itself wrote (`_spec.txt` of a round 9 run) |
+| `check_places.py`, `places_eval.py` | a check script with an OTHER_PLACES finding (other definitions and callers of a changed function) and its replay on final patches in the task images, scored against the gold hunks |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |

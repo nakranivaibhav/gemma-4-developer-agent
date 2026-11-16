@@ -621,3 +621,8 @@ Plan:
 - 01:20Z: round 9 final (`e4b_pe_r9`): 20.0% (80 of 400; Kaggle 54 of 238, outside 26 of 162) against 83 of 400 for the
   bundle prompt; paired -0.8 points, P(better) 0.32. The spec list (271 of 400 tries) and the static check (246
   tries) were used and did not move the solved count; the outline command ran in 3 tries.
+- 02:05Z: round 10 interim, Kaggle lane: 25.2% (60 of 238) against 22.7% for the bundle prompt, but the model ran the
+  outline command in 1 of 237 tries, so round 10 is in effect a second sample of the bundle prompt and the gap is
+  run-to-run variation. Measured and not built: a callers / same-name finding in the check skill (points at a missed
+  gold place in 17 of 459 replayed tries). Round 11 (`e4b_pe_r11`) adds a worked example to the bundle prompt, a
+  two-place fix on an invented repository, to test showing instead of telling; it runs after round 10.
