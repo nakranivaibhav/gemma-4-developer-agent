@@ -626,3 +626,7 @@ Plan:
   run-to-run variation. Measured and not built: a callers / same-name finding in the check skill (points at a missed
   gold place in 17 of 459 replayed tries). Round 11 (`e4b_pe_r11`) adds a worked example to the bundle prompt, a
   two-place fix on an invented repository, to test showing instead of telling; it runs after round 10.
+- 02:45Z: round 10 final: 22.0% (88 of 400; Kaggle 60 of 238, outside 28 of 162), paired +1.2 points against the bundle
+  prompt (P(better) 0.71); a second sample of the bundle prompt, since its one change was not followed. Pooled at 4
+  tries per task, the bundle prompt beats the lean prompt by +3.1 points (171 against 146 of 800, P(better) 0.98).
+  Round 11 (bundle prompt + worked example) started 02:44Z.
