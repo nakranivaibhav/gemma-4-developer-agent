@@ -613,3 +613,8 @@ Plan:
 - 00:14Z: round 8 final (`e4b_pe_r8`, bundle prompt at temperature 0.2): 21.0% (84 of 400; Kaggle 58 of 238, outside
   26 of 162) against 83 of 400 at 0.7; paired +0.2 points, P(better) 0.53. No measured difference; the sampler
   stays at 0.7.
+- 00:58Z: round 9 interim (spec list + static check + file outline), Kaggle lane: 22.7% (54 of 238), equal to the
+  bundle prompt. The model wrote `_spec.txt` in 71% of tries and ran the check in 61%, but ran the outline command in
+  2 of 254 tries, and the share of patches carrying the issue's exact strings did not rise (36 of 60 against 40 of
+  56). Round 10 (`e4b_pe_r10`) makes the outline a fixed call in the call plan, as the only change against the
+  bundle prompt; it runs after round 9.
