@@ -25,6 +25,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 1c | Real steps on one multi-GPU box: update tokens/s at 2, 4, 8 trainer GPUs; tries/min per rollout GPU against tries in flight; idle share with `num_warmup_batches` raised | done 2026-11-15 (runs fs1 to fs4) |
 | 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | done 2026-11-15: 11 to 14 RTX PRO 6000 S or 13 to 17 RTX 5090, one 96 to 128 vCPU host |
 | 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | line met on steps 3 to 5 of fs3 and of fs4 (8x RTX PRO 6000 S, 4 + 4); not held after (776, 922 s). Next test needs the user's go (16x RTX 5090, past the 80% spend line) |
+| 3 | 16 groups per update on one 16x RTX 5090 box (8 + 8), pass line 600 s a step (user go 2026-11-16: "Yes go") | running: run fs5 |
 
 ## Spend
 
@@ -503,3 +504,38 @@ $1.82 a step over steps 2 to 7 of fs4.
 
 **Torn down 22:21Z:** Vast 60820058 destroyed, EC2 `i-007ef0b78777e08b5` terminated with its volume. Nothing of this
 project is rented.
+
+### 2026-11-16T03:42Z. Item 3 started: 16 groups per update on a 16x RTX 5090 box (run fs5), predictions
+
+The user's go (chat, 2026-11-16): test the 16x RTX 5090 option with 16 mixed groups per update instead of 8, and a
+step target of 600 s (the same groups per minute as 8 per 300 s). Tries per group stay at 8. This is one change to
+e4b_m2's learning settings; the rest stands (`at_cut`, the nudge penalty, all 2,557 tasks, the step-20 adapter). The
+go covers passing the 80% Vast line and the $35 credit floor for this one test (credit $48.30 at 03:38Z).
+
+- **GPU box:** Vast 60874732, 16x RTX 5090, 384 cores, 755 GB RAM, Vietnam, $13.75/h with 300 GB of disk, rented
+  03:38Z. A timer on this machine destroys both machines at 05:23Z whatever happens.
+- **Docker host:** EC2 `i-065c3fd067b046460`, c6a.24xlarge spot (96 vCPU, 184 GB RAM, 3,000 GB gp3), ap-southeast-1,
+  up 03:35Z, about $1.6/h. Spot had no c7a.24xlarge (96 full cores) in the region at 03:35Z.
+- **Route, GPU box to Docker host:** TCP connect 26.8 ms median over 10 (26.4 to 27.5); the trace leaves Vietnam on
+  Viettel's own network straight to AWS Singapore. Taiwan's 16x boxes were 47 to 53 ms from the same host.
+- **Code:** the tree fs4 ran (this checkout's working tree with the T23 + T24 trainer file and the T25 block laid
+  over it), not origin/main's newer files of other work.
+- **Settings:** 8 trainer + 8 rollout GPUs, `data.train_batch_size` 16 and `ppo_mini_batch_size` 16,
+  `num_warmup_batches` 6 (7 x 16 x 8 = 896 tries in flight; fs4 had 640 on 4 rollout GPUs), 16 agent-loop workers with
+  72 slots and 8 links each (fs4: 8 workers; 56 to 65 tries each), 8 steps.
+
+| Quantity | Predicted for fs5 | From |
+|---|---|---|
+| Update tokens/s, 8 trainer RTX 5090 | 14,800 to 15,800 | 1a: 2,160 per 5090 alone; 1c: 0.95 with 8 together; fs2 to fs4: the run reaches 0.90 of the bench |
+| Tokens in one update | 6.3 M mean (2 x 3.17 M), most between 4.5 and 7.5 M | 14 warm steps of fs2 to fs4 |
+| Update time, a mean step | 400 to 425 s | the two rows above |
+| Mixed groups finished per 600 s | 17 to 19 (16 needed) | fs4: 5.1 per 300 s on 4 RTX PRO 6000 S; 8 RTX 5090 are 1.86 times that |
+| Warm step, once the first wave's stock is used | 500 to 570 s, set by generation | 600 x 16 / 17 to 19 |
+| Staleness, mean / worst | about 2 / 3 to 4 (fs4: 3.4 / 4 at step 5) | a group takes 18 to 20 min from queue to ready |
+| Docker host CPU | about 77% of 96 vCPU at 896 containers | fs4: 55% at 640 on the same core type |
+| Step 1 (cold start) | 17 to 20 min | fs1 to fs4: 933 to 964 s of wait |
+| Cost | $15.4/h; about $2.3 a step of 16 groups at 540 s ($1.15 per 8 groups) | prices above |
+
+**Pass line for this test:** three consecutive warm steps under 600 s each after the first wave's stock is gone,
+tries left out under 2%, no tunnel reopens, staleness reported.
+
