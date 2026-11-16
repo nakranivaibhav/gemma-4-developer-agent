@@ -10,7 +10,7 @@
   paramiko, which envs/harness does not have ("Install paramiko package to enable ssh:// support").
 - `Slots`: at most ext.sandbox.slots containers at once over all agent-loop workers (each worker gets its share), and
   no try starts while the Docker host's free RAM or free disk is under the config's floor: this machine's, or the
-  remote host's over ssh (MemAvailable and `df /`, as run 9's sampler read it), nor, with a remote host, while this
+  remote host's over ssh (MemAvailable, and the free disk of Docker's own folders, DOCKER_DIRS), nor, with a remote host, while this
   machine's free RAM is under local_ram_free_gb (the harness runs here), nor before Docker answers through the tunnel.
   Each try let in takes try_ram_gb (and harness_ram_gb here) off the readings until the next one (`Room`). The
   floors are free RAM once the trainer and vLLM have loaded, so they hold headroom only (the smoke run of 2026-11-10
@@ -67,12 +67,27 @@ def free_ram_gb() -> float:
     return info["MemAvailable"] / 2**20
 
 
-def free_disk_gb(path: str = "/") -> float:
-    """Free disk on `path`: `/`, where Docker keeps its images, as run 9's sampler read it (df /)."""
-    return shutil.disk_usage(path).free / 2**30
+# Where Docker keeps images and containers: its own folder (the overlay2 image store) and containerd's (the containerd
+# image store, Docker 29's default). 2026-11-16 (fs6): the Docker host had both on its local NVMe disks (5.2 TB) and a
+# 200 GB root volume; the reading was `df /`, so the run saw 173 GB free whatever the images took.
+DOCKER_DIRS = ("/var/lib/docker", "/var/lib/containerd")
 
 
-REMOTE_READ = "awk '/MemAvailable/ {print $2}' /proc/meminfo; df --output=avail -B1 / | tail -1"
+def free_disk_gb(paths: tuple[str, ...] = DOCKER_DIRS) -> float:
+    """Free disk where Docker keeps its images and containers: the fuller file system of its folders (the same one
+    when they share a disk), or `/` on a machine that has neither folder."""
+    have = [p for p in paths if os.path.exists(p)] or ["/"]
+    return min(shutil.disk_usage(p).free for p in have) / 2**30
+
+
+def remote_read(paths: tuple[str, ...] = DOCKER_DIRS) -> str:
+    """The shell line for a remote host: MemAvailable in kB, then the smallest free-bytes figure of `paths`. df skips
+    a folder the host does not have; with none of them it prints no number and the read fails (host_free_gb)."""
+    return ("awk '/MemAvailable/ {print $2}' /proc/meminfo; "
+            f"df --output=avail -B1 {' '.join(paths)} 2>/dev/null | grep -v Avail | sort -n | head -1")
+
+
+REMOTE_READ = remote_read()
 
 
 def host_free_gb(host: str | None) -> tuple[float, float] | None:

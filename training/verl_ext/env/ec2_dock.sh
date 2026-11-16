@@ -14,6 +14,13 @@
 #   the rented-VM path unchanged:
 #       bash kits/swe-agent/remote/dock_setup.sh root@<ip> 22 <gpu user@host> <gpu port>
 #   after `allow <region> <the GPU box's outbound address>`. AWS creds come from .env.
+#   A type with local NVMe disks (c6id, m6id, i4i, ...): the disks become one RAID 0 file system, and Docker's and
+#   containerd's folders are put on it BEFORE Docker is installed, so images and containers never touch the EBS
+#   volume (give it 200 GB then). fs5, 2026-11-16, on one gp3 volume: image unpacking held the volume at its 1,000
+#   MB/s and the Docker daemon stopped answering for 8 min; fs6 on 4 local disks (5.2 TB): no stall, 889 containers.
+#   The disks are empty again after a stop, which a one-time spot host never sees. The run reads its free disk from
+#   Docker's folders (sandbox.DOCKER_DIRS). sshd takes 500 unauthenticated connections at once (16 agent-loop workers
+#   x 8 tunnel links open theirs together; the default 10 drops the rest).
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 set -a; . ./.env; set +a
@@ -23,6 +30,25 @@ sg() { aws ec2 describe-security-groups --region "$R" --filters Name=group-name,
          --query 'SecurityGroups[0].GroupId' --output text; }
 allow() { aws ec2 authorize-security-group-ingress --region "$R" --group-id "$1" --protocol tcp --port 22 \
             --cidr "$2/32" --query Return --output text 2>&1 | grep -v InvalidPermission.Duplicate || true; }
+host_prep() {       # on the new host, before Docker is installed
+  ssh -i "$KEY" -o BatchMode=yes "root@$1" bash -s <<'PREP'
+set -e
+devs=$(lsblk -dn -o NAME,MODEL | awk '/Instance Storage/ {print "/dev/" $1}')
+n=$(echo $devs | wc -w)
+if [ "$n" -gt 0 ]; then
+  command -v mdadm >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mdadm; } >/dev/null 2>&1
+  mdadm --create /dev/md0 --level=0 --raid-devices="$n" $devs --force --run >/dev/null 2>&1
+  mkfs.ext4 -q -F -E lazy_itable_init=1,lazy_journal_init=1,nodiscard /dev/md0
+  mkdir -p /mnt/nvme /var/lib/docker /var/lib/containerd
+  mount -o noatime,discard /dev/md0 /mnt/nvme
+  mkdir -p /mnt/nvme/docker /mnt/nvme/containerd
+  mount --bind /mnt/nvme/docker /var/lib/docker
+  mount --bind /mnt/nvme/containerd /var/lib/containerd
+fi
+printf 'MaxStartups 500:30:1000\nMaxSessions 200\n' > /etc/ssh/sshd_config.d/90-gm.conf
+systemctl reload ssh
+PREP
+}
 case $CMD in
   up)
     T=${3:-c6a.16xlarge}; GB=${4:-1000}
@@ -51,7 +77,8 @@ case $CMD in
       --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
     until ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "root@$IP" \
       'test -f /var/run/gm_ready' 2>/dev/null; do sleep 10; done
-    echo "ready: $ID at $IP ($(ssh -i "$KEY" "root@$IP" 'echo $(nproc) vCPU, $(free -g | awk "/Mem:/{print \$2}") GB RAM, $(df -h --output=avail / | tail -1) free'))"
+    host_prep "$IP"
+    echo "ready: $ID at $IP ($(ssh -i "$KEY" "root@$IP" 'echo $(nproc) vCPU, $(free -g | awk "/Mem:/{print \$2}") GB RAM, $(df -h --output=avail $(test -d /var/lib/docker && echo /var/lib/docker || echo /) | tail -1) free for Docker, $(lsblk -dn -o MODEL | grep -c "Instance Storage") local disks'))"
     echo "terminate with: bash $0 down $R $ID" ;;
   allow)
     allow "$(sg)" "${3:?ip}"; echo "port 22 open to $3" ;;
@@ -64,5 +91,5 @@ case $CMD in
       --query 'Reservations[].Instances[].[InstanceId,InstanceType,InstanceLifecycle,State.Name,PublicIpAddress,LaunchTime]' --output text
     aws ec2 describe-volumes --region "$R" --filters Name=tag:gm,Values=fast-step \
       --query 'Volumes[].[VolumeId,Size,State]' --output text ;;
-  *) sed -n 2,16p "$0"; exit 2 ;;
+  *) sed -n 2,23p "$0"; exit 2 ;;
 esac

@@ -127,7 +127,7 @@ def test_a_burst_shares_one_reading_and_takes_its_ram(monkeypatch):
 
 
 def test_remote_read(monkeypatch):
-    """ssh's two numbers (kB of MemAvailable, bytes free on /) in GB; a timeout, a failed ssh (exit 255, nothing on
+    """ssh's two numbers (kB of MemAvailable, bytes free on Docker's disk) in GB; a timeout, a failed ssh (exit 255, nothing on
     stdout), a failed command (numbers but a non-zero exit) or output that is not two numbers is a failed read (None),
     never an exception."""
     out = {"stdout": "16384000\n107374182400\n", "code": 0}
@@ -164,7 +164,36 @@ def test_failed_reads_keep_the_last_reading_then_none(monkeypatch):
 
 def test_local_read_is_this_machine():
     ram, disk = sandbox.host_free_gb(None)
-    assert ram > 0 and disk > 0 and abs(disk - sandbox.free_disk_gb("/")) < 1      # `/`, read twice
+    assert ram > 0 and disk > 0 and abs(disk - sandbox.free_disk_gb()) < 1         # Docker's disk, read twice
+
+
+def test_free_disk_is_dockers_disk(monkeypatch, tmp_path):
+    """The reading is the fuller file system of Docker's folders, not `/`: with images on a data disk and a small root
+    volume, `/` says nothing about room for images (fs6, 2026-11-16). A machine with neither folder reads `/`."""
+    free = {str(tmp_path / "docker"): 500 * 2**30, str(tmp_path / "containerd"): 300 * 2**30, "/": 7 * 2**30}
+    monkeypatch.setattr(sandbox.shutil, "disk_usage", lambda p: type("U", (), {"free": free[p]}))
+    paths = tuple(p for p in free if p != "/")
+    assert sandbox.free_disk_gb(paths) == 7.0                                      # neither folder exists yet
+    (tmp_path / "docker").mkdir()
+    assert sandbox.free_disk_gb(paths) == 500.0
+    (tmp_path / "containerd").mkdir()
+    assert sandbox.free_disk_gb(paths) == 300.0
+
+
+def test_remote_read_line_reads_dockers_folders(tmp_path):
+    """The shell line itself, run here: the smallest free-bytes figure of the folders that exist, a missing folder
+    skipped; no folder at all gives one number only, which host_free_gb takes as a failed read."""
+    def run(paths):
+        r = sandbox.subprocess.run(["bash", "-c", sandbox.remote_read(paths)], capture_output=True, text=True)
+        return [float(x) for x in r.stdout.split()]
+
+    assert sandbox.REMOTE_READ == sandbox.remote_read(("/var/lib/docker", "/var/lib/containerd"))
+    gone = str(tmp_path / "gone")
+    ram, disk = run((str(tmp_path), gone))
+    assert ram > 0 and abs(disk - sandbox.shutil.disk_usage(tmp_path).free) < 2**30
+    two = ("/", "/dev/shm")
+    assert abs(run(two)[1] - min(sandbox.shutil.disk_usage(p).free for p in two)) < 2**30
+    assert len(run((gone,))) == 1
 
 
 class FakeSsh:
