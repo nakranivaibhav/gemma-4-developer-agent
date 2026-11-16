@@ -12,7 +12,8 @@ under 300 s of wall clock, with e4b_m2's learning settings: 8 tries per task, 8 
 reward, the fixed nudge penalty (c67dfcf), all 2,557 tasks. Start adapter for every test: e4b_m2 step 20
 (`runs/rl/e4b_m2_box/dock/e4b_m2_probe/adapter_s0020`, md5 `e77aa15724c7`), with `adapter_guard` on.
 
-**Rules.** Spend cap $80 Vast + $40 EC2, report at 80%. Vast credit never below $35 ($15 floor + $20 for the other
+**Rules.** Spend cap $80 Vast + $40 EC2, report at 80% (2026-11-16: the user approved a new Vast cap for run fs6,
+about $25 more, so about $105). Vast credit never below $35 ($15 floor + $20 for the other
 session). No 8x B200 node without the user's go. No box left rented when it is not running a test.
 
 ## Plan
@@ -26,6 +27,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | done 2026-11-15: 11 to 14 RTX PRO 6000 S or 13 to 17 RTX 5090, one 96 to 128 vCPU host |
 | 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | line met on steps 3 to 5 of fs3 and of fs4 (8x RTX PRO 6000 S, 4 + 4); not held after (776, 922 s). Next test needs the user's go (16x RTX 5090, past the 80% spend line) |
 | 3 | 16 groups per update on one 16x RTX 5090 box (8 + 8), pass line 600 s a step (user go 2026-11-16: "Yes go") | run 2026-11-16 (fs5): line not met. Steps 2 and 4 at 500 and 412 s, step 3 at 1,591 s; the update holds 16,100 to 16,500 tokens/s; the new Docker host's image supply and a stall of its Docker daemon starved generation. Reopen with the images on the host before the run |
+| 3b | Item 3 again with the images on the Docker host before the run and Docker on local NVMe (user go 2026-11-16: "the new cap is approved go") | running: run fs6 |
 
 ## Spend
 
@@ -625,4 +627,36 @@ uninterruptible wait rose from 195 to 876 and fell to 3 at 05:12:52Z (`dstate.lo
 **Cost and state.** Vast $21.85 (95 min at $13.75/h), EC2 about $4. Project totals: about $78 of $80 Vast, about $12
 of $40 EC2. A $25 payment reached the Vast account at 04:50Z; credit $45.63 at 05:15Z. Vast 60874732 destroyed and
 EC2 `i-065c3fd067b046460` terminated at 05:13:30Z; the spot request is cancelled. Nothing of this project is rented.
+
+### 2026-11-16T05:58Z. Item 3b started: run fs6, the fs5 settings with the two brakes taken away; predictions
+
+The user's go (chat, 2026-11-16): "okay the new cap is approved go. and finish fast now". Same settings as fs5 (8 + 8
+RTX 5090, 16 groups per update, `num_warmup_batches` 6, 16 workers, 8 links each). What is different:
+
+- **Docker host:** EC2 `i-06202dcdb42b0c72a`, c6id.24xlarge spot (96 vCPU, 185 GB RAM), ap-southeast-1, up 05:51Z,
+  about $1.9/h. Docker's and containerd's folders sit on its four local NVMe disks as one 5.2 TB RAID 0, not on an
+  EBS volume. The run reads the host's free disk with `df /` (the 200 GB root volume), so `ext.sandbox.disk_free_gb`
+  is 20 for this run (the pull need is then 140 GB against 190 GB free on `/`).
+- **Images before the run:** the deck's first 900 images are pulled on the host with 96 `docker pull` at once, from
+  05:53:35Z (the deck's order from fs5's config; fs5's first 300 pulled images are its first 300). 15 images and
+  123 GB after 100 s, 300 to 360 MB/s coming in.
+- **Adapter and rows through the Docker host:** staged there in 53 s (573 MB), copied to the GPU box from there.
+- **GPU box:** Vast 60886751, the machine of fs5 (16x RTX 5090, Vietnam), $13.75/h, rented 05:55:49Z. A timer destroys
+  both machines at 07:41Z.
+
+| Quantity | Predicted for fs6 | From |
+|---|---|---|
+| Queue to start of a try | under 60 s at the 90th percentile | fs4 on a host with its images: 6 s median, 47 s |
+| Tries running | 750 to 850 of 896 open; 85 to 100 calls per rollout GPU | fs4: 398 to 495 running of 640 |
+| Output tokens/s, 8 rollout GPUs | 14,500 to 16,500 | fs5: 13,300 to 14,100 at 65 to 78 calls per GPU; 1a: 1,976 per 5090 at 100 |
+| Mixed groups finished per 600 s | 17 to 21 (16 needed) | fs5's one window: 16 to 21 |
+| Update | 375 to 405 s for 6.2 to 6.5 M tokens at 16,100 to 16,500 tokens/s | fs5 steps 2 to 4 |
+| Warm step | 400 to 560 s | the larger of the update and the time to 16 mixed groups |
+| Staleness, mean / worst | about 2 / 3 to 4 | a group takes 15 to 18 min over steps of 7 to 9 min |
+| Docker host CPU | 70 to 80% at 800 containers | fs5: 39% at 450 to 675, with the pulls beside |
+| Tries left out | under 2%; no Docker daemon stall (threads in uninterruptible wait sampled every 20 s) | fs4: 0 of 1,885 |
+| Setup, rent to launch | about 6 min, then about 7.5 min to the first try | fs5 without its 19 min upload |
+
+**Pass line:** three consecutive warm steps under 600 s after the first wave's stock is used, tries left out under
+2%, no tunnel reopens, staleness reported.
 
