@@ -28,6 +28,7 @@ Then save them with one `write_file`: `filepath` `_spec.txt`, one line for each 
 - If the issue includes a code snippet that reproduces the problem, run it once with `python -c` (one call, no file) to see the real error.
 - Read the spot with `read_file` and `start_line` / `end_line` (about 40-60 lines). One call returns at most 150 lines, with or without a range. If the result has `is_truncated`, continue from `end_line` + 1. Never ask for lines you already have.
 - Read the implementation plus one caller or test that shows the contract.
+- Before the first edit of a file, list what that file already has, in one `run_command`: `grep -nE "^ *(async def|def|class) |^[A-Za-z_]+ = |^(from|import) " path/to/file.py | cut -c1-100 | head -100`. Build the fix from the helpers, constants, exceptions and imports it shows instead of writing new ones, and `read_file` the ones the fix will call.
 - For a bug: find where the wrong behaviour is produced, not where it is observed.
 - For a feature: find the closest existing sibling (a similar function, option or class) and copy its pattern, including registration points such as `__all__`, option lists, dispatch tables and imports.
 - Do not repeat a search that already answered the question.

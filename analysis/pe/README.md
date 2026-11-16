@@ -20,6 +20,8 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `locate.py`, `locate_eval.py` | a lexical file ranker (terms from a list, weighted by rarity, definitions and path) and its replay on the outside tasks: rank of the gold file |
 | `reach_eval.py` | whether the gold hunks a try missed mention a function or class the try changed |
 | `within_task2.py` | screen of try behaviours within tasks solved in some tries only |
+| `paired.py` | paired comparison of two arms over shared tasks: bootstrap over tasks, P(A > B), by lane |
+| `info_gap.py`, `info_gap2.py` | do the existing names a gold patch relies on reach the model (tool results, issue); `info_gap2.py` looks each name up in the task image (outside lane) |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |

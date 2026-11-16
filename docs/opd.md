@@ -604,3 +604,9 @@ Plan:
   no patch at all; Kaggle issues carry no runnable example. No skill is built on the ranker or a callers listing.
 - 23:15Z: round 7 final (`e4b_pe_r7`, lean prompt + `retry-edit`): 18.3% (73 of 400; Kaggle 50 of 238, outside 23 of
   162) against 73 of 399 for the lean prompt alone. Round 8 (bundle prompt at temperature 0.2) started 23:15Z.
+- 00:00Z: round 8 interim (bundle prompt at temperature 0.2), Kaggle lane: 24.4% (58 of 238) against 22.7% at 0.7;
+  paired +1.7 points, P(better) 0.74, so inside the noise. A paired bootstrap of all finished arms shows one
+  400-try round resolves about +-3.5 points: only round 6 (thoughts dropped) is a clear loss. New trace finding: in
+  179 of 306 unsolved outside tries that edited the right file, a name the gold patch relies on (a helper, constant,
+  exception) was never shown to the model, and in 124 of those it lives in the gold-patch files. Round 9 therefore
+  also gets a one-command outline of the file before its first edit (now three coupled changes against round 1).
