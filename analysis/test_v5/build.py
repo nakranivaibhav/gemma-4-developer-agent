@@ -5,8 +5,9 @@ fair, at most CAP tasks a repo, and the task was not used:
   --used any   in no run ledger at all (both difficulty bands)
   --used rl    difficulty 3-5 may have been tried in data-collection runs, never in an RL or OPD run;
                difficulty 1-2 stays "in no run ledger"
-Steering: Kaggle's difficulty mix as far as the supply goes, PR text before issue text, repos with few train tasks
-first (the whole repo leaves train), then less-known repos. Nothing is picked by how any model scored on it.
+Steering: Kaggle's difficulty mix as far as the supply goes and, inside each difficulty, Kaggle's share of small
+fixes and of vague texts that give no place; then PR text before issue text, repos with few train tasks first (the
+whole repo leaves train), then less-known repos. Nothing is picked by how any model scored on it.
 
 Kaggle lane: block A (the 42 rich tasks, never shown to the judge that picked train tasks) plus block-T tasks up
 to Kaggle's own difficulty mix, fewest "same kind" train tasks first; the other block-T tasks go to train.
@@ -23,7 +24,15 @@ import json
 import os
 
 CUT = "2025-02"
-KAGGLE_MIX = {1: 16, 2: 31, 3: 31, 4: 25, 5: 16}        # difficulty labels of the 119 Kaggle tasks
+# Kaggle's 119 sample tasks by difficulty, from the labeller that also labelled the outside tasks
+# (runs/judge/triage_v2_cal; analysis/train_cut/kaggle_target.py). Per difficulty: tasks, of them fixes of 200 tokens
+# or less, of them texts with no place for the change and a vague spec.
+KAGGLE_MIX = {1: 35, 2: 39, 3: 23, 4: 17, 5: 5}
+KAGGLE_SMALL = {1: 34, 2: 30, 3: 14, 4: 3, 5: 0}
+KAGGLE_VAGUE = {1: 0, 2: 10, 3: 14, 4: 10, 5: 2}
+# The same tasks by the older labels (results/task_map/labels.jsonl), which rate them about one level harder. The
+# Kaggle lane was split with these, among Kaggle tasks only, and stays as frozen.
+KAGGLE_MIX_OLD = {1: 16, 2: 31, 3: 31, 4: 25, 5: 16}
 HARD = (3, 4, 5)
 
 
@@ -70,6 +79,7 @@ def main():
     for f in ("labels.tsv", "v2_labels.tsv"):
         for r in csv.DictReader(open(M + "/results/train_triage/" + f), delimiter="\t"):
             tri[base(r["id"])] = r
+    row_label = {r["id"]: r for r in csv.DictReader(open(M + "/tasks/train_v3.csv"))}
     meta = {json.loads(l)["repo"]: json.loads(l) for l in open(W + "repo_meta.jsonl")}
     runs_of = C.defaultdict(set)
     for k, v in json.load(open(W + "touched.json")).items():
@@ -83,6 +93,9 @@ def main():
                  in_run=bool(runs_of[b]), in_rl=any(x.startswith("rl/") or x == "opd" for x in runs_of[b]), in_sft=b in sft,
                  stars=meta.get(d["repo"], {}).get("stargazers_count", 10 ** 9), repo_created=meta.get(d["repo"], {}).get("created_at", "")[:10],
                  category=tri.get(b, {}).get("category", "?"), tok=int(tri.get(b, {}).get("tok_code") or 0))
+        # labels of the text the task is shown with; a written PR text has no labels of its own and takes its issue row's
+        shown = row_label.get((d["rows"].get("pr") or d["rows"].get("issue"))[0]) or row_label.get(b, {})
+        d.update(small=d["tok"] <= 200, vague=shown.get("location_given") in ("none", "behaviour_only") and shown.get("fix_spec") == "vague")
 
     def allowed(r):
         if r["created"] < CUT or not r["fair"] or in_repo[r["repo"]] > a.max_repo:
@@ -93,33 +106,61 @@ def main():
     pool = sorted((r for r in tasks.values() if allowed(r)), key=lambda r: (r["in_run"], "pr" not in r["rows"], in_repo[r["repo"]], r["stars"], h(r["id"])))
     print("rule for used tasks: %s | pool %d tasks in %d repos, difficulty 3-5: %d" % (
         a.used, len(pool), len({r["repo"] for r in pool}), sum(r["difficulty"] in HARD for r in pool)))
+    for d in (1, 2, 3, 4, 5):
+        g = [r for r in pool if r["difficulty"] == d]
+        print("  pool difficulty %d: %3d tasks in %3d repos | fix of 200 tokens or less %3d | no place + vague spec %3d" % (
+            d, len(g), len({r["repo"] for r in g}), sum(r["small"] for r in g), sum(r["vague"] for r in g)))
     per_repo, picked = C.Counter(), []
 
-    def take(band, n):
-        got = 0
-        for r in pool:
-            if got >= n:
+    def take(band, n, shape=None):
+        """Up to n tasks of the band, in pool order. With shape = (small fixes wanted, vague texts wanted), the next
+        task is the first one that fills the most of what is still missing on those two counts."""
+        got, small, vague = [], 0, 0
+        while len(got) < n:
+            free = [r for r in pool if r["difficulty"] in band and r not in picked and per_repo[r["repo"]] < a.cap]
+            if not free:
                 break
-            if r["difficulty"] in band and r not in picked and per_repo[r["repo"]] < a.cap:
-                picked.append(r)
-                per_repo[r["repo"]] += 1
-                got += 1
-        return got
+            if shape:
+                rest = n - len(got)
+                need_small, need_vague = shape[0] - small, shape[1] - vague
+                # a small fix helps while small fixes are missing; a larger one helps once the rest must all be larger
+                fit = lambda r: (r["small"] if need_small > 0 else not r["small"] if rest > need_small else 0) + \
+                                (r["vague"] if need_vague > 0 else not r["vague"] if rest > need_vague else 0)
+                r = max(free, key=fit)          # max keeps the first of equals, so pool order breaks ties
+            else:
+                r = free[0]
+            picked.append(r)
+            got.append(r)
+            per_repo[r["repo"]] += 1
+            small, vague = small + r["small"], vague + r["vague"]
+        return len(got)
 
     tot = sum(KAGGLE_MIX.values())
-    for d in (5, 4, 3):                                   # each hard level up to Kaggle's share, then any hard task
-        take((d,), round(a.outside * KAGGLE_MIX[d] / tot))
-    take(HARD, round(a.outside * sum(KAGGLE_MIX[k] for k in HARD) / tot) - len(picked))
+    def shape(d, n):
+        return round(n * KAGGLE_SMALL[d] / KAGGLE_MIX[d]), round(n * KAGGLE_VAGUE[d] / KAGGLE_MIX[d])
+
+    hard_n = round(a.outside * sum(KAGGLE_MIX[k] for k in HARD) / tot)
+    for d in (5, 4):                                      # each very hard level up to Kaggle's share
+        n = round(a.outside * KAGGLE_MIX[d] / tot)
+        take((d,), n, shape(d, n))
+    take((3,), hard_n - len(picked), shape(3, hard_n - len(picked)))      # difficulty 3 fills what 4-5 could not supply
     rest = a.outside - len(picked)
-    one = take((1,), round(rest * KAGGLE_MIX[1] / (KAGGLE_MIX[1] + KAGGLE_MIX[2])))
-    take((2,), rest - one)
-    take((1, 2), a.outside - len(picked))
+    n1 = round(rest * KAGGLE_MIX[1] / (KAGGLE_MIX[1] + KAGGLE_MIX[2]))
+    one = take((1,), n1, shape(1, n1))
+    take((2,), rest - one, shape(2, rest - one))
+    take((1, 2, 3), a.outside - len(picked))
 
     print("\noutside lane: %d tasks in %d repos (target %d, at most %d a repo)" % (len(picked), len(per_repo), a.outside, a.cap))
     mix("difficulty", picked, lambda r: r["difficulty"])
     print("  %-22s %s" % ("Kaggle difficulty", "  ".join("%d %d (%.0f%%)" % (k, v, 100 * v / tot) for k, v in KAGGLE_MIX.items())))
     mix("category", picked, lambda r: r["category"])
     mix("fix size, tokens", picked, lambda r: size_bin(r["tok"]))
+    for d in (1, 2, 3, 4, 5):
+        g = [r for r in picked if r["difficulty"] == d]
+        if g:
+            print("    difficulty %d: %3d tasks | fix of 200 tokens or less %3.0f%% (Kaggle %3.0f%%) | no place + vague spec %3.0f%% (Kaggle %3.0f%%)" % (
+                d, len(g), 100 * sum(r["small"] for r in g) / len(g), 100 * KAGGLE_SMALL[d] / KAGGLE_MIX[d],
+                100 * sum(r["vague"] for r in g) / len(g), 100 * KAGGLE_VAGUE[d] / KAGGLE_MIX[d]))
     mix("text shown", picked, lambda r: ("pr" if "pr" in r["rows"] else "issue") + ("" if r["rows"].get("pr", r["rows"].get("issue"))[1] == "none" else "+note"))
     mix("task year", picked, lambda r: r["created"][:4])
     mix("repo stars", picked, lambda r: "a under 500" if r["stars"] < 500 else "b 500-2k" if r["stars"] < 2000 else "c 2k-10k" if r["stars"] < 10000 else "d 10k+")
@@ -161,7 +202,7 @@ def main():
     block_t = sorted((r for r in rows if r["block"] == "T"), key=lambda r: (same[r["id"]], h(r["id"])))
     keep_t, have = [], C.Counter(lab[r["id"]]["difficulty"] for r in block_a)
     for d in (5, 4, 3, 2, 1):
-        want = max(round(a.kaggle * KAGGLE_MIX[d] / tot) - have[d], 0)
+        want = max(round(a.kaggle * KAGGLE_MIX_OLD[d] / sum(KAGGLE_MIX_OLD.values())) - have[d], 0)
         keep_t += [r for r in block_t if lab[r["id"]]["difficulty"] == d][:want]
     keep_t = keep_t[:max(a.kaggle - len(block_a), 0)]
     send = [r for r in block_t if r not in keep_t]
