@@ -27,7 +27,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 1d | Restate the GPUs and Docker hosts needed for under 300 s from 1a-1c | done 2026-11-15: 11 to 14 RTX PRO 6000 S or 13 to 17 RTX 5090, one 96 to 128 vCPU host |
 | 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | line met on steps 3 to 5 of fs3 and of fs4 (8x RTX PRO 6000 S, 4 + 4); not held after (776, 922 s). Next test needs the user's go (16x RTX 5090, past the 80% spend line) |
 | 3 | 16 groups per update on one 16x RTX 5090 box (8 + 8), pass line 600 s a step (user go 2026-11-16: "Yes go") | run 2026-11-16 (fs5): line not met. Steps 2 and 4 at 500 and 412 s, step 3 at 1,591 s; the update holds 16,100 to 16,500 tokens/s; the new Docker host's image supply and a stall of its Docker daemon starved generation. Reopen with the images on the host before the run |
-| 3b | Item 3 again with the images on the Docker host before the run and Docker on local NVMe (user go 2026-11-16: "the new cap is approved go") | running: run fs6 |
+| 3b | Item 3 again with the images on the Docker host before the run and Docker on local NVMe (user go 2026-11-16: "the new cap is approved go") | run 2026-11-16 (fs6): line met. Steps 2 to 7 at 465, 446, 422, 378, 308, 323 s (six in a row under 600 s), 1 of 3,776 tries left out, no tunnel reopen, staleness 1.0 to 2.2 mean and 3 worst |
 
 ## Spend
 
@@ -38,7 +38,8 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 2026-11-15 | setup-speed test box (60822288, destroyed 18:47Z) | about $0.15 | $0 |
 | 2026-11-15 | items 1b, 1c, 2: 8x RTX PRO 6000 S (60820058, 18:11Z to 22:21Z, $12.55/h) and the EC2 Docker host (m6a.24xlarge spot, 18:10Z to 22:21Z, with its gp3 volume) | $52.3 | about $8 |
 | 2026-11-16 | item 3, run fs5: 16x RTX 5090 (60874732, 03:38Z to 05:13Z, $13.75/h) and the EC2 Docker host (c6a.24xlarge spot, ap-southeast-1, 03:35Z to 05:14Z, 3,000 GB gp3) | $21.9 | about $4 |
-| | **Total** (caps $80 and $40; 80% lines $64 and $32) | **about $78** | **about $12** |
+| 2026-11-16 | item 3b, run fs6: 16x RTX 5090 (60886751, 05:55:49Z to 07:20:09Z, $13.75/h) and the EC2 Docker host (c6id.24xlarge spot, ap-southeast-1, 05:50:55Z to 07:20Z, about $1.90/h) | $19.3 | about $3 |
+| | **Total** (Vast cap $80 raised by the user for fs6; EC2 cap $40) | **about $97** | **about $15** |
 
 ## Log
 
@@ -659,4 +660,80 @@ RTX 5090, 16 groups per update, `num_warmup_batches` 6, 16 workers, 8 links each
 
 **Pass line:** three consecutive warm steps under 600 s after the first wave's stock is used, tries left out under
 2%, no tunnel reopens, staleness reported.
+
+### 2026-11-16T07:21Z. Run fs6: 16 groups per update, images on the host first, Docker on local NVMe (item 3b)
+
+Source: `runs/rl/fast_step/fs6/` (metrics, config, trained.jsonl, fs6.log.gz, fs6_steps.txt, fs6_groups_time.txt,
+fs6_gen_rate.txt, fs6_flight.txt, fs6_try_time.json, fs6_gpusamp.log, hostload.log, ahead.done, ahead.err). Vast
+60886751 (16x RTX 5090, Vietnam) with the task containers on EC2 `i-06202dcdb42b0c72a` (c6id.24xlarge spot, 96 vCPU,
+ap-southeast-1). Settings as the entry above. Launched 06:05:35Z; first try 06:14:18Z; the trainer's clock starts at
+about 06:13:18Z; both machines torn down at 07:20:09Z after step 7, before the 07:41Z timer.
+
+| Step | Wall | Wait for tries | Update | Tokens | Update tok/s | Staleness mean / worst | Groups dropped by the filter |
+|---|---|---|---|---|---|---|---|
+| 1 | 1,574 s | 1,218 s | 344 s | 4.82 M | 13,984 | 0 / 0 | 83 |
+| 2 | 465 s | 0 s | 455 s | 7.31 M | 16,062 | 1.00 / 1 | 42 |
+| 3 | 446 s | 96 s | 341 s | 5.45 M | 15,962 | 1.51 / 2 | 57 |
+| 4 | 422 s | 148 s | 264 s | 4.29 M | 16,221 | 1.41 / 3 | 40 |
+| 5 | 378 s | 0 s | 369 s | 5.87 M | 15,917 | 1.76 / 3 | 39 |
+| 6 | 308 s | 0 s | 299 s | 4.84 M | 16,198 | 1.96 / 3 | 21 |
+| 7 | 323 s | 0 s | 314 s | 5.05 M | 16,101 | 2.22 / 3 | 36 |
+
+**Pass line (three consecutive warm steps under 600 s, under 2% left out, no tunnel reopens, staleness reported):
+met.** Steps 2 to 7 are six in a row under 600 s (mean 390 s); steps 3 and 4 waited for tries, so they did not come
+from the first wave's stock. 1 of 3,776 finished tries left out (0.03%, `unknown_error`). No tunnel reopen. No step is
+under 300 s: the project's first goal (8 groups, 300 s) is a different setting and is not what this run measured.
+
+| Quantity | Predicted | Measured |
+|---|---|---|
+| Queue to start of a try | under 60 s at the 90th percentile | 8 s median, 49 s at the 90th percentile, 68 s at the 99th (fs5: 507 and 894 s) |
+| Tries running | 750 to 850 of 896 open; 85 to 100 calls per rollout GPU | first wave up to 889; from 06:32Z 348 to 582 running with 126 to 329 finished tries held in groups still open; 37 to 78 calls per GPU. Predicted too high |
+| Output tokens/s, 8 rollout GPUs | 14,500 to 16,500 | 14,189 median, 10,603 to 16,411, from 06:26Z to 07:16Z (26 two-minute samples) at 37 to 78 calls per GPU; 5,765 to 7,786 in the first wave (06:16Z to 06:22Z) at 101 to 110 calls per GPU |
+| Mixed groups finished per 600 s | 17 to 21 (16 needed) | 19, 29, 26 in the 600 s from 06:40Z, 06:50Z, 07:00Z; 21 from 07:10Z to the stop at 07:20Z |
+| Tries finished per 600 s | (not predicted) | 728, 749, 637 from 06:40Z, 06:50Z, 07:00Z |
+| Update | 375 to 405 s for 6.2 to 6.5 M tokens at 16,100 to 16,500 tokens/s | 15,917 to 16,221 tokens/s; 264 to 455 s for 4.29 to 7.31 M tokens. The token count swings more than predicted |
+| Warm step | 400 to 560 s | 308 to 465 s |
+| Staleness, mean / worst | about 2 / 3 to 4 | 1.0 rising to 2.2 / 3 |
+| Docker host CPU | 70 to 80% at 800 containers | 25% mean, 32% highest at 800 to 885 containers (18 samples); 33% mean and 79% highest over the run (167 samples). Predicted far too high |
+| Tries left out; Docker daemon | under 2%; no stall | 0.03%; threads in uninterruptible wait 0 to 8 in 163 of 167 run samples (06:16Z to 07:20Z), 9 to 28 in three, 98 in one (07:01:46Z, as 32 pulls started); 113 at 06:15:06Z as the first wave's containers started |
+| Setup, rent to launch | about 6 min, then 7.5 min to the first try | 9 min 46 s with a lock-out of 2 min 15 s in it (below); 6 min 15 s from the relay's start to the launch; then 8 min 43 s to the first try |
+
+**Share of mixed groups:** 127 of 447 full groups (28%).
+
+**One try** (727 sampled, steps 1 to 7): 407 s mean, 354 s median, 673 s at the 90th percentile = 8 s before the
+first call + 363 s of model calls + 19 s of tools + 16 s after the last reply; 29 calls, 12,062 output tokens. fs5 on
+the EBS host: 518 s mean with 44 s before and 91 s after.
+
+**The images.**
+- Before the launch: 96 `docker pull` at once from 05:53:26Z brought 285 images by 06:05:35Z, 23.6 a minute, with
+  300 to 360 MB/s coming in and no container running.
+- Beside the run: 409 images at 06:10Z, 600 at 06:38Z, 6.8 a minute with about 880 and then 350 to 580 containers.
+- 301 of the 900 pulls failed on name lookups (`lookup auth.docker.io on 127.0.0.53:53 ... connection refused`,
+  `ahead.err`; the times were not recorded). Found at 07:00Z; the missing ones pulled again from 07:00:40Z with 32 at
+  once, no failure: 717 images and 1,895 GB at the end, 6.2 a minute.
+- The run finished 447 groups in 65 min, 6.9 a minute. The run's own 16 pulls were never the supply here, so their
+  rate on this host is not measured.
+
+**Mistakes in this run (mine).**
+- The relay step added the Docker host's key to the GPU box's `authorized_keys` without a line break, then removed
+  that line, which took our own key with it: locked out from 05:56:52Z to 05:59:07Z. A one-off key attached through
+  Vast got back in; the step now writes the key on its own line.
+- The GPU sampler's first start wrote into a folder that did not exist yet; `fs6_gpusamp.log` starts at 06:17:14Z.
+
+**Before a long run on this layout (none built):**
+1. The run reads the Docker host's free disk with `df /`. With Docker on the NVMe disks that is the wrong disk: 717
+   images took 1,895 GB, so 2,557 need about 6.8 TB against 5.2 TB, and the image eviction has to read Docker's
+   folder.
+2. The image supply has to stay ahead of 6.9 groups a minute: pull before the GPU box is rented (2,557 images at 23.6
+   a minute is about 110 min of the host alone, about $3.5), with the name-lookup failures retried.
+3. The first wave puts 110 calls on each rollout GPU and gives 5,800 to 7,800 output tokens/s; from 40 to 70 calls it
+   gives 10,600 to 16,400. Step 1 took 26 min. A start that opens fewer tries at once is not tested.
+4. The adapter and rows through the Docker host: 14 s to the GPU box (fs5's direct upload: 18 min 55 s).
+
+**Cost per step at this setting:** $13.75/h + about $1.90/h = $0.26 a minute: $1.70 a step at the mean of steps 2 to
+7 (390 s).
+
+**Cost and state.** Vast $19.3 (84.3 min at $13.75/h), EC2 about $3. Project totals: about $97 Vast, about $15 EC2.
+Vast credit $43.91 at 07:21Z, with a $25 payment at 06:41Z in the invoices. Vast 60886751 destroyed and EC2
+`i-06202dcdb42b0c72a` terminated at 07:20:09Z. Nothing of this project is rented.
 
