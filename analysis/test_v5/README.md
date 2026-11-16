@@ -14,3 +14,4 @@ argument and prints counts only.
 | `repo_cost.py` | how many train tasks leave train if no repo may sit on both sides |
 | `build.py` | the draft: outside lane from the clean pool, Kaggle tasks kept and sent to train |
 | `freeze.py` | writes data/outside/test_v5/, data/outside/relevant_judged_v2/ and tasks/test_v5.csv from the draft, and counts the earlier runs that overlap |
+| `score.py` | one run on test_v5 from its ledger: solved inside the clock per lane and per difficulty level, a bootstrap interval over tasks, the outside lane at Kaggle's level mix; appends to `results/test_v5_scores.csv` |

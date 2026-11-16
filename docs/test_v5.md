@@ -113,9 +113,26 @@ tasks, read one of those two sets. The current picture is in [splits.md](splits.
 - **Scores on test_v4 stay valid as test_v4 scores** and do not compare with test_v5 scores. A Kaggle-lane score can be
   recomputed on the 69 kept tasks from any old ledger.
 - **Once the 50 Kaggle tasks are trained on**, a new adapter can no longer be scored on test_v4's Kaggle lane.
-- **Still to run:** base E4B and base 31B on the outside lane, for the first numbers and the check against the LB.
+- **Run 2026-11-16:** base E4B on both lanes (numbers in the last section). **Still to run:** base 31B.
 
 ## Checking the set against the leaderboard
+**First score, 2026-11-16: base E4B with the submitted prompt (`agents/sub09_e4b_pe05`, LB 0.06), no adapter, 2 tries a
+task, Kaggle clock** (run `v5_e4b_base_pe05`; `analysis/test_v5/score.py`, `results/test_v5_scores.csv`):
+
+| lane | tasks | solved inside the clock | 90% interval | cut | tasks solved in both tries / one / none |
+|---|---|---|---|---|---|
+| Kaggle | 69 | 29 of 138 = 21.0% | 13.8 to 28.3% | 6 | 9 / 11 / 49 |
+| outside | 130 | 41 of 260 = 15.8% | 11.5 to 20.4% | 3 | 10 / 21 / 99 |
+| both | 199 | 70 of 398 = 17.6% | 13.8 to 21.4% | 9 | 19 / 32 / 148 |
+
+Outside lane by difficulty level 1 to 5: 35.5% / 14.0% / 2.9% / 0% / 0% (27 of 76, 12 of 86, 2 of 70, 0 of 26, 0 of 2
+tries). Weighted to Kaggle's level mix: 15.6%. Without the level 1 tasks: 14 of 184 = 7.6%. The Kaggle lane's levels
+come from the older labeller and do not compare with these: 55.6% / 19.4% / 8.3% / 23.3% / 11.1%.
+
+Read against the check below: the outside lane is 15.8%, above the 6-10% band named for it; the same bundle scored
+0.06 on the public LB (58 tasks). It reads lower than the Kaggle lane (21.0%), and the two intervals overlap. Not run
+yet: the 31B bundle.
+
 - Without a new submission: run the two bundles whose LB score we know on test_v5 (E4B base + prompt, LB 0.06;
   31B + prompt, LB 0.10). The set does its job if E4B lands near 6-10% and 31B clearly above it.
 - With a submission: the first adapter trained on the hard-enriched set, next to its test_v5 score. The public LB is

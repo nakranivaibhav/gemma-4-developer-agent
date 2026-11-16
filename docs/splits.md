@@ -25,7 +25,9 @@ because it is cut from it.
 - The outside tasks were picked to look like Kaggle's: same difficulty mix, small fixes, short and often vague task
   texts, repos the model is unlikely to know well.
 - Difficulty of the outside tasks, level 1 to 5: 38 / 43 / 35 / 13 / 1.
-- It has no scores yet. The first ones are base E4B and base 31B, whose leaderboard scores we know (0.06 and 0.10).
+- First score (2026-11-16): base E4B with the submitted prompt, no adapter, solves 17.6% (70 of 398 tries): 21.0% on
+  the Kaggle tasks, 15.8% on the outside tasks. The same bundle scored 0.06 on the leaderboard. Base 31B
+  (leaderboard 0.10) is not run yet. Detail in [test_v5.md](test_v5.md), last section.
 
 ## Train: `train_v4` (big) and `train_small_v4` (small)
 

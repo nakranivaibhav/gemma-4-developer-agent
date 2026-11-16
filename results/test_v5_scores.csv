@@ -1,0 +1,14 @@
+run,lane,level,tasks,tries,solved_in_clock,rate
+v5_e4b_base_pe05,kaggle,all,69,138,29,0.2101
+v5_e4b_base_pe05,kaggle,1,9,18,10,0.5556
+v5_e4b_base_pe05,kaggle,2,18,36,7,0.1944
+v5_e4b_base_pe05,kaggle,3,18,36,3,0.0833
+v5_e4b_base_pe05,kaggle,4,15,30,7,0.2333
+v5_e4b_base_pe05,kaggle,5,9,18,2,0.1111
+v5_e4b_base_pe05,outside,all,130,260,41,0.1577
+v5_e4b_base_pe05,outside,1,38,76,27,0.3553
+v5_e4b_base_pe05,outside,2,43,86,12,0.1395
+v5_e4b_base_pe05,outside,3,35,70,2,0.0286
+v5_e4b_base_pe05,outside,4,13,26,0,0.0
+v5_e4b_base_pe05,outside,5,1,2,0,0.0
+v5_e4b_base_pe05,all,all,199,398,70,0.1759
