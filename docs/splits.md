@@ -50,6 +50,7 @@ because it is cut from it.
 2. Remove old rows that are now test tasks or from test repos: `data/outside/test_v5/train_drop.ids` for RL and OPD
    task lists, `data/outside/test_v5/sft_drop.ids` for SFT data (187 tasks).
 3. Score on `test_v5`. Do not use test_v4 or dev200 for new decisions.
+   `test_v5` is also the dev set for now: checkpoints are picked on it. A separate dev set is built later if needed.
 4. Never let test results shape a prompt or the train data.
 
 ## Where the lists are in git

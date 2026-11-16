@@ -95,7 +95,8 @@ tasks, read one of those two sets. The current picture is in [splits.md](splits.
 2. Before the next training build, drop the rows of the tasks in `sft_drop.ids` from the collected data
    (the E4B round-1 set loses 32 of 693 tasks).
 3. Collect teacher tries on the 298 added hard tasks and the 50 Kaggle tasks.
-4. Score on test_v5. Pick checkpoints on a dev set taken from the train side, not on test_v5.
+4. Score on test_v5. It is also the dev set for now (user, 2026-11-16: no wait for runs on a separate dev set;
+   one is built later if needed), so checkpoints are picked on it.
 
 **RL and OPD**
 1. Task pool: the ids of `relevant_judged_v2` plus the 50 Kaggle tasks; take the ids of `train_drop.ids` out of every
