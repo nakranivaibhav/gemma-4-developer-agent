@@ -630,3 +630,8 @@ Plan:
   prompt (P(better) 0.71); a second sample of the bundle prompt, since its one change was not followed. Pooled at 4
   tries per task, the bundle prompt beats the lean prompt by +3.1 points (171 against 146 of 800, P(better) 0.98).
   Round 11 (bundle prompt + worked example) started 02:44Z.
+- 04:17Z: round 11 final (bundle prompt + worked example): 22.0% (88 of 400; Kaggle 52 of 238, outside 36 of 162), paired
+  +0.6 points against the pooled bundle prompt (P(better) 0.63). The example raised `python -c` checks (18% of tries
+  against 7%) but not two-file edits (44 against 47 tries). Thinking tokens measured: the 4096 budget binds in under
+  1% of calls. Running next: the start prompt in this lane (for a paired bundle-vs-start number), then a thinking
+  budget of 1024.
