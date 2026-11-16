@@ -28,6 +28,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 2 | Stress test: 3 consecutive steps under 300 s, tries left out under 2%, no tunnel reopens, staleness reported | line met on steps 3 to 5 of fs3 and of fs4 (8x RTX PRO 6000 S, 4 + 4); not held after (776, 922 s). Next test needs the user's go (16x RTX 5090, past the 80% spend line) |
 | 3 | 16 groups per update on one 16x RTX 5090 box (8 + 8), pass line 600 s a step (user go 2026-11-16: "Yes go") | run 2026-11-16 (fs5): line not met. Steps 2 and 4 at 500 and 412 s, step 3 at 1,591 s; the update holds 16,100 to 16,500 tokens/s; the new Docker host's image supply and a stall of its Docker daemon starved generation. Reopen with the images on the host before the run |
 | 3b | Item 3 again with the images on the Docker host before the run and Docker on local NVMe (user go 2026-11-16: "the new cap is approved go") | run 2026-11-16 (fs6): line met. Steps 2 to 7 at 465, 446, 422, 378, 308, 323 s (six in a row under 600 s), 1 of 3,776 tries left out, no tunnel reopen, staleness 1.0 to 2.2 mean and 3 worst |
+| 3c | Two fixes before a long run: the free-disk reading on Docker's own disk, failed image pulls pulled again (user, 2026-11-16: "do this first") | code and tests done 2026-11-16; not yet run on a rented host |
 
 ## Spend
 
@@ -736,4 +737,52 @@ the EBS host: 518 s mean with 44 s before and 91 s after.
 **Cost and state.** Vast $19.3 (84.3 min at $13.75/h), EC2 about $3. Project totals: about $97 Vast, about $15 EC2.
 Vast credit $43.91 at 07:21Z, with a $25 payment at 06:41Z in the invoices. Vast 60886751 destroyed and EC2
 `i-06202dcdb42b0c72a` terminated at 07:20:09Z. Nothing of this project is rented.
+
+### 2026-11-16T09:48Z. Item 3c: the disk reading on Docker's disk, and pulls that are pulled again (code only, no rental)
+
+**1. Free disk is read where Docker keeps its images** (`training/verl_ext/sandbox.py`: `DOCKER_DIRS`,
+`free_disk_gb`, `remote_read`).
+- Before: `df /` on the Docker host. On fs6's host the images sat on the local NVMe disks (5.2 TB) and `/` was a 200
+  GB volume, so the run read 173 GB free whatever the images took, and fs6 ran with the floor lowered to 20 GB by hand.
+- Now: the smallest free figure of `/var/lib/docker` and `/var/lib/containerd` (the first holds images with the
+  overlay2 store, the second with the containerd store, Docker 29's default). On a host with one disk that is the
+  number `df /` gave. A host with neither folder gives a failed read, which holds tries back, not a wrong number.
+- The same reading feeds the try floor (`Slots`) and the image eviction (`images.py`), so both follow.
+- The next run takes the config's own floor again (`disk_free_gb: 100`); fs6's `ext.sandbox.disk_free_gb=20` goes.
+- Tests (`test_sandbox.py`, 3 new or changed): the folder choice, and the shell line itself run here against real
+  file systems (a missing folder skipped, the smaller of two taken, no folder = a failed read).
+
+**2. Image pulls before a run are pulled again when they fail** (`training/verl_ext/env/prepull.sh`, run here;
+`env/pull_list.sh`, run on the Docker host; `images.deck_images`).
+- `prepull.sh start <host> [first N] [par]` builds the deck's image list from the run's own tasks file
+  (`config/tasks/<TASKS>.yaml`), copies it and starts `pull_list.sh` detached; `status` and `wait` read it.
+- `pull_list.sh`: every missing image pulled with `par` at once; then what is still missing again, in up to 5 rounds,
+  half the pulls from round 2 on (8 at least), 30 s between rounds. Failures are logged with their time and round
+  (fs6's `ahead.err` had neither). Exit 0 only when nothing is missing.
+- The list for the judged set is fs6's list line for line (2,557 images, `diff` empty against
+  `runs/rl/fast_step/fs6_deck_images.txt`).
+- Found on the way: the deal depends on the ORDER of the pool files (the shuffle is over the files as one list).
+  `ls` sorts them (hard, relevant_fair, similar) and gives another deal than the tasks file's order (relevant_fair,
+  similar, hard); the script reads the tasks file, so it cannot drift.
+- Tests (`test_prepull.py`, 5, with a stand-in `docker` on PATH; no Docker here): failed pulls pulled again and
+  logged by round, an image that never comes reported with exit 1, the pull count per round, a host that cannot list
+  its images, the list's order. The first version called a host with NO image "nothing missing" (awk's `NR==FNR`
+  on an empty listing); the test caught it and it is fixed.
+- The run's own pulls (`images.py` `pull`) already retried 3 times; this is the pull before the run, which had none.
+
+**3. The NVMe setup is in the host script** (`training/verl_ext/env/ec2_dock.sh up`): on a type with local disks
+they become one RAID 0 file system holding Docker's and containerd's folders, before Docker is installed, and sshd
+takes 500 connections at once. These are the lines typed by hand in fs6. **The scripted form has not run on a host**
+(that needs a rental); it is syntax-checked only.
+
+**Not run on a rented host yet:** all three. The first rental exercises them; check `prepull.sh status` and the
+run's "free disk" log line there.
+
+**Still open for a full pass over the 2,557 tasks (measured sizes, nothing built):**
+- All images take about 6.8 TB (717 took 1,895 GB); fs6's c6id.24xlarge holds 5.2 TB.
+- The run never removes an image the host had before it started (the rule that protects a shared host), so images
+  pulled ahead by `prepull.sh` are never evicted. Pulling all 2,557 ahead on a 5.2 TB host fills it.
+- Two ways: a host with more local disk (i4i.24xlarge: 4 x 3,750 GB, $3.13 to $3.36/h spot in ap-southeast-1 at
+  05:50Z against $1.90 for the c6id), with nothing to evict; or pull only the first part ahead and let the run pull
+  and evict the rest with `image_keep_s` under its 7,200 s (not tested).
 

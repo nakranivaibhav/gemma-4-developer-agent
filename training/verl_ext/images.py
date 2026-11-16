@@ -18,6 +18,10 @@ Prefetch); this is the same job in an agent-loop worker:
   the record first, so a try that has just used the image keeps it. Images the host had when the worker started
   (its first listing) are never recorded, so never removed (revideo is shared).
 - `remove_pulled(...)`: at the end of a run, the images it pulled, where the sandbox config asks for it (revideo).
+- `deck_images(...)` and `python -m training.verl_ext.images <config/tasks/X.yaml>`: the deck's images in deal
+  order, one a line, for pulling them onto a new Docker host before the run (env/prepull.sh). The pool files, their
+  order in the list and the deal order come from the run's own tasks file: the shuffle is over the files as one list,
+  so the same files in another order are another deal.
 The run's pulls are recorded in <default_local_dir>/images.json ({image: last use, epoch s}), shared by the run's
 workers under a file lock: a worker trusts its own "seen on the host" note for an image of the record only while the
 record still holds it (the other worker may have removed it).
@@ -283,6 +287,15 @@ class Images:
         return await self.free_disk(True)
 
 
+def deck_images(files: list[str], order: str, rows: str) -> list[str]:
+    """The images of the deck's tasks in deal order, each once, as `docker pull` takes them (the rows' own names)."""
+    from training.verl_ext import sandbox
+    from training.verl_ext.deck import deck_order
+
+    tasks = sandbox.TaskRows(rows)
+    return list(dict.fromkeys(tasks.image(t) for t in deck_order(files, order)))
+
+
 def remove_pulled(record: Path, host: str | None) -> tuple[int, int]:
     """The run's pulled images (its record), except those a container on the host still has. -> (removed, kept).
     Another session on a shared host that took up one of them since and has no container of it now loses it; its
@@ -301,3 +314,16 @@ def remove_pulled(record: Path, host: str | None) -> tuple[int, int]:
             rec.update(lambda d, img=img: d.pop(img, None))
             removed += 1
     return removed, len(rec.update())
+
+
+if __name__ == "__main__":
+    import sys
+
+    from omegaconf import OmegaConf
+
+    from training.verl_ext.deck import ROOT
+
+    if len(sys.argv) != 2:
+        sys.exit("usage: python -m training.verl_ext.images training/verl_ext/config/tasks/<tasks>.yaml")
+    cfg = OmegaConf.load(sys.argv[1])
+    print("\n".join(deck_images(list(cfg.data.train_files), cfg.ext.tasks.order, ROOT / cfg.ext.tasks.outside_jsonl)))
