@@ -25,6 +25,8 @@ They run on the Docker VM from the repo root, read `runs/rl/<name>/ledger.jsonl`
 | `r9_use.py` | how a run of e4b_pe_r9 / r10 used the spec list, the static check skill and the file outline command |
 | `locate_eval2.py` | the file ranker replayed on the term lists the model itself wrote (`_spec.txt` of a round 9 run) |
 | `check_places.py`, `places_eval.py` | a check script with an OTHER_PLACES finding (other definitions and callers of a changed function) and its replay on final patches in the task images, scored against the gold hunks |
+| `sft_data_audit.py` | the E4B SFT pool (minimax takeover): which tasks reach training by the shape of their reference fix, clock fit of the training tries, what teacher turns and student turns do |
+| `rl_by_date.py`, `familiarity.py` | solve rate by the year of the task and by fix shape: early RL tries of e4b_m2, and the base-E4B test runs |
 | `within_task.py` | solved against unsolved tries of the same task |
 | `retrieval_eval.py` | how often the `search-code` script ranks the gold file on top (outside tasks) |
 | `misquote_diag.py` | what is wrong with the lines of a rejected `old_string`, and what the model does next |
