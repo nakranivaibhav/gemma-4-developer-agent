@@ -1,4 +1,6 @@
-"""A train set of about 1,100 tasks whose mix is as close as the ready tasks allow to Kaggle's 119 sample tasks.
+"""A train set of about 1,100 tasks, cut from the judged train set (relevant_judged_v3), whose mix is as close as
+that set allows to Kaggle's 119 sample tasks. It is a subset of the judged set, so a run on the cut against a run on
+the whole set compares the selection and nothing else.
 
 Reads the two tables of this folder: pool.csv (pool.py, every ready train task) and kaggle_target.json
 (kaggle_target.py, the sample tasks on the same measures and the same labeller, counts only).
@@ -15,17 +17,19 @@ is the task that is closest on the other measures.
       was judged fair, so matching it would mean picking the tasks the labeller doubts), code block
 Ties go to: a task made after Gemma 4's training data ends, the repo with the fewest picks so far, the author's
 own text before a folded or written one, then the id. A repo gives at most --cap tasks.
-Left out before picking: tasks of the same kind as a Kaggle task kept as test, and fixes with no source file.
+Left out before picking: tasks outside relevant_judged_v3, tasks of the same kind as a Kaggle task kept as test,
+and fixes with no source file.
 teacher_solved, same_kind and what earlier runs used play no part in the pick.
 
 usage: python3 -I analysis/train_cut/cut.py <main checkout> [--n 1100] [--cap 4] [--name cut_v1]
-writes <main>/runs/analysis/train_cut/<name>.ids, <name>.csv (the pool's rows + pick + why) and <name>.jsonl (the
-task rows, from pool.jsonl) and prints the match.
+writes <main>/data/outside/<name>/<name>.ids and <name>.jsonl (the task rows, from pool.jsonl),
+<main>/runs/analysis/train_cut/<name>.csv (the table's rows + pick + why) and prints the match.
 """
 import argparse
 import collections as C
 import csv
 import json
+import os
 
 SMALL = ("<=50", "51-200")
 CUTOFF = "2025-02"          # Gemma 4's training data ends January 2025
@@ -108,16 +112,18 @@ def main():
     out = a.main + "/runs/analysis/train_cut/"
     pool = list(csv.DictReader(open(out + "pool.csv")))
     kag = kaggle_counts(json.load(open(out + "kaggle_target.json")))
-    ready = [p for p in pool if p["same_kind_test"] == "0" and int(p["files"]) > 0]
+    ready = [p for p in pool if p["same_kind_test"] == "0" and int(p["files"]) > 0 and p["in_v3"] == "1"]
     cut = pick(ready, kag, a.n, a.cap)
 
     with open(out + a.name + ".csv", "w", newline="") as f:
         w = csv.DictWriter(f, list(pool[0]) + ["pick", "why"])
         w.writeheader()
         w.writerows(sorted(cut, key=lambda p: p["id"]))
-    open(out + a.name + ".ids", "w").write("".join(sorted(p["id"] + "\n" for p in cut)))
+    data = "%s/data/outside/%s/" % (a.main, a.name)
+    os.makedirs(data, exist_ok=True)
+    open(data + a.name + ".ids", "w").write("".join(sorted(p["id"] + "\n" for p in cut)))
     ids = {p["id"] for p in cut}
-    with open(out + a.name + ".jsonl", "w") as f:
+    with open(data + a.name + ".jsonl", "w") as f:
         f.writelines(l for l in open(out + "pool.jsonl") if json.loads(l)["instance_id"] in ids)
 
     v3 = [p for p in pool if p["in_v3"] == "1"]

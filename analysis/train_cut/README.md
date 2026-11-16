@@ -5,6 +5,6 @@
 | `pool.py` | every train task that is ready to use (judged fair, repo not a test repo, PR-form text on hand) as `runs/analysis/train_cut/pool.csv`, and the judged train set with two additions as `data/outside/relevant_judged_v3/` |
 | `kaggle_target.py` | Kaggle's 119 sample tasks on the same measures, counts only, as `runs/analysis/train_cut/kaggle_target.json` |
 | `difficulty_profile.py` | what a difficulty 4 or 5 label means next to a 3: features per label on train and on Kaggle (same labeller), and base E4B's solve rate per label |
-| `cut.py` | the cut of 1,000 to 1,200 tasks picked to match Kaggle's profile (`runs/analysis/train_cut/cut_v1.*`) |
+| `cut.py` | the cut of 1,100 tasks of `relevant_judged_v3` picked to match Kaggle's profile (`data/outside/cut_v1/`, table in `runs/analysis/train_cut/cut_v1.csv`) |
 
 `runs/` and `data/` are local only. Run each script with `python3 -I <script> <main checkout>`.
