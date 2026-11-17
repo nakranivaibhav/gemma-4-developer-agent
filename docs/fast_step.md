@@ -30,6 +30,7 @@ session). No 8x B200 node without the user's go. No box left rented when it is n
 | 3b | Item 3 again with the images on the Docker host before the run and Docker on local NVMe (user go 2026-11-16: "the new cap is approved go") | run 2026-11-16 (fs6): line met. Steps 2 to 7 at 465, 446, 422, 378, 308, 323 s (six in a row under 600 s), 1 of 3,776 tries left out, no tunnel reopen, staleness 1.0 to 2.2 mean and 3 worst |
 | 3c | Two fixes before a long run: the free-disk reading on Docker's own disk, failed image pulls pulled again (user, 2026-11-16: "do this first") | code and tests done 2026-11-16; not yet run on a rented host |
 | 3d | RL moved to the new split (docs/splits.md): train from train_v4 / train_small_v4, probe on test_v5 | code and tests done 2026-11-16; not yet run on a rented box |
+| 3e | RL start agent = the SFT prompt and harness limits (agents/rl_start_e4b_sft50): 50 calls, 8 min, cut 480 s, RL sampling kept | code and tests done 2026-11-17; not yet run on a rented box |
 
 ## Spend
 
@@ -837,4 +838,28 @@ step, $0.26 a minute; the mixed share was read on the old set with the step-20 a
 
 The small set's images fit fs6's 5.2 TB host whole. Its difficulty mix has more level 4 and 5 tasks (160 of 1,100
 against 203 of 2,935), so its mixed share is the less sure of the two.
+
+### 2026-11-17T07:14Z. Item 3e: the RL start agent takes the SFT prompt and harness limits
+
+User, 2026-11-17: "i want the rl prompt to be the same as the sft one also other harness settings". The SFT agent is
+`agents/sft_e4b_merge2_8m` (docs/sft.md, 2026-11-17T06:44Z).
+
+| Setting | Before (`rl_start_e4b_merge2`) | Now (`rl_start_e4b_sft50`) | Source of the new value |
+|---|---|---|---|
+| Prompt | merge2: "5.5 minutes in total", edit by call 12, no new exploration from call 20, 1 verify round | the SFT prompt, byte for byte: "50 tool calls in total", verify to call 30, no new exploration from call 35, up to 3 verify rounds | `sft_e4b_merge2_8m/prompts/system.md` |
+| `max_tool_calls` | 100 | 50 | its `eval_config.yaml` |
+| `max_time_minutes` | 60 | 8 | its `eval_config.yaml` |
+| Cut (`ext.harness.kaggle_clock_cut_s`, probe `KAGGLE_CLOCK_CAP_S`) | 330 | 480 | SFT evals run at 480 |
+| Start adapter | zero LoRA, md5 9380d465 | the same file | |
+| Sampling | 0.7 / top_p 0.95 / top_k 64 | unchanged | kept: SFT samples at 0.2, which would give eight near-identical tries per task and few mixed groups |
+
+Changed: `config/model/e4b_qat_lora64.yaml` (base_agent), `config/e4b_async_v1.yaml` (cut 480), `env/fast_setup.sh`
+(AGENT default), `kits/swe-agent/remote/box_probe.sh` (exports `KAGGLE_CLOCK_CAP_S`, default 480) and
+`dock_kaggle.sh` (passes it to the Docker host; before this the Kaggle lane on the host used the harness default 330).
+New test `tests/test_harness_limits.py`: the prompt's call count equals `max_tool_calls`, the cut equals
+`max_time_minutes` x 60. The OPD configs keep their own agents and 330.
+
+Effect on the step-time numbers above (predicted, not measured): fs6's tries ran under a 330 s cut and 100 calls; a
+480 s cut lets a try run up to 45% longer in Kaggle-s, so tries in flight and step time can grow; the 50-call limit
+pulls the other way. The first rented run measures it.
 

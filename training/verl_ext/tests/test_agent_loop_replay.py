@@ -460,7 +460,8 @@ def test_check_harness_reads_the_agent_folder():
 
 def test_harness_env_is_run9s(tmp_path):
     """The env one try's harness gets: run 9's settings (runs/rl/e4b_v9/config.yaml: wall guard 30 min, plain
-    decoding, this machine's Docker; the Kaggle clock's 330 s cut, on by default since 2026-10-23), what hist.sh sets
+    decoding, this machine's Docker; the Kaggle clock on, as since 2026-10-23, its cut 480 s since 2026-11-17: the SFT
+    harness's 8 minutes, run 9 had 330), what hist.sh sets
     per sample (MODEL_PORT, RUN_ID, CONCURRENCY), the proxy as the server, the try's own task row and server note.
     No LOG_PROXY_TITO: our proxy records the calls, not log_proxy.py."""
     import yaml
@@ -472,7 +473,7 @@ def test_harness_env_is_run9s(tmp_path):
     run9 = yaml.safe_load((RUN / "config.yaml").read_text())
     env = harness_env(cfg, "run_s0003_abcd1234_p2", 41234, tmp_path, 3, tmp_path / "task.jsonl")
     assert int(env["WALL_GUARD_MINUTES"]) == run9["rollout"]["wall_guard_minutes"] == 30
-    assert env["KAGGLE_CLOCK_CAP_S"] == "330" and env.get("KAGGLE_CLOCK", "on") != "off"
+    assert env["KAGGLE_CLOCK_CAP_S"] == "480" and env.get("KAGGLE_CLOCK", "on") != "off"
     assert run9["rollout"]["spec"] == "" and run9["rollout"]["docker_host"] is None
     assert env.get("DOCKER_HOST") == os.environ.get("DOCKER_HOST")          # sandbox=local adds none
     assert {k: env[k] for k in ("MODEL_PORT", "RUN_ID", "CONCURRENCY", "ROLLOUT_TAG")} == {

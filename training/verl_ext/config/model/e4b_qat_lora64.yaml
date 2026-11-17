@@ -35,7 +35,8 @@ actor_rollout_ref:
         override_generation_config: {}   # requests fall back to the model's defaults, as on Kaggle; verl sets its own
 ext:
   harness:
-    base_agent: agents/rl_start_e4b_pe05   # the agent folder names the model, so it lives with the model
+    base_agent: agents/rl_start_e4b_sft50  # the agent folder names the model, so it lives with the model. The SFT
+                                           # prompt and limits (50 calls, 8 min) at RL sampling, since 2026-11-17
   # Not switches, always on (patches/actor.py): the actor loads with our trainer's loader (int4 unpacked to bf16,
   # fp32 rotary tables: T1, T14), LoRA dropout 0 (T11), FSDP2 in the trainer's dtypes with the per-layer
   # embeddings on the CPU (T12, T13, T5), scored over the sampler's kept set without full logits (T4). And

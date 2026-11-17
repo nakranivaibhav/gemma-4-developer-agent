@@ -19,6 +19,8 @@
 #       LANES (default "kaggle outside": the lanes each step gets), KAGGLE_ON_DOCK (default 1),
 #       TEST (default test_v5; a folder of data/outside with the four files test_eval.py names. test_v4 runs
 #       box_eval.py itself, as the runs before 2026-11-16 did)
+#       KAGGLE_CLOCK_CAP_S (default 480: the cut of agents/rl_start_e4b_sft50 and of the RL run, 2026-11-17; the
+#       harness's own default is 330)
 set -uo pipefail
 EXP=$1; AGENT=$2; MODEL=$3; GPU=$4; shift 4; STEPS="$*"
 cd "$(dirname "$0")/../../.."
@@ -29,6 +31,7 @@ export TEST=${TEST:-test_v5}; EVALPY=training/verl_ext/env/test_eval.py
 ls "data/outside/$TEST/${TEST}"_{kaggle,outside}.{ids,jsonl} > /dev/null || { echo "PROBE no test set $TEST here"; exit 2; }
 done_k() { [ -f "$1.kaggle_done" ] || [ -f "$1.kaggle_failed" ] || [[ "$WANT" != *" kaggle "* ]]; }
 done_o() { [ -f "$1.outside_done" ] || [[ "$WANT" != *" outside "* ]]; }
+export KAGGLE_CLOCK_CAP_S=${KAGGLE_CLOCK_CAP_S:-480}
 export CONC=${CONC:-32} OUTSIDE_NO_GRAPH=1     # the agents here have no code-graph tools (outside.py stream_graph)
 OUT=runs/rl/${EXP}_probe; mkdir -p "$OUT" runs/logs
 say() { echo "PROBE $(date -u +%FT%H:%MZ) $*"; }

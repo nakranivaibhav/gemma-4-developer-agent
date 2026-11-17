@@ -20,7 +20,7 @@
 #   config's default). The small set (tasks=train_small_v4): POOL=tasks/test_v5_lists/train_small_v4.ids
 #   ROWS=data/outside/train_small_v4/train_small_v4.jsonl. The test ids of every data/outside/test_v*/ go too: the
 #   deck's train-only check reads them on the box.
-#   env AGENT: the run's start agent folder, default the pe05 one.
+#   env AGENT: the run's start agent folder, default agents/rl_start_e4b_sft50 (the SFT prompt and limits).
 #   env GRAPHS=0: send the rows and test ids only, for a run with OUTSIDE_NO_GRAPH=1 (the 2,161 graph files took
 #   3 min of upload from here).
 #   env LOG: the logs' path prefix, default runs/logs/fast_setup.
@@ -32,7 +32,7 @@ KEY=${SSH_KEY:-$HOME/.ssh/vast_rlbox}
 SSH="ssh -i $KEY -p $PORT -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30"
 POOL=${POOL:-tasks/test_v5_lists/train_v4.ids}                # tasks/train_v4.yaml data.train_files
 ROWS=${ROWS:-data/outside/train_v4/train_v4.jsonl}            # ... ext.tasks.outside_jsonl
-AGENT=${AGENT:-agents/rl_start_e4b_pe05}
+AGENT=${AGENT:-agents/rl_start_e4b_sft50}
 say() { echo "FAST_SETUP $* $(date -u +%H:%M:%SZ)"; }
 
 say "push code"; bash kits/swe-agent/remote/push_code.sh "$HOST" "$PORT" gpu

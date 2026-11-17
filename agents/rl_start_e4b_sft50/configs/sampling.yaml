@@ -1,0 +1,11 @@
+# RL start agent with the SFT prompt and limits (2026-11-17, user: "i want the rl prompt to be the same as the sft one
+# also other harness settings"). Prompt, tool-call limit and time limit come from agents/sft_e4b_merge2_8m; sampling
+# stays the RL lineage's (agents/rl_start_e4b_merge2): eight tries of one task need spread to give mixed groups, and the
+# trainer checks that verl's rollout samples with these same values (training/verl_ext/rows.py).
+temperature: 0.7
+top_p: 0.95
+top_k: 64
+max_output_tokens: 8192
+thinking_config:
+  thinking_budget: 4096
+  include_thoughts: true

@@ -12,7 +12,7 @@
 # The Docker host needs the code (push_code.sh docker), the test set's folder (data/outside/<TEST>) and the Kaggle
 # snapshots in data/snapshots.
 # usage (repo root, on the GPU box): bash kits/swe-agent/remote/dock_kaggle.sh <agent_dir> <adapter_dir> <model_dir> <name>
-#   env DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), KAGGLE_IDS (default: the 119 test tasks),
+#   env KAGGLE_CLOCK_CAP_S (passed on when set; box_probe.sh sets it), DOCK (default gm-dock), SERVE_PORT (default 8200), CONC (default 32), KAGGLE_IDS (default: the 119 test tasks),
 #   BWLIMIT (KB/s for the copy, default 500), TEST (default test_v4; any other set runs through
 #   training/verl_ext/env/test_eval.py, as clock_eval.sh; box_probe.sh passes its own, default test_v5)
 set -uo pipefail
@@ -56,7 +56,7 @@ if R "ps -eo args | grep -q '[_]eval.py .* $NAME '" 2>/dev/null; then
 else
 retry R "cd /root/gm && mkdir -p runs/logs && rm -f /tmp/$NAME.done && \
   TEST=$TEST LANES=kaggle CONC=$CONC OUTSIDE_NO_GRAPH=1 DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT \
-  MODEL_DIR=$MODEL ${KAGGLE_IDS:+KAGGLE_IDS=$KAGGLE_IDS} setsid -f nohup envs/harness/bin/python tools/run_with_watchdog.py \
+  MODEL_DIR=$MODEL ${KAGGLE_IDS:+KAGGLE_IDS=$KAGGLE_IDS} ${KAGGLE_CLOCK_CAP_S:+KAGGLE_CLOCK_CAP_S=$KAGGLE_CLOCK_CAP_S} setsid -f nohup envs/harness/bin/python tools/run_with_watchdog.py \
   --log runs/logs/$NAME.log --marker /tmp/$NAME.done --idle-seconds 14400 -- \
   envs/harness/bin/python $EVALPY $AGENT $MODEL $NAME $AD > /dev/null 2>&1 < /dev/null" \
   || { say "FAILED: could not start the eval on $DOCK"; exit 1; }
