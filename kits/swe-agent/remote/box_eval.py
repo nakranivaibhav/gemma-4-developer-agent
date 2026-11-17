@@ -118,9 +118,14 @@ def compressed_gb(img):
 
 
 def free_gb():
-    out = subprocess.run(["ssh", "-o", "BatchMode=yes", DOCK, "df --output=avail -B1G /var/lib/docker | tail -1"],
-                         capture_output=True, text=True).stdout
-    return float(out.strip())
+    # retried: one ssh call came back empty mid-eval (e4b_small1_s0005o, 2026-11-17) and ended the whole eval
+    for _ in range(5):
+        out = subprocess.run(["ssh", "-o", "BatchMode=yes", DOCK, "df --output=avail -B1G /var/lib/docker | tail -1"],
+                             capture_output=True, text=True).stdout.strip()
+        if out:
+            return float(out)
+        time.sleep(10)
+    raise RuntimeError(f"df on {DOCK} gave no output 5 times")
 
 
 def pull(img):
