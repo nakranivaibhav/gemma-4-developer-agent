@@ -23,6 +23,14 @@ The wall clock no longer ends a task; run_tasks.py sets the harness's max_time_m
     KAGGLE_CLOCK_SPEED   speed factor; default 1.0, or 0.88 under auto for an E4B/12B agent with an adapter
                          (the 31B's LoRA penalty; a guess. E2B measured 2026-10-29 with the r64 SFT adapter on 4xL4:
                          0.65-0.73x of no-LoRA decode, so its 0.88 guess counted ~20% too little time)
+    KAGGLE_CALL_STOP     1 = the tool-call budget also ends the try (default 0: the harness's own behaviour). swegemma
+                         refuses every counted call past the budget but lets the try run on until the model submits or
+                         answers with text; e4b_small1 (2026-11-17) learned to loop there: by step 16, 97% of tries
+                         used all 50 calls, then made 14-20 refused calls and 3.5-11 empty submits each. With the stop
+                         on, the first model call made after the budget is used up ends the try through the same
+                         session-timeout path as a clock cut: that reply is not run (a counted call would be refused
+                         anyway), and the patch so far (submitted, else the edits on disk) is tested as usual. The row
+                         carries kaggle_call_stop true and training scores it as policy:tool_budget (reward.classify).
 Fixed 2026-10-26: before, only the tool-call budget was capped. The harness checks that budget only after ADK's
 run_async returns, and ADK keeps looping inside one run_async while every tool call comes back BudgetExceeded, so a
 model that kept calling tools ran on to the 500-turn limit (rl_smoke1: 4,878 s wall, 500 LLM calls, kaggle_s 4,655).
@@ -132,7 +140,11 @@ def settings(model_name=None, has_adapter=False):
     profile = load_profiles()[name]
     cap_s = float(os.environ.get("KAGGLE_CLOCK_CAP_S", "330"))
     speed = float(os.environ.get("KAGGLE_CLOCK_SPEED", speed_default))
-    return dict(profile=profile, cap_s=cap_s, speed=speed), dict(profile=name, cap_s=cap_s, speed_factor=speed)
+    call_stop = os.environ.get("KAGGLE_CALL_STOP", "0") == "1"
+    pin = dict(profile=name, cap_s=cap_s, speed_factor=speed)
+    if call_stop:           # pinned only when on, so the settings of runs without it read as before
+        pin["call_stop"] = True
+    return dict(profile=profile, cap_s=cap_s, speed=speed, call_stop=call_stop), pin
 
 
 class KaggleClock:
@@ -140,8 +152,10 @@ class KaggleClock:
 
     max_budget_usd = None  # read by the harness; None = it keeps its own cost budget (unused here)
 
-    def __init__(self, ctx, profile, cap_s, speed=1.0):
+    def __init__(self, ctx, profile, cap_s, speed=1.0, call_stop=False):
         self.ctx, self.p, self.cap_s, self.speed = ctx, profile, cap_s, speed
+        self.call_stop = call_stop   # KAGGLE_CALL_STOP: the tool-call budget ends the try
+        self.call_stopped = None     # True: the budget stop expired the harness timeout; False: it could not
         self.llm_s = 0.0
         self.calls = self.out_tokens = 0
         self.cut = False
@@ -170,6 +184,7 @@ class KaggleClock:
             self.calls += 1
             self.out_tokens += o
             self._maybe_cut()
+            self._maybe_call_stop()
 
     def record_summary(self, input_tokens=0, output_tokens=0):
         """ADK's history-compaction (summary) call, charged like any model call (2026-11-04 QA: it was free, run 6 ~22 s
@@ -194,6 +209,14 @@ class KaggleClock:
             self.ctx.budget = dataclasses.replace(self.ctx.budget, tool_calls=self.ctx.tool_calls_used)
             self.cut_stopped = expire_current_timeout()
 
+    def _maybe_call_stop(self):
+        """The model was called again with its tool-call budget used up: end the try (KAGGLE_CALL_STOP). A clock cut
+        comes first (it sets the budget to the calls used, which must not read as a budget stop)."""
+        limit = self.ctx.budget.tool_calls
+        if self.call_stop and not self.cut and self.call_stopped is None and limit is not None \
+                and self.ctx.tool_calls_used >= limit:
+            self.call_stopped = expire_current_timeout()
+
     @property
     def seconds(self):
         return self.llm_s + self.p.get("tool_s_per_call", 0.0) * self.ctx.tool_calls_used
@@ -207,4 +230,5 @@ class KaggleClock:
                 # there at the cut (the submitted one, else the edits on disk), so `resolved` is that verdict when the
                 # cut did stop the try. resolved_kaggle (a cut is never solved) stays as it was for old comparisons.
                 "resolved_at_cut": bool(resolved) and (not self.cut or self.cut_stopped is True),
-                "kaggle_summary_calls": self.summary_calls, "kaggle_summary_s": round(self.summary_s, 1)}
+                "kaggle_summary_calls": self.summary_calls, "kaggle_summary_s": round(self.summary_s, 1),
+                "kaggle_call_stop": self.call_stopped}

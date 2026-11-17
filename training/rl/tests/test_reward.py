@@ -23,6 +23,24 @@ def test_cut_is_zero_even_if_tests_pass_on_the_cut_patch():
     assert o == reward.Outcome(0.0, "cut")
 
 
+@pytest.mark.parametrize("outcome", reward.OUTCOMES)
+def test_call_budget_stop_is_scored_on_its_patch_not_excluded(outcome):
+    # 2026-11-17: KAGGLE_CALL_STOP ends the try through the session timeout, so the row carries the hang-guard text
+    hang = "Agent exceeded session timeout (30.0 min)"
+    passed = ledger_row("r", "t", resolved_kaggle=True, harness_error=hang, kaggle_call_stop=True)
+    failed = ledger_row("r", "t", resolved_kaggle=False, harness_error=hang, kaggle_call_stop=True)
+    assert reward.classify(passed, outcome) == reward.Outcome(1.0, "policy:tool_budget")
+    assert reward.classify(failed, outcome) == reward.Outcome(0.0, "policy:tool_budget")
+    # outside lane: the verifier's verdict is harness_error, the agent's ending sits in outside.agent_error
+    outside = ledger_row("r", "t", resolved_kaggle=False, harness_error="3 required test(s) not passed",
+                         kaggle_call_stop=True, outside={"agent_error": hang})
+    assert reward.classify(outside, outcome) == reward.Outcome(0.0, "policy:tool_budget")
+    # the same text with no call stop is still the hang guard; a stop that did not take (False) is not a call stop
+    for flag in (None, False):
+        o = reward.classify(ledger_row("r", "t", resolved_kaggle=False, harness_error=hang, kaggle_call_stop=flag), outcome)
+        assert o.excluded and o.kind == "infra:hang_guard"
+
+
 def test_clock_cut_through_the_session_timeout_is_zero_not_excluded():
     # 2026-11-04: the clock ends the agent by expiring the harness's asyncio session timeout, so a cut row carries the
     # hang-guard text; it was read as infra:hang_guard and excluded (rl_e2b_v6: up to 74 cut tries per step dropped).

@@ -38,6 +38,7 @@ actor_rollout_ref:
 ext:
   harness:
     kaggle_clock_cut_s: 480      # the SFT harness's cut (8 min a task), with agents/rl_start_e4b_sft50 since 2026-11-17
+    call_budget_stop: true       # the 50-call budget ends the try, patch on disk graded (user 2026-11-17; kaggle_clock.py)
     search_similar_code: false
     wall_guard_minutes: 30
   reward:                      # training/rl/reward.py knobs; 0 turns a penalty off

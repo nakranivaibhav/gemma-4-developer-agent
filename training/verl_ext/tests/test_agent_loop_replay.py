@@ -474,6 +474,9 @@ def test_harness_env_is_run9s(tmp_path):
     env = harness_env(cfg, "run_s0003_abcd1234_p2", 41234, tmp_path, 3, tmp_path / "task.jsonl")
     assert int(env["WALL_GUARD_MINUTES"]) == run9["rollout"]["wall_guard_minutes"] == 30
     assert env["KAGGLE_CLOCK_CAP_S"] == "480" and env.get("KAGGLE_CLOCK", "on") != "off"
+    assert env["KAGGLE_CALL_STOP"] == "1"                 # the 50-call budget ends the try (user, 2026-11-17)
+    off = harness_env(compose(["sandbox=local", "ext.harness.call_budget_stop=false"]), "r", 1, tmp_path, 1, tmp_path / "t")
+    assert off["KAGGLE_CALL_STOP"] == "0"
     assert run9["rollout"]["spec"] == "" and run9["rollout"]["docker_host"] is None
     assert env.get("DOCKER_HOST") == os.environ.get("DOCKER_HOST")          # sandbox=local adds none
     assert {k: env[k] for k in ("MODEL_PORT", "RUN_ID", "CONCURRENCY", "ROLLOUT_TAG")} == {

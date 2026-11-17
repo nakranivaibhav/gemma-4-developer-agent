@@ -106,6 +106,7 @@ def harness_env(config, run_id: str, port: int, out: Path, step: int, task_file:
     env.update(MODEL_DIR=str(ROOT / config.actor_rollout_ref.model.path), MODEL_PORT=str(port), RUN_ID=run_id,
                LEDGER=str(out / "ledger.jsonl"), ROLLOUT_TAG="1", CONCURRENCY="1",
                WALL_GUARD_MINUTES=str(h.wall_guard_minutes), KAGGLE_CLOCK_CAP_S=str(h.kaggle_clock_cut_s),
+               KAGGLE_CALL_STOP="1" if h.get("call_budget_stop", False) else "0",   # kaggle_clock.py: end the try at the call budget
                EVAL_TIER="rl", EVAL_NOTE=f"verl {config.trainer.experiment_name} step {step}")
     return env
 

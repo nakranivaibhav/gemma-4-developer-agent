@@ -125,6 +125,13 @@ def classify(row: dict, outcome: str = "strict") -> Outcome:
         if outcome == "at_cut" and resolved_at_cut(row):
             return Outcome(1.0, "cut_solved")
         return Outcome(0.0, "cut")
+    # The tool-call budget ended the try (kaggle_clock KAGGLE_CALL_STOP, 2026-11-17). Like a cut, it stops the agent
+    # through the session timeout, so the row carries the hang-guard text: read it here, before the infra patterns.
+    # The harness tested the patch the try had (submitted, else the edits on disk), so resolved_kaggle is the verdict.
+    if row.get("kaggle_call_stop"):
+        if rk is None:
+            raise ValueError(f"{row.get('run_id')}/{row.get('id')}: kaggle_call_stop without resolved_kaggle")
+        return Outcome(1.0 if rk else 0.0, "policy:tool_budget")
     # outside rows keep the agent's own ending in outside.agent_error (2026-11-04): with a patch on disk the verifier's
     # verdict takes harness_error, so a server failure mid-try is only visible there
     agent_err = (row.get("outside") or {}).get("agent_error")

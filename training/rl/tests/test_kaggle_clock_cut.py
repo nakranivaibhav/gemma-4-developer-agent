@@ -83,6 +83,60 @@ def test_under_cap_runs_to_the_end_without_cut():
     assert how == "turn_limit" and calls == 500
 
 
+def run_budget(mod, limit, call_stop, out_tokens=1, cap_s=1e9):
+    ctx = Ctx()
+    ctx.budget = Budget(tool_calls=limit)
+    clock = kaggle_clock.KaggleClock(ctx, PROFILE, cap_s=cap_s, call_stop=call_stop)
+    calls, how = asyncio.run(harness_loop(mod, clock, ctx, out_tokens))
+    return clock, ctx, calls, how
+
+
+def test_call_stop_ends_the_try_on_the_first_model_call_after_the_budget():
+    # 2026-11-17 (e4b_small1): past the 50-call budget the harness refuses calls but the try runs on
+    mod = fake_runner_module()
+    kaggle_clock.install_cut_hook(mod)
+    clock, ctx, calls, how = run_budget(mod, limit=50, call_stop=True)
+    assert how == "timeout"
+    assert calls == 51 and ctx.tool_calls_used == 50          # model call 51 is made, its tool call never runs
+    assert clock.call_stopped is True and not clock.cut and clock.cut_stopped is None
+    row = clock.row(resolved=True)
+    assert row["kaggle_call_stop"] is True and row["kaggle_cut"] is False
+    assert row["resolved_kaggle"] is True and row["resolved_at_cut"] is True    # the patch on disk is the verdict
+
+
+def test_call_stop_is_off_by_default_and_the_try_runs_on():
+    mod = fake_runner_module()
+    kaggle_clock.install_cut_hook(mod)
+    clock, ctx, calls, how = run_budget(mod, limit=50, call_stop=False)
+    assert how == "turn_limit" and calls == 500 and ctx.tool_calls_used == 50
+    assert clock.call_stopped is None and clock.row(resolved=False)["kaggle_call_stop"] is None
+
+
+def test_a_clock_cut_is_not_read_as_a_call_stop():
+    """The cut sets the tool-call budget to the calls used; that must stay a cut."""
+    mod = fake_runner_module()
+    kaggle_clock.install_cut_hook(mod)
+    clock, ctx, calls, how = run_budget(mod, limit=50, call_stop=True, out_tokens=3000, cap_s=330.0)
+    assert how == "timeout" and calls == 11
+    assert clock.cut and clock.cut_stopped is True and clock.call_stopped is None
+
+
+def test_call_stop_without_the_hook_is_recorded_as_not_stopped():
+    mod = fake_runner_module()                                # no install_cut_hook
+    clock, _, calls, how = run_budget(mod, limit=50, call_stop=True)
+    assert clock.call_stopped is False and how == "turn_limit" and calls == 500
+
+
+def test_call_stop_setting_comes_from_the_env_and_is_pinned_only_when_on(monkeypatch):
+    monkeypatch.setenv("KAGGLE_CLOCK", "l4x4_e4b_nolora")
+    monkeypatch.delenv("KAGGLE_CALL_STOP", raising=False)
+    kw, pin = kaggle_clock.settings()
+    assert kw["call_stop"] is False and "call_stop" not in pin
+    monkeypatch.setenv("KAGGLE_CALL_STOP", "1")
+    kw, pin = kaggle_clock.settings()
+    assert kw["call_stop"] is True and pin["call_stop"] is True
+
+
 def test_without_hook_the_old_bug_shows():
     """Documents the bug the hook fixes: only the tool-call cap, so the loop runs to the turn limit."""
     mod = fake_runner_module()                                # no install_cut_hook
