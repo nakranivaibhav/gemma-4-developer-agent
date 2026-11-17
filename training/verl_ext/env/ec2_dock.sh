@@ -45,6 +45,10 @@ if [ "$n" -gt 0 ]; then
   mount --bind /mnt/nvme/docker /var/lib/docker
   mount --bind /mnt/nvme/containerd /var/lib/containerd
 fi
+# cgroupfs, not systemd: with the systemd driver, 512 tries starting at once timed out waiting for systemd to
+# make each container's scope (e4b_small1, 2026-11-17: 463 of 512 failed). With cgroupfs, 400 started in 17 s.
+mkdir -p /etc/docker
+echo '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}' > /etc/docker/daemon.json
 printf 'MaxStartups 500:30:1000\nMaxSessions 200\n' > /etc/ssh/sshd_config.d/90-gm.conf
 systemctl reload ssh
 PREP
