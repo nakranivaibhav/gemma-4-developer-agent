@@ -14,6 +14,7 @@ from functools import partial
 
 import pytest
 import torch
+import yaml
 from omegaconf import OmegaConf
 
 from training.verl_ext.tests import tiny_gemma
@@ -34,7 +35,10 @@ def test_run_repeats_the_e4b_run_knobs():
     command line only, so one cannot include the other); it differs in its name, folder, start agent and reward grading (at the cut) alone."""
     ours, theirs = own_leaves(f"{RUN}.yaml"), own_leaves("e4b_async_v1.yaml")
     assert ours.keys() - theirs.keys() == {"ext.harness.base_agent"} and theirs.keys() <= ours.keys()
-    assert {k for k in theirs if ours[k] != theirs[k]} | {"ext.harness.base_agent"} == OWN
+    # the cut: e4b_async_v1 moved to the SFT harness's 480 s on 2026-11-17 (4c088f5); the run-1 files keep the 330 s
+    # they ran with, and e4b_opd_v3 carries the 480 s (test_e4b_run3_is_run2_with_the_sft_prompt)
+    assert ours["ext.harness.kaggle_clock_cut_s"] == 330 and theirs["ext.harness.kaggle_clock_cut_s"] == 480
+    assert {k for k in theirs if ours[k] != theirs[k]} | {"ext.harness.base_agent"} == OWN | {"ext.harness.kaggle_clock_cut_s"}
 
 
 def test_run_composes():
@@ -398,6 +402,37 @@ def test_e4b_run2_is_run1_with_the_merged_prompt_on_a_vast_dock():
     agent = ROOT / v2["ext.harness.base_agent"]
     assert rows.agent_sampling(agent) == {"temperature": 1.0, "top_k": 64, "top_p": 0.95}
     assert "Call plan" in (agent / "prompts/system.md").read_text()          # the merged prompt, not pe05's
+
+
+def test_e4b_run3_is_run2_with_the_sft_prompt():
+    """e4b_opd_v3.yaml (2026-11-17) is e4b_opd_v2 with the SFT prompt and harness limits RL has since 4c088f5: start agent
+    rl_start_e4b_sft50_t1 (rl_start_e4b_sft50 at temperature 1.0), the cut at 480 Kaggle-s, the tasks train_v4 (as
+    e4b_async_v1), and its own names. The teacher still scores at the rollout temperature (O2)."""
+    from training.verl_ext import rows
+    from training.verl_ext.tests.test_compose import leaves
+
+    v2, v3, rl = (dict(leaves(OmegaConf.create(OmegaConf.to_container(compose(config_name=n), resolve=True))))
+                  for n in ("e4b_opd_v2", "e4b_opd_v3", "e4b_async_v1"))
+    tasks = {"data.deck.outside_jsonl", "data.train_files", "data.val_files", "ext.tasks.outside_jsonl"}
+    changed = {k for k in v2.keys() | v3.keys() if v2.get(k) != v3.get(k)}
+    assert changed == tasks | {"trainer.experiment_name", "trainer.default_local_dir",
+                               "actor_rollout_ref.rollout.trace.experiment_name", "ext.harness.base_agent",
+                               "actor_rollout_ref.model.lora_adapter_path", "ext.harness.kaggle_clock_cut_s"}
+    assert all(v3[k] == rl[k] for k in tasks) and v3["ext.harness.kaggle_clock_cut_s"] == rl["ext.harness.kaggle_clock_cut_s"]
+
+    agent, rl_agent = ROOT / v3["ext.harness.base_agent"], ROOT / rl["ext.harness.base_agent"]
+    assert agent.name == "rl_start_e4b_sft50_t1" and rl_agent.name == "rl_start_e4b_sft50"
+    for f in ("agent.yaml", "eval_config.yaml", "prompts/system.md", "adapters/main_lora/adapter_config.json"):
+        assert (agent / f).read_bytes() == (rl_agent / f).read_bytes(), f
+    limits = yaml.safe_load((agent / "eval_config.yaml").read_text())["evaluation"]
+    assert v3["ext.harness.kaggle_clock_cut_s"] == 60 * limits["max_time_minutes"] == 480 and limits["max_tool_calls"] == 50
+    sampling = rows.agent_sampling(agent)
+    assert sampling == {"temperature": 1.0, "top_k": 64, "top_p": 0.95}
+    assert {k: v for k, v in rows.agent_sampling(rl_agent).items() if k != "temperature"} == \
+        {k: v for k, v in sampling.items() if k != "temperature"}
+    assert v3["actor_rollout_ref.rollout.temperature"] == sampling["temperature"]
+    assert v3["distillation.teacher_models.teacher_model.inference.engine_kwargs.vllm.hf_overrides.text_config.logit_scale"] \
+        == 1.0 / sampling["temperature"]
 
 
 @pytest.mark.parametrize("name, overrides, match", [

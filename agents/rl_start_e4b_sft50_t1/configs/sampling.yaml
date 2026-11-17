@@ -1,0 +1,12 @@
+# OPD start agent with the SFT prompt and limits (2026-11-17, user: "build it at temperature 1.0"): agents/rl_start_e4b_sft50
+# (prompt and eval_config byte for byte from agents/sft_e4b_merge2_8m, zero LoRA md5 9380d465) with OPD's rollout
+# sampling, as agents/rl_start_e4b_pe05_t1 and rl_start_e4b_merge2_t1 for runs 1 and 2: temperature 1.0, the top-k /
+# top-p cut kept. The teacher scores at the same temperature (logit_scale 1.0 in e4b_opd_v3.yaml, patch O2). The trained
+# student still runs at 0.7 / 0.95 / 64 in tests and the submission (docs/opd.md section 4.4).
+temperature: 1.0
+top_p: 0.95
+top_k: 64
+max_output_tokens: 8192
+thinking_config:
+  thinking_budget: 4096
+  include_thoughts: true

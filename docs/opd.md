@@ -641,3 +641,12 @@ Plan:
 - 05:22Z: teardown on the user's word: run data copied to `runs/pe_vm/` (12 GB, verified), then both of this session's
   Vast instances destroyed (Docker VM and the stopped 4x5090 box). Nothing is running; OPD run 2 stays paused until
   the user says otherwise.
+- 2026-11-17T08:13Z: **run 3 file, the SFT prompt** (user: use the new starter SFT prompt in OPD as RL does since
+  4c088f5, temperature 1.0). `config/e4b_opd_v3.yaml` = `e4b_opd_v2.yaml` with start agent
+  `agents/rl_start_e4b_sft50_t1` (`rl_start_e4b_sft50` byte for byte, i.e. the prompt of `agents/sft_e4b_merge2_8m`,
+  50 tool calls, 8 minutes, zero LoRA md5 9380d465; only the temperature changed, 0.7 -> 1.0, top-k 64 / top-p 0.95
+  kept), the cut 330 -> 480 Kaggle-s (`e4b_async_v1`'s), the tasks `relevant_judged` -> `train_v4` (the old set no
+  longer loads, docs/splits.md), and its own names. The teacher scores at 1.0 (logit_scale 1.0, O2). New test
+  `test_e4b_run3_is_run2_with_the_sft_prompt`; the run-knob test now allows the run-1 files' 330 s next to RL's
+  480 s. Not run yet: needs a box and the user's go. Speed levers measured on run 1 (update = 97-100% of a step,
+  6.1-6.7 M tokens read for 0.9 M trained, teacher and trainer both near 2,400 tokens/s) are not in this file.
