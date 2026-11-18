@@ -52,3 +52,5 @@ ext:
     mask_forced_think_close: true
     mask_failed_edits: true      # a reply whose edit_file call the tool refused is left out of the loss (user
                                  # 2026-11-18; reward.py edits, rows.py)
+    mask_failed_edits_tries: all # all | solved: solved masks them in solved tries only, a failed try keeps its
+                                 # refused edits in the loss (e4b_small2 ran all: refused edits per try 1.3 -> 14.6)

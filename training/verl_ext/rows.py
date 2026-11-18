@@ -12,7 +12,9 @@ does not have, each counted:
 - not in S: the target is not in its own kept set exactly once (T4 would refuse the row).
 A fourth mask is a reward rule, off unless Rules.mask_failed_edits (ext.reward.mask_failed_edits): every token of a
 reply whose edit_file call the tool refused (reward.edits: FileEditError, nothing written) is left untrained, in
-solved and failed tries alike. Every try's edit counts go to its stats either way (edit_calls, failed_edit_calls,
+solved and failed tries alike (ext.reward.mask_failed_edits_tries all), or in solved tries only (solved: a failed
+try's refused edits stay in the loss and take its negative advantage; e4b_small2, 2026-11-18, masked them in every
+try and its refused edits per try went from 1.3 to 14.6 in 15 steps). Every try's edit counts go to its stats either way (edit_calls, failed_edit_calls,
 edit_replies_unread, first_edit_call, first_applied_edit_call: 1-based model calls, 0 = none).
 Each segment with a trained token left becomes one row in verl's layout: prompt = the segment up to its first trained
 token, response = the rest. Per response token: the sampler's head (K ids, -inf outside S) and whether it holds all of
@@ -88,6 +90,7 @@ class Rules:
                                           # (k = 0) and the trainer scores over the whole vocabulary (docs/opd.md 4.5)
     tool_response_id: int | None = None   # <|tool_response>: a tool reply starts with it in the next call's prompt
     mask_failed_edits: bool = False       # leave a reply whose edit_file call the tool refused out of the loss
+    mask_failed_edits_tries: str = "all"  # in which tries: "all" | "solved" (reward 1; a failed try keeps them)
 
     @classmethod
     def from_rl_config(cls, cfg, tok, root: Path, k: int = 65) -> "Rules":
@@ -135,12 +138,16 @@ class Rules:
                                     mask_forced=rw.mask_forced_think_close),
                          sampling=sampling, max_train_tokens=int(ext.max_train_tokens),
                          outcome=rw.get("outcome", "strict"),     # run files from before 2026-11-13 have no key
-                         full_vocab=source == "full", mask_failed_edits=bool(rw.get("mask_failed_edits", False)))
+                         full_vocab=source == "full", mask_failed_edits=bool(rw.get("mask_failed_edits", False)),
+                         mask_failed_edits_tries=str(rw.get("mask_failed_edits_tries", "all")))
 
     @classmethod
     def build(cls, tok, root, k, *, joins, nudge_penalty, nudge_mode, think, sampling, max_train_tokens,
-              outcome: str = "strict", full_vocab: bool = False, mask_failed_edits: bool = False) -> "Rules":
+              outcome: str = "strict", full_vocab: bool = False, mask_failed_edits: bool = False,
+              mask_failed_edits_tries: str = "all") -> "Rules":
         """joins: anything with newline_runs, newline_version, eos_swap, args_splice, channel_shift."""
+        if mask_failed_edits_tries not in ("all", "solved"):
+            raise ValueError(f"ext.reward.mask_failed_edits_tries {mask_failed_edits_tries!r}: all or solved")
         newline_ids, channel_id = batch_mod.tokenizer_ids(tok)
         cap = think_cap_mod.ThinkCap(**think, open_id=tok.convert_tokens_to_ids("<|channel>"), close_id=channel_id)
         return cls(newline_ids=newline_ids, channel_id=channel_id, tool_call_id=tok.convert_tokens_to_ids("<|tool_call>"),
@@ -149,7 +156,7 @@ class Rules:
                    sampling=dict(sampling), max_train_tokens=max_train_tokens, k=k, eos_id=int(tok.eos_token_id),
                    root=Path(root), outcome=reward_outcome(outcome), full_vocab=full_vocab,
                    tool_response_id=tok.convert_tokens_to_ids("<|tool_response>"),
-                   mask_failed_edits=mask_failed_edits)
+                   mask_failed_edits=mask_failed_edits, mask_failed_edits_tries=mask_failed_edits_tries)
 
 
 def agent_sampling(agent_dir: Path) -> dict:
@@ -271,7 +278,8 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
               if batch_mod.turned(ro) else {})
     segs = seg_mod.split(ro.calls, rules.newline_ids, rules.channel_id, rules.newline_runs, rules.joins)
     t.stats["forced_masked"] = seg_mod.mask_targets(segs, set(ro.forced)) if ro.mask_forced and ro.forced else 0
-    if rules.mask_failed_edits:          # the whole reply (thought and call) of each refused edit, before the checks
+    # the whole reply (thought and call) of each refused edit, before the checks
+    if rules.mask_failed_edits and (rules.mask_failed_edits_tries == "all" or t.solved):
         t.stats["failed_edit_masked"] = seg_mod.mask_targets(
             segs, {(k, x) for k in ed.failed for x in range(len(ro.calls[k]["completion_ids"]))})
     seg_mod.check(segs, ro.calls)

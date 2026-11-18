@@ -67,6 +67,12 @@ def test_from_verl_config_reads_the_run_files_key():
     with open_dict(cfg):
         del cfg.ext.reward["mask_failed_edits"]             # a run file from before 2026-11-18
     assert not rows_mod.Rules.from_verl_config(cfg, tok, ROOT).mask_failed_edits
+    # which tries: all (the run file's value, and a run file without the key) or solved; anything else is refused
+    assert r.mask_failed_edits_tries == "all" == rows_mod.Rules.from_verl_config(cfg, tok, ROOT).mask_failed_edits_tries
+    solved = rows_mod.Rules.from_verl_config(compose(["ext.reward.mask_failed_edits_tries=solved"]), tok, ROOT)
+    assert solved.mask_failed_edits and solved.mask_failed_edits_tries == "solved"
+    with pytest.raises(ValueError, match="all or solved"):
+        rows_mod.Rules.from_verl_config(compose(["ext.reward.mask_failed_edits_tries=failed"]), tok, ROOT)
 
 
 def test_only_the_refused_edits_tokens_leave_the_loss(step14):
@@ -142,3 +148,24 @@ def test_a_try_of_refused_edits_only_sends_its_reward_row(step14):
         t = rows_mod.build(row, calls, on)
     assert t.exclude == "nothing_to_train" and t.exclude in rows_mod.COUNTED and not t.rows
     assert t.stats["failed_edit_masked"] > 0 and t.reward == rows_mod.build(row, calls, d["rules"]).reward
+
+
+def test_solved_only_masks_a_solved_try_and_leaves_a_failed_one(step14):
+    """mask_failed_edits_tries solved: a solved try gives the rows of the rule on, a failed try the rows of the rule
+    off (its refused edits train, with the try's advantage)."""
+    d, seen = step14, Counter()
+    only = dataclasses.replace(d["rules"], mask_failed_edits=True, mask_failed_edits_tries="solved")
+    for row, calls, a, b, ed in tries(d):
+        c = rows_mod.build(row, calls, only)
+        want = b if c.solved else a
+        assert c.exclude == want.exclude and c.reward == a.reward == b.reward, row["id"]
+        assert per_call(c) == per_call(want), row["id"]
+        assert [(r.prompt_ids, r.response_ids, r.response_mask) for r in c.rows] == \
+               [(r.prompt_ids, r.response_ids, r.response_mask) for r in want.rows], row["id"]
+        assert c.stats.get("failed_edit_masked", 0) == (b.stats.get("failed_edit_masked", 0) if c.solved else 0), row["id"]
+        if ed is not None and ed.failed and not a.exclude:
+            seen["solved, refused edit" if c.solved else "failed, refused edit"] += 1
+            if not c.solved:                                  # the refused replies are trained again
+                assert all(per_call(c)[k] == per_call(a)[k] for k in ed.failed), row["id"]
+    assert seen["solved, refused edit"] and seen["failed, refused edit"], seen       # the slice shows both sides
+
