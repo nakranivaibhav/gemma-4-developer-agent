@@ -40,6 +40,7 @@ usage: uv run training/sft_takeover.py OUT_DIR IN.jsonl [IN.jsonl ...] [--max-to
 """
 import argparse
 import collections
+import hashlib
 import csv
 import json
 import random
@@ -85,6 +86,30 @@ def cut_at_budget_refusal(rows):
     return [r for r in rows if r["state_id"] not in drop], cut
 
 
+def teacher_share(packed, share, seed, stats):
+    """--teacher-share: drop the loss span of student calls until the teacher wrote `share` of the trained calls.
+    Order: calls of takeover tries (author not "self") before the student's own solved tries, each group in a seeded
+    order (sha256 of seed, run id, span start), so a rebuild drops the same calls."""
+    assert 0.0 < share < 1.0, share
+    spans = [(s, j) for s in packed for j in range(len(s["spans"]))]
+    n_teacher = sum(s["_authors"][j] == "teacher" for s, j in spans)
+    student = [(s, j) for s, j in spans if s["_authors"][j] != "teacher"]
+    drop_n = max(0, len(student) - int(n_teacher * (1.0 - share) / share))
+    key = lambda x: (x[0]["_authors"][x[1]] == "self",
+                     hashlib.sha256(f'{seed}|{x[0]["run_id"]}|{x[0]["spans"][x[1]][0]}'.encode()).hexdigest())
+    gone = collections.defaultdict(set)
+    for s, j in sorted(student, key=key)[:drop_n]:
+        gone[id(s)].add(j)
+        stats["masked_teacher_share"] += 1
+        stats["trained_calls"] -= 1
+        stats["trained_" + s["_authors"][j]] -= 1
+    for s in packed:
+        if id(s) in gone:
+            keep = [j for j in range(len(s["spans"])) if j not in gone[id(s)]]
+            for k in ("spans", "_targets", "_authors"):
+                s[k] = [s[k][j] for j in keep]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
@@ -112,6 +137,11 @@ def main():
                     help="no loss on a call whose text after the thought matches, e.g. 'head - [0-9]+' (a broken pipe the "
                          "model copies from the prompt's search example; it often ends with status success)")
     ap.add_argument("--mask-repeats", action="store_true", help="no loss on a call identical to an earlier one of the try with no successful edit in between")
+    ap.add_argument("--teacher-share", type=float, default=None,
+                    help="e.g. 0.6: when the teacher wrote less than this share of the trained calls, take the loss off "
+                         "student calls (takeover tries first, the student's own solved tries last; seeded by "
+                         "--share-seed) until it does. Counted in calls, not tokens")
+    ap.add_argument("--share-seed", type=int, default=0)
     ap.add_argument("--cut-at-budget-refusal", action="store_true", help="drop a try's rows from its first refused (BudgetExceeded) call on")
     a = ap.parse_args()
     from transformers import AutoTokenizer
@@ -231,7 +261,7 @@ def main():
                     stats["new_segment"] += 1
                 seq = {"run_id": rid, "task": r["task"], "model": "deepseek-flash",
                        "variant": r.get("variant"), "format": r.get("format"), "text": r["context"] + r["target_full"],
-                       "spans": [], "_targets": []}
+                       "spans": [], "_targets": [], "_authors": []}
                 packed.append(seq)
             seq["n_tokens"] = len(full)
             if a.drop_empty_thought and not r.get("target_thought"):
@@ -264,9 +294,14 @@ def main():
                 continue
             seq["spans"].append([len(ctx), len(full)])
             seq["_targets"].append(r["target_full"])
+            seq["_authors"].append(str(r.get("author", "teacher")))
             stats["trained_calls"] += 1
             stats["trained_" + str(r.get("author", "teacher"))] += 1
             stats["trained_in_unsolved"] += r.get("solved") is False
+    if a.teacher_share is not None:
+        teacher_share(packed, a.teacher_share, a.share_seed, stats)
+    for s in packed:
+        s.pop("_authors")
     packed = [s for s in packed if s["spans"]]
     n_loss = 0
     for s in packed:                                                   # spans decode back to the targets

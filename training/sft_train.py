@@ -167,18 +167,28 @@ def load_model(cfg: dict):
 
         from gemma_lora import offload_frozen_parts
 
-        model = load_base(ROOT / cfg["model_dir"], offload_ple=False, device=f"cuda:{RANK}")
+        model = load_base(ROOT / cfg["model_dir"], offload_ple=False, device=f"cuda:{RANK}",
+                          attention=cfg.get("attention", "sdpa"))
         remove_dispatch(model)
         if cfg.get("offload_ple"):
             offload_frozen_parts(model)
     else:
-        model = load_base(ROOT / cfg["model_dir"], offload_ple=bool(cfg.get("offload_ple")), device="cuda")
+        # config attention (default sdpa): sdpa_swa = sliding layers only compute the keys inside the window
+        model = load_base(ROOT / cfg["model_dir"], offload_ple=bool(cfg.get("offload_ple")), device="cuda",
+                          attention=cfg.get("attention", "sdpa"))
 
     lc = cfg["lora"]
+    # lora.layers_from N (default 0): LoRA only on decoder layers N and above. Nothing below layer N needs a
+    # gradient then, so the backward pass stops there. 2026-11-18, training/attn_parity.py against an fp32 CPU run:
+    # in bf16 the gradient of layers 18-41 matches fp32 (cosine >= 0.996) on 13-15k-token sequences, the gradient of
+    # layers 0-11 does not (cosine 0.3-0.9, any attention path).
+    first = int(lc.get("layers_from", 0))
     targets = []
     for name, mod in model.named_modules():
         leaf = name.rsplit(".", 1)[-1]
         if "language_model" not in name or leaf not in lc["modules"]:
+            continue
+        if first and ".layers." in name and int(name.split(".layers.")[1].split(".")[0]) < first:
             continue
         if lc.get("skip_kv_shared") and leaf in ("k_proj", "v_proj"):
             attn = model.get_submodule(name.rsplit(".", 1)[0])
@@ -190,7 +200,8 @@ def load_model(cfg: dict):
                                              target_modules=targets))
     if cfg.get("init_adapter"):
         load_init_adapter(model, ROOT / cfg["init_adapter"])
-    model.enable_input_require_grads()
+    if not first:                                 # with layers_from the input must NOT ask for a gradient (see above)
+        model.enable_input_require_grads()
     model.print_trainable_parameters()
     print(f"LoRA on {len(targets)} modules | {torch.cuda.memory_allocated() / 1e9:.1f} GB")
     if WORLD > 1:
@@ -205,7 +216,7 @@ def make_trainer_cls(softcap: float, offload_activations: bool = False, token_sc
     from liger_kernel.transformers import LigerFusedLinearCrossEntropyLoss
     from transformers import Trainer
 
-    from gemma_lora import final_hidden
+    from gemma_lora import attention_masks, final_hidden
 
     fused_ce = LigerFusedLinearCrossEntropyLoss(softcap=softcap)
     # DFT (train.token_scaling, 2026-11-09; Wu et al. 2025, arXiv 2508.05629): each loss token's CE times its own
@@ -220,7 +231,9 @@ def make_trainer_cls(softcap: float, offload_activations: bool = False, token_sc
         def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
             # final-norm output via a hook: output_hidden_states=True would keep every layer's output on the GPU
             with final_hidden(model) as grab, saved():
-                out = model(input_ids=inputs["input_ids"], logits_to_keep=1)
+                masks = attention_masks(model, inputs["input_ids"].shape[1])     # None under plain sdpa
+                out = model(input_ids=inputs["input_ids"], logits_to_keep=1,
+                            **({} if masks is None else {"attention_mask": masks}))
             h = grab["h"][:, :-1]                         # position t predicts t+1
             y = inputs["labels"][:, 1:]
             W = getattr(model, "module", model).get_output_embeddings().weight   # tied to the input embedding; .module: DDP
@@ -389,7 +402,10 @@ def main():
         num_train_epochs=t["epochs"], max_steps=args.max_steps,
         learning_rate=t["lr"], lr_scheduler_type=t["scheduler"], warmup_ratio=t["warmup_ratio"],
         weight_decay=t["weight_decay"], max_grad_norm=t["max_grad_norm"], seed=t["seed"],
-        bf16=True, gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False},
+        bf16=True, gradient_checkpointing_kwargs={"use_reentrant": False},
+        # train.grad_checkpoint (default true): false keeps every layer's activations for backward instead of
+        # recomputing them (one forward less per sequence, more memory); speed test 2026-11-18
+        gradient_checkpointing=bool(t.get("grad_checkpoint", True)),
         logging_steps=1, save_only_model=True,
         # train.save_steps (2026-11-16): a checkpoint every N optimizer steps instead of one per epoch
         save_strategy="no" if smoke else ("steps" if t.get("save_steps") else "epoch"), save_steps=t.get("save_steps") or 500,
@@ -412,11 +428,15 @@ def main():
             write_meta()
         trainer.add_callback(make_val_callback(val.rows, int(cfg.get("val_every", 7)), collator, on_val)
                              .bind(trainer))
-    if WORLD > 1 and cfg.get("offload_ple"):
-        trainer.add_callback(make_reoffload_callback())
+    if cfg.get("offload_ple"):
+        # one GPU too since 2026-11-18: load_base undoes the dispatch, so Trainer() moves everything to the GPU.
+        # First in the list: it must run before any other callback does a forward pass at train begin.
+        trainer.callback_handler.callbacks.insert(0, make_reoffload_callback())
 
     torch.cuda.reset_peak_memory_stats()
-    with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION]):   # never fall back to the math kernel
+    # config sdpa_flash (default false): also allow the flash kernel where torch can use it; the math kernel never
+    kernels = [SDPBackend.EFFICIENT_ATTENTION] + ([SDPBackend.FLASH_ATTENTION] if cfg.get("sdpa_flash") else [])
+    with sdpa_kernel(kernels):
         result = trainer.train()
     peak = torch.cuda.max_memory_allocated() / 1e9
     if RANK != 0:                                    # DDP: rank 0 writes the adapter and the summary
