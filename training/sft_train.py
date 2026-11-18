@@ -128,6 +128,26 @@ def weighted(loss, inputs):
 
 
 # ----------------------------------------------------------------------------- model
+def load_init_adapter(model, adapter_dir) -> int:
+    """Start from a saved LoRA (config key init_adapter: a folder with adapter_model.safetensors) instead of the
+    zero-B init, e.g. more epochs on top of a finished run. Every LoRA tensor of the model must be in the file and the
+    file must hold nothing else: a different rank or module list stops the run. Returns the count of tensors loaded."""
+    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    saved = load_file(str(Path(adapter_dir) / "adapter_model.safetensors"))
+    want = get_peft_model_state_dict(model)
+    assert set(saved) == set(want), (f"init_adapter {adapter_dir}: {len(set(want) - set(saved))} LoRA tensors missing, "
+                                     f"{len(set(saved) - set(want))} not in the model")
+    bad = [k for k in want if saved[k].shape != want[k].shape]
+    assert not bad, f"init_adapter {adapter_dir}: shape differs for {len(bad)} tensors, e.g. {bad[0]}"
+    set_peft_model_state_dict(model, saved)
+    after = get_peft_model_state_dict(model)
+    assert all(torch.equal(after[k].cpu(), saved[k].to(after[k].dtype)) for k in saved), "init_adapter: weights not set"
+    print(f"INIT_ADAPTER {adapter_dir}: {len(saved)} tensors loaded", flush=True)
+    return len(saved)
+
+
 def load_model(cfg: dict):
     from peft import LoraConfig, get_peft_model
 
@@ -168,6 +188,8 @@ def load_model(cfg: dict):
 
     model = get_peft_model(model, LoraConfig(r=lc["r"], lora_alpha=lc["alpha"], lora_dropout=lc["dropout"],
                                              target_modules=targets))
+    if cfg.get("init_adapter"):
+        load_init_adapter(model, ROOT / cfg["init_adapter"])
     model.enable_input_require_grads()
     model.print_trainable_parameters()
     print(f"LoRA on {len(targets)} modules | {torch.cuda.memory_allocated() / 1e9:.1f} GB")

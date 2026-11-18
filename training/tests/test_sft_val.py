@@ -161,3 +161,27 @@ def test_config_without_val_data_adds_no_callback():
     main = src[src.index("def main("):]
     assert main.count("make_val_callback(") == 1 and 'if cfg.get("val_data"):' in main
     assert main.index('if cfg.get("val_data"):') < main.index("PackedDataset(ROOT / cfg[\"val_data\"]")
+
+
+def test_init_adapter_loads_saved_lora(tmp_path):
+    """init_adapter: a saved LoRA replaces the zero-B init; a LoRA of another rank stops the run."""
+    import torch
+    from peft import LoraConfig, get_peft_model, get_peft_model_state_dict
+
+    def lora(r):
+        torch.manual_seed(0)
+        return get_peft_model(tiny_model(), LoraConfig(r=r, lora_alpha=2 * r, target_modules=["c_attn"]))
+
+    a = lora(4)
+    with torch.no_grad():
+        for n, p in a.named_parameters():
+            if "lora_B" in n:
+                p.add_(0.5)
+    a.save_pretrained(tmp_path / "a")
+    b = lora(4)
+    assert all(float(p.abs().sum()) == 0 for n, p in b.named_parameters() if "lora_B" in n)
+    n = sft_train.load_init_adapter(b, tmp_path / "a")
+    sa, sb = get_peft_model_state_dict(a), get_peft_model_state_dict(b)
+    assert n == len(sa) > 0 and all(torch.equal(sa[k], sb[k]) for k in sa)
+    with pytest.raises(AssertionError):
+        sft_train.load_init_adapter(lora(8), tmp_path / "a")
