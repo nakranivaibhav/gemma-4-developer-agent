@@ -24,6 +24,9 @@ usage: uv run training/sft_takeover.py OUT_DIR IN.jsonl [IN.jsonl ...] [--max-to
   (task_ids / val_task_ids, so training/sft_self.py mix can combine it with other sets)
   --keep-ids / --drop-ids (2026-11-16, docs/splits.md): only tries of one train set (train_v4 / train_small_v4), minus
   test_v5/sft_drop.ids and the Kaggle reserve; any test_v5 task left in the input stops the build.
+  Held-out filter (2026-11-18, always on): a task on sft_drop.ids, in the Kaggle reserve or from a repo with an
+  outside test task (data/outside/test_v5/train_drop_repos.txt) is dropped and counted in the log, also when the caller
+  passes no --drop-ids. Before this only exact test ids were checked and the repo rule depended on the caller's list.
   --mask-failed / --mask-repeats (2026-11-16, the SFT data audit's "cleaner loss" proposal): a call whose tool result
   says status error, or that repeats an earlier call of the same try word for word with no successful edit_file /
   write_file in between (2026-11-17 narrow fix: reruns, re-reads and resubmits after an edit keep their loss), stays
@@ -46,6 +49,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "data/external/models/gemma-4-e2b-it-qat-w4a16-ct"
+
+
+def held_out(tasks, root=ROOT) -> set:
+    """The tasks that may not reach SFT training under the test_v5 split (docs/splits.md), whatever variant suffix
+    (_pr, _interface) they carry: on sft_drop.ids, in the Kaggle reserve, or from a repo that has an outside test task
+    (train_drop_repos.txt). The exact-id checks in main() do not see another task of a held-out repo."""
+    d = Path(root) / "data/outside/test_v5"
+    ids = lambda f: {l.strip() for l in open(d / f) if l.strip()} if (d / f).exists() else set()
+    stem = lambda t: re.sub(r"(?<=\d)_[a-z]+$", "", t)
+    listed = {stem(t) for t in ids("sft_drop.ids") | ids("kaggle_to_train.ids")}
+    repos = {r.lower() for r in ids("train_drop_repos.txt")}
+
+    def repo(t):
+        m = re.match(r"(.+?)__(.+)-\d+$", stem(t))
+        return f"{m[1]}/{m[2]}".lower() if m else None
+    return {t for t in tasks if stem(t) in listed or repo(t) in repos}
 
 
 def cut_at_budget_refusal(rows):
@@ -116,6 +135,12 @@ def main():
         t5 = ids(v5 / "test_v5_outside.ids") | ids(v5 / "test_v5_kaggle.ids")
         leak5 = {r["task"] for r in rows} & (t5 | {t + "_pr" for t in t5} | {t.removesuffix("_pr") for t in t5})
         assert not leak5, f"test_v5 tasks in the input: {sorted(leak5)[:5]}"
+    out_tasks = held_out({r["task"] for r in rows})                   # always, with or without --drop-ids
+    if out_tasks:
+        n0 = len(rows)
+        rows = [r for r in rows if r["task"] not in out_tasks]
+        print(f"held-out filter: dropped {n0 - len(rows)} rows of {len(out_tasks)} tasks (test repos, sft_drop.ids, "
+              f"Kaggle reserve), e.g. {sorted(out_tasks)[:3]}")
 
     if a.cut_at_budget_refusal:
         n0, rows, cut = len(rows), *cut_at_budget_refusal(rows)
