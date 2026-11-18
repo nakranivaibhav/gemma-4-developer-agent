@@ -28,6 +28,9 @@ usage: uv run training/sft_takeover.py OUT_DIR IN.jsonl [IN.jsonl ...] [--max-to
   says status error, or that repeats an earlier call of the same try word for word with no successful edit_file /
   write_file in between (2026-11-17 narrow fix: reruns, re-reads and resubmits after an edit keep their loss), stays
   as context with no loss.
+  --mask-call-regex RE (2026-11-18, prompt audit): a call whose text after the thought matches RE stays as context
+  with no loss. First use: 'head - [0-9]+', the search example's "| head -20" written with a space, which fails with
+  "cannot open '20'" (in 251 of the 2,323 tries of sft_v7_clean; 43 such calls kept their loss after --mask-failed).
   --cut-at-budget-refusal (2026-11-17, tool-call budget check): a try whose tool result says BudgetExceeded (the
   harness refused a call past the tool budget; tries collected with KAGGLE_CALL_STOP=1 end there and have none) loses
   the refused call and every row after it; the rows before it stay.
@@ -86,6 +89,9 @@ def main():
     ap.add_argument("--keep-ids", type=Path, default=None, help="keep only tries of the tasks in this id list (a train set)")
     ap.add_argument("--drop-ids", type=Path, nargs="+", default=[], help="drop tries of the tasks in these id lists")
     ap.add_argument("--mask-failed", action="store_true", help="no loss on a call whose tool result has status error")
+    ap.add_argument("--mask-call-regex", default=None,
+                    help="no loss on a call whose text after the thought matches, e.g. 'head - [0-9]+' (a broken pipe the "
+                         "model copies from the prompt's search example; it often ends with status success)")
     ap.add_argument("--mask-repeats", action="store_true", help="no loss on a call identical to an earlier one of the try with no successful edit in between")
     ap.add_argument("--cut-at-budget-refusal", action="store_true", help="drop a try's rows from its first refused (BudgetExceeded) call on")
     a = ap.parse_args()
@@ -212,6 +218,12 @@ def main():
             if a.mask_failed and r["state_id"] in failed:
                 stats["masked_failed"] += 1
                 continue
+            if a.mask_call_regex:
+                th = r.get("target_thought") or ""
+                call = r["target_full"][len(th):] if th and r["target_full"].startswith(th) else r["target_full"]
+                if re.search(a.mask_call_regex, call):
+                    stats["masked_call_regex"] += 1
+                    continue
             if a.mask_repeats and r["state_id"] in repeats:
                 stats["masked_repeat"] += 1
                 continue
