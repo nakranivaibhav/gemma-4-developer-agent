@@ -47,8 +47,10 @@ if [ "$n" -gt 0 ]; then
 fi
 # cgroupfs, not systemd: with the systemd driver, 512 tries starting at once timed out waiting for systemd to
 # make each container's scope (e4b_small1, 2026-11-17: 463 of 512 failed). With cgroupfs, 400 started in 17 s.
+# max-concurrent-downloads: Docker's default 3 is shared by ALL pulls on the host, so 96 pulls at once still fetched
+# 3 layers at a time (e4b_small2, 2026-11-18: 12 images a minute at 200 MB/s; with 24, 40 a minute at 520 MB/s).
 mkdir -p /etc/docker
-echo '{"exec-opts": ["native.cgroupdriver=cgroupfs"]}' > /etc/docker/daemon.json
+echo '{"exec-opts": ["native.cgroupdriver=cgroupfs"], "max-concurrent-downloads": 24}' > /etc/docker/daemon.json
 printf 'MaxStartups 500:30:1000\nMaxSessions 200\n' > /etc/ssh/sshd_config.d/90-gm.conf
 systemctl reload ssh
 PREP

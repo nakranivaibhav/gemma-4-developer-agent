@@ -36,6 +36,11 @@ made no tool call (none the server's parser reads: TOOL_CALL) before the try's f
 reply AFTER submit_patch ("I have submitted the patch") is the normal ending and is left alone. On e2b_v4 steps
 5/10/15 this rule matches the trace's nudge count on 98% of 1,480 tries (the rest: a 4th text reply that ended the
 try after 3 nudges, or a nudge after a rejected tool call).
+
+Failed edits (2026-11-18, `edits` below; verl runs: ext.reward.mask_failed_edits, applied in verl_ext/rows.py): a
+reply whose edit_file call the tool refused (FileEditError, nothing written) can be left out of the loss, in solved
+and failed tries alike, so the try's advantage no longer lands on the act of calling edit_file. An edit the tool
+applied keeps the try's advantage.
 """
 from __future__ import annotations
 
@@ -181,6 +186,67 @@ def nudge_turns(calls: list[dict], tool_call_id: int, decode) -> list[int]:
         elif "submit_patch" in names:
             submitted = True
     return out
+
+
+# One tool reply as the Gemma 4 template shows it in the next call's prompt, with the start of its JSON value:
+# <|tool_response>response:edit_file{value:<|"|>{"status": "error", "error_type": "FileEditError", ...}<|"|>}<tool_response|>
+TOOL_REPLY = re.compile(r'<\|tool_response>response:([\w\-\.]+)\{value:<\|"\|>'
+                        r'(?:\{"status": "(\w+)"(?:, "error_type": "(\w+)")?)?')
+EDIT_TOOL, EDIT_ERROR = "edit_file", "FileEditError"
+
+
+def tool_replies(calls: list[dict], k: int, tool_response_id: int, decode) -> list[tuple] | None:
+    """(tool, status, error type) of the tool replies to model call k, one per tool call of its reply, read from call
+    k + 1's prompt: its last <|tool_response> blocks, as many as the reply has tool calls. The harness calls the model
+    again right after the tools answered, so the last replies a prompt shows answer the call before it. Where the
+    next prompt continues call k's, only what it adds is read. Where it does not (a compaction summary replaced the
+    history; the harness still shows the last tool calls and their replies at the end), the whole prompt is.
+    None when they cannot be read: call k is the try's last, or the blocks found are not one per tool call with the
+    tools' names in order."""
+    if k + 1 >= len(calls):
+        return None
+    names = [m.group(1) for m in TOOL_CALL.finditer(decode(calls[k]["completion_ids"]))]
+    prompt, nxt = calls[k]["prompt_ids"], calls[k + 1]["prompt_ids"]
+    start = len(prompt) if nxt[:len(prompt)] == prompt else 0
+    at = [i for i in range(start, len(nxt)) if nxt[i] == tool_response_id][-len(names):] if names else []
+    if not names or len(at) != len(names):
+        return None
+    got = [m.groups() for m in TOOL_REPLY.finditer(decode(nxt[at[0]:]))]
+    return got if [g[0] for g in got] == names else None
+
+
+@dataclass(frozen=True)
+class Edits:
+    """The edit_file calls of one try, by model call (0-based indices into its calls)."""
+    calls: tuple = ()        # model calls whose reply holds an edit_file call
+    failed: tuple = ()       # ... and the tool answered that edit with a FileEditError: nothing was written
+    applied: tuple = ()      # ... and the tool applied it (status ok)
+    unread: tuple = ()       # ... and the tool reply could not be read (tool_replies gave None)
+
+
+def edits(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -> Edits:
+    """Which model calls tried an edit, and how the tool answered. A failed edit is an edit_file call the tool
+    refused with error_type FileEditError (old_string not found, found more than once, empty, equal to new_string,
+    file not there): the file is unchanged. Not counted as failed: a call the tool-call budget refused
+    (BudgetExceeded), a call with a missing argument (the reply has no status), and a reply that cannot be read.
+    2026-11-17 (e4b_small1): 38% of edit attempts at step 1 failed this way; trained with the try's advantage they
+    pushed edit_file down (the policy edited later each step and the run collapsed), see docs/fast_step.md."""
+    tried, failed, applied, unread = [], [], [], []
+    for k, c in enumerate(calls):
+        ids = c["completion_ids"]
+        if tool_call_id not in ids or EDIT_TOOL not in [m.group(1) for m in TOOL_CALL.finditer(decode(ids))]:
+            continue
+        tried.append(k)
+        got = tool_replies(calls, k, tool_response_id, decode)
+        if got is None:
+            unread.append(k)
+            continue
+        mine = [(status, kind) for name, status, kind in got if name == EDIT_TOOL]
+        if any(status == "error" and kind == EDIT_ERROR for status, kind in mine):
+            failed.append(k)
+        elif any(status == "ok" for status, _ in mine):
+            applied.append(k)
+    return Edits(tuple(tried), tuple(failed), tuple(applied), tuple(unread))
 
 
 def answer_start(completion_ids: list[int], channel_end_id: int) -> int:

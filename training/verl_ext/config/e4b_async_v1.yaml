@@ -50,3 +50,5 @@ ext:
     think_cap_budget: 4096
     think_cap_try_max: 0.5
     mask_forced_think_close: true
+    mask_failed_edits: true      # a reply whose edit_file call the tool refused is left out of the loss (user
+                                 # 2026-11-18; reward.py edits, rows.py)
