@@ -1,0 +1,69 @@
+# RL run e4b_small3 (config agreed with the user 2026-11-19; not launched without their go): e4b_small2 again from the
+# zero LoRA, one pass over train_small_v4, with three changes:
+#   1. learning rate 1e-5 (was 1e-4)
+#   2. the failed-edit mask in solved tries only (was every try): a failed try's refused edits stay in the loss
+#   3. a blind-retry penalty of 0.5 per reply (new), see ext.reward below
+# Unchanged from e4b_small2: agents/rl_start_e4b_sft50 (50 calls, cut 480 s), the 50-call stop, at_cut reward, no KL
+# term, 16 mixed groups x 8 tries per step, nudge and thinking-cap rules. e4b_small2 (mask in every try) saw refused
+# edits per try go from 1.3 to 14.6 in 15 steps and its solve rate fall from 20% to 8-13%; small-model RL papers run
+# at 1e-6 (full fine-tune) and about 10x that for LoRA. What the box decides (GPU split, slots, links, RAM and disk
+# floors) is set at launch, as in runs/rl/e4b_small2/run.sh.
+defaults:
+  - ppo_trainer                # verl's base config, found through hydra.searchpath
+  - recipe: sc_tis
+  - model: e4b_qat_lora64
+  - topology: separate_5p2
+  - sandbox: vast_dock
+  - tasks: train_small_v4         # 1,100 tasks: one pass is 68 steps of 16 groups (docs/splits.md)
+  - _self_
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+  run:
+    dir: ${trainer.default_local_dir}/hydra   # hydra's own files (its .hydra/ and main.log) in the run folder, not ./outputs;
+                                             # main.py keeps each launch's composed config as config_<UTC start>.yaml
+trainer:
+  use_v1: true
+  project_name: gemma4_rl
+  experiment_name: e4b_small3
+  total_training_steps: 60
+  save_freq: 1                 # steps are long: checkpoint every step
+  max_actor_ckpt_to_keep: 3    # with save_lora_only below, a checkpoint is the adapter + its optimizer state
+  val_before_train: false      # no validation runs: every Kaggle task is test, and the val set is the train pool
+  test_freq: -1
+  resume_mode: auto
+  logger: [console, file]
+  default_local_dir: runs/rl/e4b_small3
+data:
+  train_batch_size: 16         # mixed groups per step (the recipe's 32 halved, as e4b_small1 and e4b_small2)
+reward:
+  num_workers: 1               # verl's reward workers score nothing here (the agent loop sets each try's reward); its
+                               # default 8 held 9.4 GB of RAM in the smoke run
+actor_rollout_ref:
+  actor:
+    ppo_mini_batch_size: 16      # = train_batch_size: one update over the step's 16 x 8 tries
+    optim: {lr: 1.0e-5}          # e4b_small1 and e4b_small2 ran 1e-4; the recipe's own value is 2e-5
+    checkpoint: {save_lora_only: true}   # verl's default saves the unpacked base too (~17 GB per step for E4B)
+  rollout:
+    agent:
+      default_agent_loop: swe_agent    # agent_loop.py: one try through our harness
+      agent_loop_config_path: training/verl_ext/agent_loops.yaml
+ext:
+  harness:
+    kaggle_clock_cut_s: 480      # the SFT harness's cut (8 min a task), with agents/rl_start_e4b_sft50 since 2026-11-17
+    call_budget_stop: true       # the 50-call budget ends the try, patch on disk graded (user 2026-11-17; kaggle_clock.py)
+    search_similar_code: false
+    wall_guard_minutes: 30
+  reward:                      # training/rl/reward.py knobs; 0 turns a penalty off
+    outcome: at_cut              # a clock-cut try is graded on its patch at the cut, as Kaggle does (strict: 0)
+    nudge_penalty: 0.5
+    nudge_mode: turn
+    think_cap_penalty: 0.2
+    think_cap_ramp_start: 3280
+    think_cap_budget: 4096
+    think_cap_try_max: 0.5
+    mask_forced_think_close: true
+    mask_failed_edits: true      # a reply whose edit_file call the tool refused is left out of the loss ...
+    mask_failed_edits_tries: solved  # ... in solved tries only: a failed try's refused edits take its advantage
+    failed_edit_retry_penalty: 0.5   # a blind retry (a refused edit of a file right after a refused edit of that
+                                 # file, no other tool in between) is never masked: its reply gets advantage
+                                 # min(the try's, -0.5), in solved and failed tries (reward.py blind_retries)

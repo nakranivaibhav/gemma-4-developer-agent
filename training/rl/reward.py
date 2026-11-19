@@ -41,6 +41,13 @@ Failed edits (2026-11-18, `edits` below; verl runs: ext.reward.mask_failed_edits
 reply whose edit_file call the tool refused (FileEditError, nothing written) can be left out of the loss, in solved
 and failed tries alike, so the try's advantage no longer lands on the act of calling edit_file. An edit the tool
 applied keeps the try's advantage.
+
+Blind retries (2026-11-19, `blind_retries` below; verl runs: ext.reward.failed_edit_retry_penalty, applied in
+verl_ext/rows.py): e4b_small2 masked every refused edit and its refused edits per try went from 1.3 to 14.6 in 15
+steps; at step 1, 68% of refused edits came right after another refused edit, 36% as the same call again. A reply that
+edits a file again right after the tool refused its edit of that file, with no other tool call in between, gets
+advantage min(the try's, -penalty) on all its tokens, in solved and failed tries alike (turn mode's floor). The
+first refused edit is not penalised; the mask rule above decides whether it trains.
 """
 from __future__ import annotations
 
@@ -247,6 +254,52 @@ def edits(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -
         elif any(status == "ok" for status, _ in mine):
             applied.append(k)
     return Edits(tuple(tried), tuple(failed), tuple(applied), tuple(unread))
+
+
+# the file an edit_file call names: between Gemma's string marks, or plain quotes (the tool then gets the name with
+# its quotes and refuses the edit: e4b_small2 step 15, check-jsonschema-466_pr; to this rule it is the same file)
+EDIT_PATH = re.compile(r'filepath:(?:<\|"\|>(.*?)<\|"\|>|"(.*?)")', re.DOTALL)
+
+
+def edit_path(args: str) -> str | None:
+    """The file of an edit_file call, from the text between its braces; None when it names none. `./a.py`, `a.py`
+    and `/testbed/a.py` are one file (the sandbox's work folder is /testbed)."""
+    m = EDIT_PATH.search(args)
+    path = (m.group(1) or m.group(2) or "").strip() if m else ""
+    for head in ("/testbed/", "./"):
+        while path.startswith(head):
+            path = path[len(head):]
+    return path or None
+
+
+def blind_retries(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -> tuple:
+    """Indices (into `calls`) of the blind retries: model calls whose edit_file call the tool refused
+    (FileEditError), where the reply before it that made a tool call had been refused an edit of the same file and
+    held edit_file calls only. So the model was told its text of the file is wrong and edited that file again
+    without a read_file, a run_command or any other tool in between. Decided per reply, on what the model had seen:
+    - the first refused edit of a file is not one, nor is a refused edit after a read, a command, a submit or an
+      applied edit; a reply with no tool call the parser reads (text, a broken call) is skipped: nothing ran;
+    - two edits in ONE reply were written before either answer came back, so the second is no retry of the first;
+    - a read and a refused edit in one reply: the next call has seen the read, so it is not blind;
+    - a reply whose tool answer cannot be read (reward.edits: unread) is neither a retry nor the start of one;
+    - a refusal that is not a FileEditError (the call budget, a missing argument) is neither.
+    Every blind retry is a failed edit of reward.edits."""
+    out, before = [], set()          # before: files the last tool-calling reply was refused, if it only edited
+    for k, c in enumerate(calls):
+        ids = c["completion_ids"]
+        found = [(m.group(1), m.group(2)) for m in TOOL_CALL.finditer(decode(ids))] if tool_call_id in ids else []
+        if not found:
+            continue
+        refused = set()
+        if any(name == EDIT_TOOL for name, _ in found):
+            got = tool_replies(calls, k, tool_response_id, decode)
+            if got is not None:
+                refused = {edit_path(args) for (name, args), (_, status, kind) in zip(found, got)
+                           if name == EDIT_TOOL and status == "error" and kind == EDIT_ERROR} - {None}
+        if refused & before:
+            out.append(k)
+        before = refused if all(name == EDIT_TOOL for name, _ in found) else set()
+    return tuple(out)
 
 
 def answer_start(completion_ids: list[int], channel_end_id: int) -> int:

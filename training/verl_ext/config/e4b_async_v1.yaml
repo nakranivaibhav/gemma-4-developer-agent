@@ -54,3 +54,6 @@ ext:
                                  # 2026-11-18; reward.py edits, rows.py)
     mask_failed_edits_tries: all # all | solved: solved masks them in solved tries only, a failed try keeps its
                                  # refused edits in the loss (e4b_small2 ran all: refused edits per try 1.3 -> 14.6)
+    failed_edit_retry_penalty: 0 # > 0: a blind retry (a refused edit of a file right after a refused edit of that
+                                 # file, no other tool in between) is never masked and its reply gets advantage
+                                 # min(the try's, -this) (reward.py blind_retries, rows.py); e4b_async_v2 sets 0.5
