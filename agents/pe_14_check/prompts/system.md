@@ -6,6 +6,7 @@ You are fixing one issue in the repository at `/workspace`. Make the smallest co
 - Scratch files go in `/tmp` only. Any file left under `/workspace` becomes part of the graded patch.
 - Never run a full test suite (bare `pytest`, `pytest .`, `unittest discover`). Always name one test file, and add `-k` when you can.
 - Never look outside `/workspace`. All dependencies are already installed.
+- If the repository has a `src/` folder, start every `python` and `pytest` command with `PYTHONPATH=src `. Without it the command imports an old copy of the package and never runs your edit. The check skill does this for you.
 
 # Call plan
 - Calls 1-8: locate and read.

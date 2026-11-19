@@ -8,7 +8,7 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run_skill_script uses runpy from a temp dir
-from common import PY, clip, has_edits, on_original, opts, sh
+from common import PY, use_workspace_code, changed_tracked, clip, has_edits, new_files, on_original, opts, put_back, sh, snapshot
 
 MAX_FILES = 3
 
@@ -19,9 +19,7 @@ def is_test(path):
 
 
 def changed_sources():
-    _, tracked = sh("git diff --name-only HEAD -- '*.py'")
-    _, new = sh("git ls-files --others --exclude-standard -- '*.py'")
-    return [f for f in (tracked + new).split() if f and not is_test(f)]
+    return [f for f in changed_tracked() + new_files() if f.endswith(".py") and not is_test(f)]
 
 
 def find_tests(sources):
@@ -42,17 +40,19 @@ def find_tests(sources):
     return [t for t, _ in sorted(scored.items(), key=lambda x: (-x[1], x[0]))][:MAX_FILES]
 
 
-def run_tests(files, k):
-    cmd = f"timeout 90 {PY} -m pytest -q -rf --tb=no -p no:cacheprovider " + " ".join(shlex.quote(f) for f in files)
+def run_tests(files, k, tb="no", limit=80):
+    cmd = (f"timeout {limit} {PY} -m pytest -q -rfE --tb={tb} -p no:cacheprovider --continue-on-collection-errors "
+           + " ".join(shlex.quote(f) for f in files))
     if k:
         cmd += " -k " + shlex.quote(k)
-    rc, out = sh(cmd, timeout=100)
+    rc, out = sh(cmd, timeout=limit + 10)
     failed = set(re.findall(r"^(?:FAILED|ERROR) (\S+)", out, re.M))
-    summary = (re.findall(r"^=+ (.*(?:passed|failed|error|no tests ran).*) =+$", out, re.M) or [""])[-1]
+    summary = (re.findall(r"^=* ?(\d+ (?:passed|failed|errors?|skipped|xfailed|deselected)\b.*?|no tests ran.*?) ?=*$", out, re.M) or [""])[-1]
     return rc, failed, summary, out
 
 
 def main(argv):
+    use_workspace_code()
     a = opts(argv)
     files = a.get("files", "").split()
     if not files:
@@ -67,7 +67,7 @@ def main(argv):
     rc, now, summary, out = run_tests(files, a.get("k"))
     print(f"Ran: {' '.join(files)}\nNow: {summary or 'exit ' + str(rc)}")
     if rc == 124:
-        print("The tests timed out (90 s). Pass one file and a -k keyword.")
+        print("The tests timed out (80 s). Pass one file and a -k keyword.")
         return 0
     if not now:
         if rc in (0, 5):
@@ -78,25 +78,41 @@ def main(argv):
     old = set()
     warn = ""
     if has_edits():
-        (rc0, old, summary0, _), warn = on_original(lambda: run_tests(files, a.get("k")))
+        before, warn = on_original(lambda: run_tests(files, a.get("k")))
+        if before is None:
+            print(f"{warn}\nFailing now (not compared with the original code):\n  " + "\n  ".join(sorted(now)[:10]))
+            return 0
+        rc0, old, summary0, _ = before
         print(f"Before your edit: {summary0 or 'exit ' + str(rc0)}")
     new = sorted(now - old)
     pre = sorted(now & old)
     if warn:
         print(warn)
     if pre:
-        print(f"Already failing before your edit (not your fault, ignore): {len(pre)}")
+        print(f"Already failing or erroring before your edit (not your fault, ignore): {len(pre)}")
+    flaky = []
+    if new:                                               # run them once more: a test that passes now is flaky
+        rc2, again, _, detail = run_tests(new[:10], None, tb="short", limit=40)
+        if rc2 != 124:
+            flaky = [t for t in new[:10] if t not in again]
+            new = [t for t in new if t not in flaky]
+    if flaky:
+        print(f"Failed once but passed when run again (flaky, ignore): {len(flaky)}")
     if new:
-        print(f"RESULT: {len(new)} test(s) FAIL because of your edit:")
+        print(f"RESULT: {len(new)} test(s) FAIL or ERROR because of your edit:")
         for t in new[:10]:
             print("  " + t)
-        _, detail = sh(f"timeout 40 {PY} -m pytest -q -x --tb=short -p no:cacheprovider " + shlex.quote(new[0]), timeout=50)
-        print("\nFirst one, short traceback:\n" + clip(detail, 1500))
+        print("\nShort tracebacks:\n" + clip(detail, 1500))
         print("\nFix the source so these pass again. Do not edit the tests.")
     else:
-        print("RESULT: your edit broke no test here (every failure was already there before).")
+        print("RESULT: your edit broke no test here (every failure was already there before, or is flaky).")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    snap = snapshot()
+    try:
+        code = main(sys.argv[1:])
+    finally:
+        put_back(snap)
+    sys.exit(code)
