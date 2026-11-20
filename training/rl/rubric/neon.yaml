@@ -1,0 +1,21 @@
+# Judge model for the failed-group rubric: Gemini 4 Neon through an OpenAI-compatible endpoint.
+# Call settings copied from runs/dagger/sft_v8/teacher_neon.yaml (the setup that ran thousands of calls, 2026-11-19):
+# streamed replies (unstreamed ones came back empty), no thinking parameter, timeout 180 s, 6 retries.
+# temperature 0: the judge must give the same answer for the same input. NOT yet tried on Neon; if the endpoint
+# rejects it, use the lowest value it accepts and write that here.
+# base_url points at the local tunnel port the SFT run used; nothing listens there until a route is set up.
+provider: openai_compat
+model: gemini-4-neon
+temperature: 0.0
+max_tokens: 32768
+concurrency: 12
+timeout_s: 180
+retries:
+  max: 6
+  base_s: 2.0
+  cap_s: 60.0
+openai_compat:
+  base_url: http://127.0.0.1:14403/v1
+  key_env: GEMINI_PROXY_KEY
+  thinking_param: none
+  stream: true
