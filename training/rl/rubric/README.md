@@ -57,7 +57,9 @@ scored on its patch as it stands (same as the at_cut reward). Blind edit retries
 | `check_score.py` | form checks on the answers, the score, and the known-answer checks (reference fix and solved tries must get every yes) |
 | `run_opus.py` | sends requests to Claude Opus through the local login (single shot, no tools), stores raw replies |
 | `litellm_neon.yaml`, `neon_proxy.sh` | LiteLLM proxy on this machine (127.0.0.1:14403 -> Vertex): start, stop, test |
-| `neon_low.yaml` | neon.yaml with thinking level low |
+| `neon_low.yaml`, `neon_medium.yaml` | neon.yaml with thinking level low / medium |
+| `neon_low_schema.yaml` | neon_low.yaml plus a JSON schema on the reply: **the live judge setting** |
+| `compare_scores.py` | one judge against a reference judge: answers, score, and the order of tries inside failed groups |
 | `trial_v1_dev.ids`, `trial_v1_held.ids` | the trial tasks split 12 / 24: tune the scoring prompt on dev, confirm on held-out |
 | `run_model.py`, `neon.yaml` | the same for an OpenAI-compatible endpoint (Gemini 4 Neon), with the teacher's client |
 
@@ -67,9 +69,51 @@ Outputs live in `runs/rl/rubric/` (local only).
 Neon scores the tries, because it is the judge that runs inside an RL run and so the one to calibrate. `unclear`
 lines are scored like `keep` lines.
 
+## Calibration of the scoring judge (2026-11-20)
+
+Trial set: 36 tasks, 1,049 scoring requests; 12 tasks (319 requests) to tune the prompt, 24 (730) held out. Reference
+judge on the same requests: Claude Opus on high. Neon settings: temperature 0, 24 calls in parallel.
+
+Thinking level, on the 12 dev tasks (prompt v1):
+
+| | default (= high) | medium | low |
+|---|---|---|---|
+| reference fixes that get every yes | 12 / 12 | 12 / 12 | 12 / 12 |
+| solved tries that get every yes | 9 / 9 | 8 / 9 | 8 / 9 |
+| empty replies (thinking used all 32,768 output tokens) | 6 | 0 | 0 |
+| `add` / `keep` answers equal to Opus | 99.2% / 95.8% | 99.2% / 95.0% | 99.0% / 94.1% |
+| pairs inside failed groups ranked as Opus ranks them | 97.5% | 95.1% | 96.3% |
+| cost per call | $0.070 | $0.039 | $0.027 |
+
+Chosen: **low**. Prompt v2 (passed tests outrank the judge's reading of the code, as its own rule) fixed the one
+solved try that low and medium marked down. Final setting = low + prompt v2:
+
+| | dev (12 tasks, 319) | held-out (24 tasks, 730) |
+|---|---|---|
+| reference fixes that get every yes | 12 / 12 | 24 / 24 |
+| solved tries that get every yes | 9 / 9 | 31 / 31 |
+| form problems, empty replies, errors | 0 | 0 |
+| place / `add` / `keep` answers equal to Opus | 98.4% / 99.5% / 94.1% | 96.7% / 98.6% / 91.2% |
+| mean absolute score difference to Opus, failed tries | 0.006 | 0.011 |
+| pairs ranked as Opus ranks them: same / tied / other way | 96.2% / 3.1% / 0.8% | 92.9% / 2.5% / 4.6% |
+| cost per call; seconds p50 / p90 / max | $0.027; 9 / 20 / 147 | $0.030; 10 / 17 / 172 |
+
+Opus is a second judge, not the truth: of the 18 dev answers where low and Opus differ, read by hand, about half are
+Opus breaking a rule of the prompt (yes for code inserted in a docstring, no for a change in the right function that
+nothing calls yet) and four are one case the test log cannot settle. On held-out the differences are spread over 18
+of the 24 tasks; most flipped pairs come from the place question.
+
+With a JSON schema on the reply (`neon_low_schema.yaml`, dev): every `add` and `keep` answer equal to the plain-JSON
+run, 3 of 319 place answers differ, same cost, slowest call 41 s.
+
+Neon facts: default thinking behaves like level high; Vertex rejects a thinking budget and level minimal; the proxy
+drops `reasoning_effort`; the level goes in `extra_body.generation_config.thinking_config.thinking_level`. Prompt
+caching did not kick in for requests that share the task part. One call alone takes 5-10 s.
+
 ## Order of work
 
 1. To-do list prompt on the trial tasks; fix the prompt until the lists pass the checks and a read by hand.
 2. The prompt that scores one try against a list (questions 2, 3, 4), calibrated on tries with known outcomes.
+   Done 2026-11-20, see above. The lists for all 1,100 train tasks are written (39 fail a form check).
 3. Fit the weights; choose how large the score is next to a real pass from the measured advantage scale.
 4. Build the gated term in `training/rl/`, then one RL run.

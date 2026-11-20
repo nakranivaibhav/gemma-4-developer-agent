@@ -1,0 +1,69 @@
+# neon_low.yaml plus a JSON schema for the reply (structured output): yes/no is an enum, every field is required.
+# The fields stay in the order of score_prompt.md: evidence and why before answer.
+provider: openai_compat
+model: gemini-4-neon
+temperature: 0.0
+extra_body:
+  extra_body:
+    generation_config:
+      thinking_config:
+        thinking_level: low
+      temperature: 0
+      max_output_tokens: 32768
+  response_format:
+    type: json_schema
+    json_schema:
+      name: rubric_answer
+      strict: true
+      schema:
+        type: object
+        properties:
+          place:
+            type: object
+            properties:
+              why:
+                type: string
+              answer:
+                type: string
+                enum:
+                - 'yes'
+                - 'no'
+            required:
+            - why
+            - answer
+          lines:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                evidence:
+                  type: string
+                why:
+                  type: string
+                answer:
+                  type: string
+                  enum:
+                  - 'yes'
+                  - 'no'
+              required:
+              - id
+              - evidence
+              - why
+              - answer
+        required:
+        - place
+        - lines
+max_tokens: 32768
+concurrency: 24
+timeout_s: 400
+retries:
+  max: 6
+  base_s: 2.0
+  cap_s: 60.0
+openai_compat:
+  base_url: http://127.0.0.1:14403/v1
+  key_env: GEMINI_PROXY_KEY
+  thinking_param: none
+  stream: true
