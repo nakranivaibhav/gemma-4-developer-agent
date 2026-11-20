@@ -33,7 +33,7 @@ Answer each line of `todo_list` by its kind.
 **`add` lines: has the attempt made this true?**
 
 - **yes** only when you can point to the lines of `attempt_diff` that make the code do it, for any input of the kind
-  the line describes, at the moment the line describes.
+  the line describes, at the moment the line describes. (Rule 3 below is the one exception.)
 - **no** when the attempt does not do it, does it only for the test's literal values, does it at the wrong moment or
   in a place the described use never reaches, or does something related but different.
 - If you cannot find the diff lines that do it, the answer is **no**.
@@ -49,13 +49,15 @@ Answer each line of `todo_list` by its kind.
 1. Judge behaviour, not resemblance. An attempt written very differently from the reference gets yes when its code
    does what the line says. An attempt that looks like the reference but misses the behaviour gets no.
 2. One line at a time. A no on one line does not make another line no.
-3. `test_result` is evidence, used with care. A required test stops at its first failing check, so a failing test
-   proves that at least one thing it checks is missing, not which one, and says nothing about checks after that
-   point. A failure line that names a specific check is good evidence for the line that check backs. All required
-   tests passing means every `add` line is yes.
-4. Do not judge whether the changed file still loads or compiles, and do not judge tests outside the list. Both are
+3. A passed test outranks your reading of the code. The tests ran the code and you did not. When `test_result` says
+   all required tests passed, every `add` line is yes, even if the code looks wrong to you; as `evidence` give the
+   diff line most likely to do it.
+4. A failed test is weaker evidence. A required test stops at its first failing check, so a failing test proves that
+   at least one thing it checks is missing, not which one, and says nothing about the checks after that point. A
+   failure line that names a specific check is good evidence for the line that check backs.
+5. Do not judge whether the changed file still loads or compiles, and do not judge tests outside the list. Both are
    measured separately. Read the attempt as the code its author meant to write.
-5. Do not reward effort, explanation, comments or tests the attempt adds. Only what the source code does counts.
+6. Do not reward effort, explanation, comments or tests the attempt adds. Only what the source code does counts.
 
 ## Evidence
 
