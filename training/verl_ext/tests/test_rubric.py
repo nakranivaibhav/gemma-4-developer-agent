@@ -71,6 +71,9 @@ def judge(tmp_path, *script) -> live.Judge:
     return live.Judge(lists, ROOT / "training/rl/rubric/neon_low_schema.yaml", model=Scripted(*script))
 
 
+BAD = json.dumps({"place": {"answer": "yes"}, "lines": [{"id": "L1", "answer": "yes", "evidence": "x"}]})   # 2 lines missing
+
+
 def test_score_follows_the_formula(tmp_path):
     """file 0.10 + place 0.15 + 0.50 x add share + 0.25 x target share, times 0.5 + 0.5 x kept."""
     j = judge(tmp_path, reply(), reply(l2="no", l3="no"), reply(place="no", l1="no", l2="no"))
@@ -99,15 +102,36 @@ def test_an_empty_patch_scores_0_without_a_call(tmp_path):
 
 
 @pytest.mark.parametrize("script, task, why", [
-    ((RuntimeError("gave up after 6 retries"),), "t1", "judge call failed"),
-    (("no json here",), "t1", "form checks"),
-    ((json.dumps({"place": {"answer": "yes"}, "lines": [{"id": "L1", "answer": "yes", "evidence": "x"}]}),), "t1",
-     "form checks"),                                                               # two list lines not answered
+    ((RuntimeError("gave up after 6 retries"),) * 3, "t1", "judge call failed"),
+    (("no json here",) * 3, "t1", "form checks"),
+    ((RuntimeError("gave up"), "no json here", BAD), "t1", "form checks"),
     ((), "t2", "no to-do list"), ((), "broken", "no to-do list")])
 def test_a_try_that_cannot_be_scored_is_not_ok(tmp_path, script, task, why):
+    """Three calls that all fail (or no list): no score. The last failure is the reason, all three are kept."""
     j = judge(tmp_path, *script)
     r = j.score(try_folder(tmp_path, "a", TRY, task=task))
     assert not r["ok"] and r["score"] is None and why in r["why"]
+    assert len(j.model.calls) == len(script) == r.get("attempts", 0) == len(r.get("failed", []))
+
+
+@pytest.mark.parametrize("script", [(RuntimeError("gave up after 6 retries"), reply()), ("no json here", reply()),
+                                    (BAD, RuntimeError("timed out"), reply())])
+def test_a_failed_call_is_asked_again(tmp_path, script):
+    """A call that fails or a reply that fails the form checks is asked again, up to 3 calls: the first good reply
+    gives the score, the same score a first-time answer gets, and the note keeps why the earlier calls failed."""
+    j = judge(tmp_path, *script)
+    d = try_folder(tmp_path, "a", TRY, f2p=(1, 2))
+    r = j.score(d)
+    assert r["ok"] and r["score"] == pytest.approx(0.10 + 0.15 + 0.50 + 0.125)
+    assert (r["attempts"], len(r["failed"]), len(j.model.calls)) == (len(script), len(script) - 1, len(script))
+    assert j.model.calls[0] == j.model.calls[-1]                       # the same request each time
+    assert json.loads((d / "rubric.json").read_text()) == r and j.score(d) == r and len(j.model.calls) == len(script)
+
+
+def test_one_good_reply_is_one_call(tmp_path):
+    j = judge(tmp_path, reply())
+    r = j.score(try_folder(tmp_path, "a", TRY))
+    assert (r["attempts"], r["failed"], len(j.model.calls)) == (1, [], 1)
     assert j.unread == ["broken"]
 
 
@@ -125,12 +149,12 @@ def test_evidence_not_in_the_diff_is_counted_not_voided(tmp_path):
 
 def test_the_answer_is_kept_in_the_try_folder(tmp_path):
     """A second call reads rubric.json; a try that could not be scored is asked again."""
-    j = judge(tmp_path, RuntimeError("down"), reply())
+    j = judge(tmp_path, *[RuntimeError("down")] * 3, reply())
     d = try_folder(tmp_path, "a", TRY)
-    assert not j.score(d)["ok"]
+    assert not j.score(d)["ok"] and len(j.model.calls) == 3                 # its three calls, all failed
     first = j.score(d)
     assert first["ok"] and json.loads((d / "rubric.json").read_text())["score"] == first["score"]
-    assert j.score(d) == json.loads(json.dumps(first)) and len(j.model.calls) == 2
+    assert j.score(d) == json.loads(json.dumps(first)) and len(j.model.calls) == 4
 
 
 def rows(spec):
@@ -252,3 +276,17 @@ def test_verls_group_filter_on_signal_keeps_scored_groups(monkeypatch):
     meta, metrics = rb.sample(global_steps=1, partition_id="train", batch_size=2)
     assert uids_of(meta) == set(keep) and metrics["training/filter_groups/evicted_samples"] == 3
     assert not any(k.split("_")[0] in (won, flat, zero) for k in tq.parts["train"])
+
+
+def test_a_floor_of_zero_never_rewards_and_still_punishes():
+    """ext.reward.failed_edit_zero_cap gives a refused edit's tokens the floor 0 (rows.py): in a rubric group the
+    try ranked first gets advantage 0 there and its positive advantage elsewhere; the try ranked last keeps its
+    negative advantage on every token."""
+    from training.verl_ext.ops.advantage import try_advantages
+    keys = [f"g1_{i}_0" for i in range(4)]
+    rewards, nan = [0.4, 0.2, 0.1, 0.0], float("nan")
+    floors = torch.tensor([[nan, 0.0, nan]] * 4)
+    adv, _ = try_advantages(keys, rewards, [False] * 4, floors, torch.ones(4, 3), min_group_size=2,
+                            outcome_mixed_only=True, rubric_groups={"g1"})
+    assert adv[0].tolist() == pytest.approx([0.3, 0.0, 0.3]) and adv[3].tolist() == pytest.approx([-0.7 / 3] * 3)
+    assert adv[1, 1] == 0 and adv[1, 0] > 0 and adv[2, 1] < 0

@@ -7,14 +7,17 @@ size x score added to the reward) is in training/verl_ext/ops/advantage.py rubri
 
 A try's result:
   score      0 to 1 (check_score.score), 0.0 for an empty patch; None when the try could not be scored
-  ok         False when it could not be scored: no to-do list for the task, the judge's call failed after its
-             retries, or its reply failed the form checks (not JSON, a list line not answered). The trainer then
-             leaves the try's whole group without the rubric, so one missing score never makes a try look worst.
+  ok         False when it could not be scored: no to-do list for the task, or every one of the judge's `attempts`
+             calls failed (the call itself, after the client's own retries, or a reply that failed the form
+             checks: not JSON, a list line not answered). The trainer then leaves the try's whole group without
+             the rubric, so one missing score never makes a try look worst.
+  attempts   the calls made (1 unless one failed); `failed` lists why each earlier call did not count
   diff_id    a number from the diff's hash: tries with the same diff share their best score (flaky tests)
 Evidence that is not found in the diff is counted (`form`) but does not void the answer: 4 of 593 replies on the
 replayed steps, 2026-11-20.
 
-One call has 180 s (measured 2026-11-20: p50 9.5 s, p99 38 s, slowest 172 s at 24 calls in parallel).
+One call has 180 s (measured 2026-11-20: p50 9.5 s, p99 38 s, slowest 172 s at 24 calls in parallel). A try gets up
+to 3 calls, each with its own 180 s, so a dropped connection or one malformed reply does not cost its group the rubric.
 The judge's config is run_model.py's (neon_low_schema.yaml: Gemini 4 Neon, thinking level low, JSON schema). Its
 key comes from the env var the config names. Train tasks only: the judge reads the task's reference fix.
 """
@@ -45,7 +48,8 @@ def diff_id(diff: str) -> float:
 
 
 class Judge:
-    def __init__(self, lists_path: str | Path, config_path: str | Path, model=None, deadline_s: float = 180.0):
+    def __init__(self, lists_path: str | Path, config_path: str | Path, model=None, deadline_s: float = 180.0,
+                 attempts: int = 3):
         self.lists, self.unread = {}, []
         for r in map(json.loads, open(lists_path)):
             try:
@@ -59,7 +63,7 @@ class Judge:
         self.model = model
         self.system = score_requests.PROMPT.read_text()
         self.pool = ThreadPoolExecutor(self.cfg.get("concurrency", 8))      # the agent loop's judge calls run here
-        self.deadline_s = deadline_s
+        self.deadline_s, self.attempts = deadline_s, attempts
 
     def ping(self) -> None:
         """One tiny call; raises when the judge cannot be reached (wrong key, no route)."""
@@ -95,20 +99,24 @@ class Judge:
         task = json.loads(open(f"{d}/task.jsonl").readline())
         user = score_requests.task_block(task, todo) + score_requests.attempt_block(
             diff, score_requests.test_result(d, f))
-        t0 = time.time()
-        try:
-            r = self.model.complete([{"role": "system", "content": self.system}, {"role": "user", "content": user}],
-                                    json_mode=False, thinking=False, temperature=self.cfg["temperature"],
-                                    max_tokens=self.cfg["max_tokens"], deadline=t0 + self.deadline_s)
-        except Exception as e:                                   # the client has retried; the try stays unscored
-            return {**out, "why": f"judge call failed: {type(e).__name__}: {e}"[:300],
+        messages = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
+        req, t0, failed = {"diff": diff, "lines": [[ln["id"], ln["kind"]] for ln in todo["lines"]]}, time.time(), []
+        for _ in range(self.attempts):
+            try:
+                r = self.model.complete(messages, json_mode=False, thinking=False, temperature=self.cfg["temperature"],
+                                        max_tokens=self.cfg["max_tokens"], deadline=time.time() + self.deadline_s)
+            except Exception as e:                               # the client has retried within the deadline
+                failed.append(f"judge call failed: {type(e).__name__}: {e}"[:300])
+                continue
+            out.update(text=r["text"], usage=r.get("usage"))
+            problems, ans = check_score.read(req, r["text"] or "")
+            if ans is not None and not [p for p in problems if not p.startswith("evidence")]:
+                break
+            failed.append("reply failed the form checks: " + "; ".join(problems)[:200])
+        else:
+            return {**out, "why": failed[-1], "failed": failed, "attempts": len(failed),
                     "seconds": round(time.time() - t0, 1)}
-        out.update(text=r["text"], usage=r.get("usage"), seconds=round(time.time() - t0, 1))
-        problems, ans = check_score.read({"diff": diff, "lines": [[ln["id"], ln["kind"]] for ln in todo["lines"]]},
-                                         r["text"] or "")
-        form = [p for p in problems if not p.startswith("evidence")]
-        if ans is None or form:
-            return {**out, "why": "reply failed the form checks: " + "; ".join(problems)[:200]}
+        out.update(attempts=len(failed) + 1, failed=failed, seconds=round(time.time() - t0, 1))
         old = f["p2p_pass"] / f["p2p_total"] if f["p2p_total"] else 1.0
         target = f["f2p_pass"] / f["f2p_total"] if f["f2p_total"] else 0.0
         kept = 0.0 if f["load_fail"] else min(ans["keep"], old)

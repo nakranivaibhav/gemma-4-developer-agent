@@ -36,6 +36,12 @@ An empty patch scores 0. Nothing about the trajectory is scored; a try stopped b
 scored on its patch as it stands (same as the at_cut reward). Blind edit retries already carry their own penalty
 (`failed_edit_retry_penalty`), so the rubric does not score them again.
 
+Refused edits: the failed-edit mask covers solved tries only, so in a failed try a refused edit takes the try's
+advantage, and the rubric can make that advantage positive. With `ext.reward.failed_edit_zero_cap: true` such an edit
+gets advantage min(the try's, 0): never rewarded, still punished in a try below its group's mean
+(`training/verl_ext/rows.py`; count `failed_edit_capped`). On the replayed steps 25/50/100 of e4b_small3 (536 tries
+in rubric groups) the sum of advantage x refused edits was +19.4 on tries above the mean and -21.3 on tries below.
+
 ## Rules
 
 - Train tasks only. A test task's reference fix or hidden tests never go into a request.
@@ -148,16 +154,17 @@ the tests. In a run the test result is always shown.
 `ext.reward.rubric_size` (0 = off; agreed size 0.5) turns it on, with `algorithm.filter_groups.metric=signal`.
 
 1. Agent loop (`training/verl_ext/agent_loop.py rubric_info`): after a try's verifier, a try that did not pass is
-   scored by `live.Judge` (one judge call, 180 s at most; an empty patch scores 0 without a call). The answer is
-   kept in the try folder as `rubric.json`. Every row of the try carries `rubric`, `rubric_ok`, `diff_id` and
+   scored by `live.Judge` (an empty patch scores 0 without a call). A judge call has 180 s; a call that fails or a
+   reply that fails the form checks is asked again, up to 3 calls per try (`attempts` and `failed` in the note).
+   The answer is kept in the try folder as `rubric.json`. Every row of the try carries `rubric`, `rubric_ok`, `diff_id` and
    `signal` (1 for a pass, else size x score).
 2. Group filter (verl's, on `signal`): a group whose tries all have the same signal is dropped and refilled, as an
    all-pass or all-fail group is today. With the filter on `solved` no group without a pass reaches the trainer,
    so the launch check refuses that pair of settings.
 3. Trainer (T7, `ops/advantage.py rubric_rewards`): in a group where no try passed, every try has a score and the
    scores differ, the reward used for the advantage is the stored reward + size x score; tries with the same diff
-   share their best score. A group with a pass is never touched. A group with an unscored try (judge call failed,
-   reply failed the form checks, no to-do list) is left as today. The stored reward (`rm_scores`) does not change.
+   share their best score. A group with a pass is never touched. A group with an unscored try (all 3 judge calls failed
+   or gave a reply that failed the form checks, or no to-do list) is left as today. The stored reward (`rm_scores`) does not change.
 4. Counts per step in the metrics and in `trained.jsonl`: `rubric_nopass_groups`, `rubric_groups`,
    `rubric_flat_groups`, `rubric_unscored_groups`, `rubric_tries`, `rubric_mean_score`.
 

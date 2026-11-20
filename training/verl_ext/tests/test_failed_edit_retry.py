@@ -100,7 +100,9 @@ def test_from_verl_config_reads_the_key():
 
 def test_v2_is_v1_with_the_next_runs_settings_and_nothing_else():
     """e4b_async_v2.yaml is a file of its own: composed, it must equal e4b_async_v1 with these overrides, key for key.
-    The first eight are e4b_small2's launch settings (runs/rl/e4b_small2/run.sh); the last three are the changes."""
+    The first eight are e4b_small2's launch settings (runs/rl/e4b_small2/run.sh); the next three are the changes.
+    `later` are keys only v2 has, added after e4b_small3 and all off in the file: the failed-group rubric and the
+    zero cap on refused edits (2026-11-20)."""
     from omegaconf import OmegaConf
 
     from training.verl_ext.tests.test_compose import compose, leaves
@@ -111,7 +113,10 @@ def test_v2_is_v1_with_the_next_runs_settings_and_nothing_else():
     changed = ["actor_rollout_ref.actor.optim.lr=1.0e-5", "ext.reward.mask_failed_edits_tries=solved",
                "ext.reward.failed_edit_retry_penalty=0.5"]
     v2 = compose(config_name="e4b_async_v2")
-    want = compose(same_as_small2 + changed)
+    later = ["+ext.reward.rubric_size=0.0", "+ext.reward.rubric_lists=runs/rl/rubric/todo_all_opus.jsonl",
+             "+ext.reward.rubric_judge=training/rl/rubric/neon_low_schema.yaml",
+             "+ext.reward.failed_edit_zero_cap=false"]
+    want = compose(same_as_small2 + changed + later)
     assert dict(leaves(OmegaConf.to_container(v2, resolve=True))) == dict(leaves(OmegaConf.to_container(want, resolve=True)))
     actor = v2.actor_rollout_ref.actor
     assert actor.optim.lr == 1e-5 and actor.optim.lr_scheduler_type == "constant" and actor.optim.clip_grad == 1.0
@@ -280,3 +285,50 @@ def test_each_kind_of_reply_gets_its_advantage(step14, declared):
     harsher = [own[n] for n, (t, _, r) in enumerate(built) if r and not t.solved and own[n] < -P]
     assert down and harsher, (down, harsher)
     print(declared, dict(seen), counts)
+
+
+# ---- the zero cap on refused edits that still train (ext.reward.failed_edit_zero_cap) ----
+
+def test_zero_cap_is_off_unless_a_run_file_turns_it_on():
+    from transformers import AutoTokenizer
+
+    from training.verl_ext.tests.test_compose import compose
+    assert rows_mod.Rules.__dataclass_fields__["failed_edit_zero_cap"].default is False
+    assert yaml.safe_load((CONFIG / "e4b_async_v2.yaml").read_text())["ext"]["reward"]["failed_edit_zero_cap"] is False
+    cfg = compose()                                              # e4b_async_v1: a run file without the key
+    model = ROOT / cfg.actor_rollout_ref.model.path
+    if not model.exists():
+        pytest.skip(f"{model} is not on this machine")
+    tok = AutoTokenizer.from_pretrained(model)
+    assert rows_mod.Rules.from_verl_config(cfg, tok, ROOT).failed_edit_zero_cap is False
+    on = compose(["ext.reward.failed_edit_zero_cap=true"], config_name="e4b_async_v2")
+    assert rows_mod.Rules.from_verl_config(on, tok, ROOT).failed_edit_zero_cap is True
+
+
+def test_zero_cap_floors_only_the_refused_edits_that_train(step14):
+    """With e4b_small3's rules (mask in solved tries, blind-retry penalty), the cap changes one thing: a refused edit
+    of a FAILED try that is no blind retry gets the floor 0 on its trained tokens. What trains, the rewards, the
+    blind retries' floors, the nudged replies' floors and every solved try stay as they are."""
+    d, seen = step14, Counter()
+    base = dataclasses.replace(d["rules"], **MASKS["solved"], failed_edit_retry_penalty=P)
+    cap = dataclasses.replace(base, failed_edit_zero_cap=True)
+    for row, calls, ed, _ in slice_tries(d):
+        rid = f"{row['run_id']}/{row['id']}"
+        retries = set(reward.blind_retries(calls, cap.tool_call_id, cap.tool_response_id, cap.decode))
+        a, b = rows_mod.build(row, calls, base), rows_mod.build(row, calls, cap)
+        assert (a.reward, a.solved, a.exclude) == (b.reward, b.solved, b.exclude), rid
+        pa, pb, fa, fb = per_call(a), per_call(b), floors_per_call(a), floors_per_call(b)
+        assert pa == pb, f"{rid}: the cap changed what trains"
+        capped = [k for k in ed.failed if k not in retries and not b.solved and pb.get(k)]
+        for k in range(len(calls)):
+            if k in capped:
+                assert None in fa[k] and len(fa[k]) == 1, f"{rid} call {k}: it had a floor before the cap"
+                assert fb[k] == {0.0: pb[k]}, f"{rid} call {k}: a refused edit's floors"
+            else:
+                assert fb.get(k) == fa.get(k), f"{rid} call {k}: another call's floors changed"
+        assert b.stats.get("failed_edit_capped", 0) == sum(pb[k] for k in capped), rid
+        assert "failed_edit_capped" not in a.stats, rid
+        seen["capped calls"] += len(capped)
+        seen["solved tries with a refused edit"] += bool(b.solved and ed.failed)
+        seen["tries"] += 1
+    assert seen["capped calls"] and seen["solved tries with a refused edit"], dict(seen)

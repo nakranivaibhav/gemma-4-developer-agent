@@ -21,6 +21,12 @@ A second reward rule, off at 0 (Rules.failed_edit_retry_penalty, ext.reward.fail
 is never masked; every trained token of its reply gets the floor -penalty, so its advantage is min(the try's,
 -penalty) in solved and failed tries alike (turn mode's floor, T20). The try's reward is untouched. The mask rule
 above then covers the other refused edits only (the first of a chain, one after a read).
+A third reward rule, off by default (Rules.failed_edit_zero_cap, ext.reward.failed_edit_zero_cap): every refused edit
+that still trains and is no penalised blind retry gets the floor 0, so its advantage is min(the try's, 0): a try
+with a negative advantage still pushes it down, a try with a positive one does not reward it. With the mask in solved
+tries this is the failed tries' refused edits, which the failed-group rubric can give a positive advantage
+(2026-11-20: steps 25/50/100 of e4b_small3 replayed, 245 failed tries with a positive rubric advantage held 0.92
+such edits a try).
 Each segment with a trained token left becomes one row in verl's layout: prompt = the segment up to its first trained
 token, response = the rest. Per response token: the sampler's head (K ids, -inf outside S) and whether it holds all of
 S, or verl's dummy head where nothing is trained; vLLM's log-prob where trained, else 0; the turn-mode floor (the
@@ -97,6 +103,7 @@ class Rules:
     mask_failed_edits: bool = False       # leave a reply whose edit_file call the tool refused out of the loss
     mask_failed_edits_tries: str = "all"  # in which tries: "all" | "solved" (reward 1; a failed try keeps them)
     failed_edit_retry_penalty: float = 0.0  # a blind retry's reply gets advantage min(the try's, -this); 0 = off
+    failed_edit_zero_cap: bool = False    # a refused edit that still trains gets advantage min(the try's, 0)
 
     @classmethod
     def from_rl_config(cls, cfg, tok, root: Path, k: int = 65) -> "Rules":
@@ -146,12 +153,14 @@ class Rules:
                          outcome=rw.get("outcome", "strict"),     # run files from before 2026-11-13 have no key
                          full_vocab=source == "full", mask_failed_edits=bool(rw.get("mask_failed_edits", False)),
                          mask_failed_edits_tries=str(rw.get("mask_failed_edits_tries", "all")),
-                         failed_edit_retry_penalty=rw.get("failed_edit_retry_penalty", 0.0))
+                         failed_edit_retry_penalty=rw.get("failed_edit_retry_penalty", 0.0),
+                         failed_edit_zero_cap=bool(rw.get("failed_edit_zero_cap", False)))
 
     @classmethod
     def build(cls, tok, root, k, *, joins, nudge_penalty, nudge_mode, think, sampling, max_train_tokens,
               outcome: str = "strict", full_vocab: bool = False, mask_failed_edits: bool = False,
-              mask_failed_edits_tries: str = "all", failed_edit_retry_penalty: float = 0.0) -> "Rules":
+              mask_failed_edits_tries: str = "all", failed_edit_retry_penalty: float = 0.0,
+              failed_edit_zero_cap: bool = False) -> "Rules":
         """joins: anything with newline_runs, newline_version, eos_swap, args_splice, channel_shift."""
         if mask_failed_edits_tries not in ("all", "solved"):
             raise ValueError(f"ext.reward.mask_failed_edits_tries {mask_failed_edits_tries!r}: all or solved")
@@ -171,7 +180,7 @@ class Rules:
                    root=Path(root), outcome=reward_outcome(outcome), full_vocab=full_vocab,
                    tool_response_id=tok.convert_tokens_to_ids("<|tool_response>"),
                    mask_failed_edits=mask_failed_edits, mask_failed_edits_tries=mask_failed_edits_tries,
-                   failed_edit_retry_penalty=retry_penalty)
+                   failed_edit_retry_penalty=retry_penalty, failed_edit_zero_cap=failed_edit_zero_cap)
 
 
 def agent_sampling(agent_dir: Path) -> dict:
@@ -297,6 +306,8 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
     t.stats["forced_masked"] = seg_mod.mask_targets(segs, set(ro.forced)) if ro.mask_forced and ro.forced else 0
     # the whole reply (thought and call) of each refused edit, before the checks; a penalised blind retry trains
     penalised = dict.fromkeys(retries, 0) if rules.failed_edit_retry_penalty else {}     # {call: first token}
+    capped = ({k: 0 for k in ed.failed if k not in penalised}
+              if rules.failed_edit_zero_cap and ed is not None else {})     # ed None: a try with no whole calls
     if rules.mask_failed_edits and (rules.mask_failed_edits_tries == "all" or t.solved):
         t.stats["failed_edit_masked"] = seg_mod.mask_targets(
             segs, {(k, x) for k in ed.failed if k not in penalised for x in range(len(ro.calls[k]["completion_ids"]))})
@@ -350,6 +361,11 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
             assert all(math.isnan(x) for x in floor[a:b]), f"{rid}: a blind retry's token already has a floor"
             floor[a:b] = [v] * (b - a)
             t.stats["blind_retry_floored"] += b - a
+        # a refused edit the mask left in the loss: never rewarded (a masked one has no trained token, so no span)
+        for a, b, v in batch_mod.turn_spans(s, capped, 0.0) if capped else []:
+            assert all(math.isnan(x) for x in floor[a:b]), f"{rid}: a refused edit's token already has a floor"
+            floor[a:b] = [v] * (b - a)
+            t.stats["failed_edit_capped"] += b - a
         t.rows.append(to_row(s, h, floor, rules.k, versions))
     t.stats["rows"] = len(t.rows)
     t.stats["trained_tokens"] = sum(sum(r.response_mask) for r in t.rows)
