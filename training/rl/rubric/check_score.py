@@ -38,7 +38,7 @@ def read(req: dict, text: str) -> tuple[list[str], dict | None]:
     out = []
     if place not in ("yes", "no"):
         out.append("lines: place is not yes or no")
-    diff = "\n".join(norm(x[1:]) for x in req["diff"].splitlines())
+    diff = "\n".join(norm(x[1:] if x[:1] in "+- " else x) for x in req["diff"].splitlines())    # header lines whole
     yes, per_line = {"add": [], "keep": []}, {}
     for lid, kind in req["lines"]:
         x = got.get(lid)

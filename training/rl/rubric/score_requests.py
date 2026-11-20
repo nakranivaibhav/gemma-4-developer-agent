@@ -69,10 +69,14 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     ids = [x.strip() for x in open(a.ids_file) if x.strip()]
-    lists = {}
+    lists, unread = {}, []
     for r in map(json.loads, open(a.lists)):
-        if not r.get("error"):
+        try:
             lists[r["id"]] = parse(r["text"])
+        except ValueError:                                      # an error row or a reply that is not JSON: no list
+            unread.append(r["id"])
+    if unread:
+        print(f"{len(unread)} lists could not be read, their tasks get no requests: {unread[:5]}")
     tries = {}
     for f in map(json.loads, open(a.facts)):
         tries.setdefault(f["task"], []).append(f)

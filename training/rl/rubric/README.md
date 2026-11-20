@@ -59,6 +59,7 @@ scored on its patch as it stands (same as the at_cut reward). Blind edit retries
 | `litellm_neon.yaml`, `neon_proxy.sh` | LiteLLM proxy on this machine (127.0.0.1:14403 -> Vertex): start, stop, test |
 | `neon_low.yaml`, `neon_medium.yaml` | neon.yaml with thinking level low / medium |
 | `neon_low_schema.yaml` | neon_low.yaml plus a JSON schema on the reply: **the live judge setting** |
+| `replay_step.py` | replays stored RL steps with the rubric: scores the no-pass groups and prints the advantages before and after |
 | `compare_scores.py` | one judge against a reference judge: answers, score, and the order of tries inside failed groups |
 | `trial_v1_dev.ids`, `trial_v1_held.ids` | the trial tasks split 12 / 24: tune the scoring prompt on dev, confirm on held-out |
 | `run_model.py`, `neon.yaml` | the same for an OpenAI-compatible endpoint (Gemini 4 Neon), with the teacher's client |
