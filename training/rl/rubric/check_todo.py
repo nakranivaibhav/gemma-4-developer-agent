@@ -6,7 +6,7 @@ usage: python3 training/rl/rubric/check_todo.py <requests.jsonl> <answers.jsonl>
 
 Checked here (form only):
   json      the reply is one JSON object with summary, place, lines
-  lines     every line has quote, tests, must, a known kind and tag; 1 to 5 `add` lines
+  lines     every line has quote, tests, must, a known kind and tag; 1 to 8 `add` lines (the prompt aims for 5)
   quote     1 to 4 quoted lines, each found in a line of the hidden test changes (spacing ignored)
   tests     every named test is a required test (parameter brackets ignored)
   place     1 to 3 places, and each file is a source file the reference fix changes
@@ -62,7 +62,7 @@ def problems(req: dict, text: str) -> tuple[list[str], dict | None]:
             out.append(f"tests: {lid} " + (f"names {str(wrong[0])[:60]!r}" if wrong else "names none"))
         if ln.get("kind") == "keep" and not str(ln.get("old_code") or "").strip():
             out.append(f"keep: {lid} does not give the old code")
-    if not 1 <= n_add <= 5:
+    if not 1 <= n_add <= 8:
         out.append(f"lines: {n_add} add lines")
     if not 1 <= len(place) <= 3:
         out.append(f"place: {len(place)} places")

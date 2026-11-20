@@ -52,7 +52,8 @@ scored on its patch as it stands (same as the at_cut reward). Blind edit retries
 | `todo_prompt.md` | the prompt that writes a task's to-do list |
 | `todo_requests.py` | one request per task: the prompt + task text, reference fix, hidden tests |
 | `check_todo.py` | form checks on the lists (JSON, quotes found in the tests, place in the fix, 1-5 `add` lines) |
-| `run_model.py`, `neon.yaml` | sends requests to the judge model (the teacher's client), stores raw replies |
+| `run_opus.py` | sends requests to Claude Opus through the local login (single shot, no tools), stores raw replies |
+| `run_model.py`, `neon.yaml` | the same for an OpenAI-compatible endpoint (Gemini 4 Neon), with the teacher's client |
 
 Outputs live in `runs/rl/rubric/` (local only).
 
