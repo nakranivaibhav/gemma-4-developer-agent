@@ -52,10 +52,17 @@ scored on its patch as it stands (same as the at_cut reward). Blind edit retries
 | `todo_prompt.md` | the prompt that writes a task's to-do list |
 | `todo_requests.py` | one request per task: the prompt + task text, reference fix, hidden tests |
 | `check_todo.py` | form checks on the lists (JSON, quotes found in the tests, place in the fix, 1-5 `add` lines) |
+| `score_prompt.md` | the prompt that answers questions 2, 3, 4 for one try: place, then yes or no per list line, with a quoted diff line as evidence |
+| `score_requests.py` | one request per distinct try diff (plus the reference fix): task, list, diff, test failure lines |
+| `check_score.py` | form checks on the answers, the score, and the known-answer checks (reference fix and solved tries must get every yes) |
 | `run_opus.py` | sends requests to Claude Opus through the local login (single shot, no tools), stores raw replies |
 | `run_model.py`, `neon.yaml` | the same for an OpenAI-compatible endpoint (Gemini 4 Neon), with the teacher's client |
 
 Outputs live in `runs/rl/rubric/` (local only).
+
+**Which model does what** (user, 2026-11-20): Claude Opus on high writes the to-do lists (once per task); Gemini 4
+Neon scores the tries, because it is the judge that runs inside an RL run and so the one to calibrate. `unclear`
+lines are scored like `keep` lines.
 
 ## Order of work
 
