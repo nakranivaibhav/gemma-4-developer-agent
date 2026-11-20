@@ -7,7 +7,7 @@ usage: GEMINI_PROXY_KEY=... python3 training/rl/rubric/run_model.py <requests.js
 
 The client is the teacher's (kits/swe-agent/teacher/providers.py): streamed OpenAI-compatible chat completions with
 retries. The key is read from the environment variable named in the config and is never printed or written.
-`extra_body` in the config is merged into every request (for example reasoning_effort).
+`extra_body` in the config is merged into every request (for example the thinking level, see neon_low.yaml).
 """
 import argparse
 import json
@@ -32,7 +32,7 @@ def main() -> None:
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
     model = providers.make(cfg)
-    extra = cfg.get("extra_body") or {}          # request fields the teacher's client does not know, e.g. reasoning_effort
+    extra = cfg.get("extra_body") or {}          # request fields the teacher's client does not know, e.g. the thinking level
     if extra:
         body = model.body
         model.body = lambda *args, **kw: {**body(*args, **kw), **extra}
@@ -59,6 +59,8 @@ def main() -> None:
                 tot[k] += (row.get("usage") or {}).get(k) or 0
             with open(a.answers, "a") as f:
                 f.write(json.dumps(row) + "\n")
+            if tot["calls"] % 20 == 0:                   # a line now and then: progress, and the watchdog sees life
+                print(f"{tot['calls']} of {len(todo)} calls, {tot['errors']} errors", flush=True)
 
     with ThreadPoolExecutor(cfg.get("concurrency", 8)) as pool:
         list(pool.map(one, todo))

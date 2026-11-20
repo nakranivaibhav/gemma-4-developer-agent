@@ -1,0 +1,25 @@
+# neon.yaml with thinking level medium (extra_body below; Vertex rejects a thinking budget for this model and the
+# proxy drops reasoning_effort). Measured 2026-11-20 on 15 scoring requests: 14k thinking tokens against ~200k.
+# Judge model for the failed-group rubric: Gemini 4 Neon through an OpenAI-compatible endpoint.
+# Call settings copied from runs/dagger/sft_v8/teacher_neon.yaml (the setup that ran thousands of calls, 2026-11-19):
+# streamed replies (unstreamed ones came back empty), no thinking parameter, 6 retries. timeout 400 s: scoring
+# calls measured 2026-11-20 took a median 45 s and up to 290 s (the reply only starts after the thinking).
+# temperature 0: the judge must give the same answer for the same input (accepted by the endpoint, 2026-11-20).
+# base_url is the local tunnel to the Neon side proxy (unit neon-proxy-tunnel).
+provider: openai_compat
+model: gemini-4-neon
+temperature: 0.0
+extra_body:
+  extra_body: {generation_config: {thinking_config: {thinking_level: medium}, temperature: 0, max_output_tokens: 32768}}
+max_tokens: 32768
+concurrency: 24
+timeout_s: 400
+retries:
+  max: 6
+  base_s: 2.0
+  cap_s: 60.0
+openai_compat:
+  base_url: http://127.0.0.1:14403/v1
+  key_env: GEMINI_PROXY_KEY
+  thinking_param: none
+  stream: true
