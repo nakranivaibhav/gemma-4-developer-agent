@@ -6,7 +6,8 @@ usage: python3 training/rl/rubric/score_requests.py <facts.jsonl> <lists.jsonl> 
        [--solved-only] [--max-per-task N] [--seed 0]
   facts.jsonl = try_facts.py output; lists.jsonl = the to-do list answers (run_opus.py / run_model.py output).
   Per task: one request for the reference fix (id `<task>|gold`, must get every yes) and one per distinct non-empty
-  try diff (id = the try folder name; tries with the same diff share one request, `same_diff` counts them).
+  try diff (id = the try folder name; tries with the same diff share one request, `same_diff` counts them, and
+  the request carries the best test result among them).
   Rows: {id, task, messages, kind, solved, lines: [[id, kind]], diff, facts, same_diff, tries}; only `messages` is
   sent. `tries` names every try folder that produced this diff.
 
@@ -99,8 +100,14 @@ def main() -> None:
                 diff = open(glob.glob(f"{f['dir']}/patches/*.diff")[0], errors="replace").read()
                 key = hashlib.sha256(diff.encode()).hexdigest()
                 if key in by_diff:
-                    by_diff[key]["same_diff"] += 1
-                    by_diff[key]["tries"].append(Path(f["dir"]).name)
+                    row = by_diff[key]
+                    row["same_diff"] += 1
+                    row["tries"].append(Path(f["dir"]).name)
+                    # the same code can get different test counts (a flaky test, a test run that timed out; 0.3% of
+                    # same-diff sets, 2026-11-20): every try with this diff gets the best test result seen
+                    if (f["f2p_pass"], f["p2p_pass"]) > (row["facts"]["f2p_pass"], row["facts"]["p2p_pass"]):
+                        row.update(facts=f, result=test_result(f["dir"], f),
+                                   kind="solved" if f["solved"] else fail_kind(f), solved=f["solved"])
                     continue
                 by_diff[key] = dict(id=Path(f["dir"]).name, kind="solved" if f["solved"] else fail_kind(f),
                                     solved=f["solved"], diff=diff, facts=f, result=test_result(f["dir"], f),
