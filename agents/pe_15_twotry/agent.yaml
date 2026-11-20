@@ -1,0 +1,10 @@
+name: swe_two_tries
+model: gemma-4-e4b-it-qat-w4a16-ct
+instruction: !include prompts/orchestrator.md
+tools:
+  - submit_patch
+  - agent_tool:
+      config_path: sub_agents/solver.yaml
+skills:
+  - skills/tries
+generate_content_config: !include configs/sampling.yaml
