@@ -1,0 +1,14 @@
+# LiteLLM proxy on this machine for the rubric judge: OpenAI-compatible chat completions on 127.0.0.1:14403 ->
+# Vertex AI (same project and location the revideo proxies use). Started by neon_proxy.sh; neon.yaml points at it.
+# Google credentials: whatever google-auth finds on this machine (GOOGLE_APPLICATION_CREDENTIALS, else the gcloud
+# application-default login). That identity needs the role "Vertex AI User" on the project below.
+model_list:
+  - model_name: gemini-4-neon
+    litellm_params:
+      model: vertex_ai/gemini-4-neon
+      vertex_project: new-aila-test
+      vertex_location: global
+general_settings:
+  master_key: os.environ/GEMINI_PROXY_KEY
+litellm_settings:
+  drop_params: true
