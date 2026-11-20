@@ -57,6 +57,8 @@ scored on its patch as it stands (same as the at_cut reward). Blind edit retries
 | `check_score.py` | form checks on the answers, the score, and the known-answer checks (reference fix and solved tries must get every yes) |
 | `run_opus.py` | sends requests to Claude Opus through the local login (single shot, no tools), stores raw replies |
 | `litellm_neon.yaml`, `neon_proxy.sh` | LiteLLM proxy on this machine (127.0.0.1:14403 -> Vertex): start, stop, test |
+| `neon_low.yaml` | neon.yaml with thinking level low |
+| `trial_v1_dev.ids`, `trial_v1_held.ids` | the trial tasks split 12 / 24: tune the scoring prompt on dev, confirm on held-out |
 | `run_model.py`, `neon.yaml` | the same for an OpenAI-compatible endpoint (Gemini 4 Neon), with the teacher's client |
 
 Outputs live in `runs/rl/rubric/` (local only).
