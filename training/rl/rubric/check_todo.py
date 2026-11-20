@@ -30,8 +30,8 @@ def norm(line: str) -> str:
 
 
 def bare(test: str) -> str:
-    """A test name without its file and its parameter brackets."""
-    return test.split("[")[0].split("::", 1)[-1]
+    """A test's function name: no file, no class, no parameter brackets."""
+    return test.split("[")[0].split("::")[-1].split(".")[-1].strip()
 
 
 def problems(req: dict, text: str) -> tuple[list[str], dict | None]:

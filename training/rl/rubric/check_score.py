@@ -39,7 +39,7 @@ def read(req: dict, text: str) -> tuple[list[str], dict | None]:
     if place not in ("yes", "no"):
         out.append("lines: place is not yes or no")
     diff = "\n".join(norm(x[1:]) for x in req["diff"].splitlines())
-    yes = {"add": [], "keep": []}
+    yes, per_line = {"add": [], "keep": []}, {}
     for lid, kind in req["lines"]:
         x = got.get(lid)
         ans = str((x or {}).get("answer")).strip().lower()
@@ -48,6 +48,7 @@ def read(req: dict, text: str) -> tuple[list[str], dict | None]:
             continue
         group = "add" if kind == "add" else "keep"
         yes[group].append(ans == "yes")
+        per_line[lid] = ans == "yes"
         if (ans == "yes") == (group == "add"):                  # the two answers that must quote the diff
             ev = norm(str(x.get("evidence") or ""))
             if not ev or ev not in diff:
@@ -55,7 +56,7 @@ def read(req: dict, text: str) -> tuple[list[str], dict | None]:
     if len(got) != len(req["lines"]):
         out.append(f"lines: {len(got)} answered, {len(req['lines'])} on the list")
     share = lambda v: sum(v) / len(v) if v else 1.0             # no keep lines: nothing to lose
-    return out, {"place": place == "yes", "add": share(yes["add"]), "keep": share(yes["keep"])}
+    return out, {"place": place == "yes", "add": share(yes["add"]), "keep": share(yes["keep"]), "lines": per_line}
 
 
 def main() -> None:

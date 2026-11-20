@@ -2,9 +2,8 @@
 # Call settings copied from runs/dagger/sft_v8/teacher_neon.yaml (the setup that ran thousands of calls, 2026-11-19):
 # streamed replies (unstreamed ones came back empty), no thinking parameter, 6 retries. timeout 400 s: scoring
 # calls measured 2026-11-20 took a median 45 s and up to 290 s (the reply only starts after the thinking).
-# temperature 0: the judge must give the same answer for the same input. NOT yet tried on Neon; if the endpoint
-# rejects it, use the lowest value it accepts and write that here.
-# base_url points at the local tunnel port the SFT run used; nothing listens there until a route is set up.
+# temperature 0: the judge must give the same answer for the same input (accepted by the endpoint, 2026-11-20).
+# base_url is the local tunnel to the Neon side proxy (unit neon-proxy-tunnel).
 provider: openai_compat
 model: gemini-4-neon
 temperature: 0.0
