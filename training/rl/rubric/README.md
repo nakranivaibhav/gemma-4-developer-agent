@@ -59,6 +59,7 @@ scored on its patch as it stands (same as the at_cut reward). Blind edit retries
 | `litellm_neon.yaml`, `neon_proxy.sh` | LiteLLM proxy on this machine (127.0.0.1:14403 -> Vertex): start, stop, test |
 | `neon_low.yaml`, `neon_medium.yaml` | neon.yaml with thinking level low / medium |
 | `neon_low_schema.yaml` | neon_low.yaml plus a JSON schema on the reply: **the live judge setting** |
+| `live.py` | the rubric inside an RL run: the score of one failed try, asked from the judge right after the try's verifier (see "In the RL run") |
 | `replay_step.py` | replays stored RL steps with the rubric: scores the no-pass groups and prints the advantages before and after |
 | `compare_scores.py` | one judge against a reference judge: answers, score, and the order of tries inside failed groups |
 | `trial_v1_dev.ids`, `trial_v1_held.ids` | the trial tasks split 12 / 24: tune the scoring prompt on dev, confirm on held-out |
@@ -111,10 +112,71 @@ Neon facts: default thinking behaves like level high; Vertex rejects a thinking 
 drops `reasoning_effort`; the level goes in `extra_body.generation_config.thinking_config.thinking_level`. Prompt
 caching did not kick in for requests that share the task part. One call alone takes 5-10 s.
 
+## Replay of stored steps and the passed-tries test (2026-11-20)
+
+Steps 25, 50 and 100 of e4b_small3 replayed with the judge above (`replay_step.py`, 593 calls, 0 errors): 132
+groups, 55 with a pass and 77 with none, 1,056 tries.
+
+| | today | with the rubric, size 0.5 |
+|---|---|---|
+| tries with an advantage that is not 0 | 528 (50%) | 882 (84%) |
+| groups without a pass that train | 0 of 77 | 65 of 77 (12 have the same score on every try) |
+| advantage of a passing try in a mixed group, median / max | +0.29 / +1.03 | unchanged |
+| advantage of the best try of a group without a pass, median / max | 0 | +0.07 / +0.45 |
+
+Mean score by where the try stopped: some target tests pass 0.61, broke old tests 0.27, clean failure 0.21, code
+does not load 0.18, wrong file 0.01, empty patch 0. The judge's answers make 76% of the score differences inside a
+group; 257 of the 1,226 pairs the rubric ranks apart are ties without the judge.
+
+Flaky tests: of 1,625 sets of tries with the same task and the same diff, the test counts differ in 5 (0.3%).
+Tries with the same diff share their best result.
+
+Passed tries, 199 tasks outside the trial set, one passed try each:
+
+| | reference fix | passed try, test result shown | passed try, test result hidden |
+|---|---|---|---|
+| every answer yes | 199 of 199 | 194 of 197 | 176 of 198 |
+| mean score | - | 0.989 | 0.948 |
+
+With the test result shown, the 3 misses are `keep` lines the judge reads as broken in code the tests do not run,
+and 7 passed tries score 0.90 because they fix the task in another file than the reference fix. With the test
+result hidden the judge says no on 29 `add` lines of 20 passing tries: read from the diff alone it is stricter than
+the tests. In a run the test result is always shown.
+
+## In the RL run
+
+`ext.reward.rubric_size` (0 = off; agreed size 0.5) turns it on, with `algorithm.filter_groups.metric=signal`.
+
+1. Agent loop (`training/verl_ext/agent_loop.py rubric_info`): after a try's verifier, a try that did not pass is
+   scored by `live.Judge` (one judge call, 180 s at most; an empty patch scores 0 without a call). The answer is
+   kept in the try folder as `rubric.json`. Every row of the try carries `rubric`, `rubric_ok`, `diff_id` and
+   `signal` (1 for a pass, else size x score).
+2. Group filter (verl's, on `signal`): a group whose tries all have the same signal is dropped and refilled, as an
+   all-pass or all-fail group is today. With the filter on `solved` no group without a pass reaches the trainer,
+   so the launch check refuses that pair of settings.
+3. Trainer (T7, `ops/advantage.py rubric_rewards`): in a group where no try passed, every try has a score and the
+   scores differ, the reward used for the advantage is the stored reward + size x score; tries with the same diff
+   share their best score. A group with a pass is never touched. A group with an unscored try (judge call failed,
+   reply failed the form checks, no to-do list) is left as today. The stored reward (`rm_scores`) does not change.
+4. Counts per step in the metrics and in `trained.jsonl`: `rubric_nopass_groups`, `rubric_groups`,
+   `rubric_flat_groups`, `rubric_unscored_groups`, `rubric_tries`, `rubric_mean_score`.
+
+Checked 2026-11-20: the live code with the stored judge answers gives the replay's advantages on 130 of 132 groups
+(the other 2 are groups with one score on every try, where the replay let thinking-penalty differences through and
+the run does not); six stored tries scored through the real judge give the replay's scores. Tests:
+`training/verl_ext/tests/test_rubric.py`.
+
+What a run needs: the lists file (`runs/rl/rubric/todo_all_opus.jsonl`, not in git) on the machine that runs the
+agent loop, `GEMINI_PROXY_KEY` in its environment, a route to the judge's endpoint (`neon_low_schema.yaml`
+base_url), and `kits/swe-agent/teacher/` (the client). Every failed try is scored, also in groups with a pass,
+because a try does not know its group's outcome: about 0.03 USD per failed try with a patch.
+A step's batch then holds groups without a pass too: with the same `train_batch_size` a step has fewer groups with
+a pass than today.
+
 ## Order of work
 
 1. To-do list prompt on the trial tasks; fix the prompt until the lists pass the checks and a read by hand.
 2. The prompt that scores one try against a list (questions 2, 3, 4), calibrated on tries with known outcomes.
    Done 2026-11-20, see above. The lists for all 1,100 train tasks are written (39 fail a form check).
-3. Fit the weights; choose how large the score is next to a real pass from the measured advantage scale.
-4. Build the gated term in `training/rl/`, then one RL run.
+3. Weights kept as they are; size next to a real pass 0.5 (user, 2026-11-20), from the replay above.
+4. The gated term is built (see "In the RL run"). Next: one RL run with it.

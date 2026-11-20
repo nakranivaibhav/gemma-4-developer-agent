@@ -142,6 +142,11 @@ TRY_RLOO = "try_rloo"        # algorithm.adv_estimator: run 9's advantage per tr
 MIN_GROUP_SIZE = 2           # run 9's algo.min_group_size
 
 
+def rubric_size(config) -> float:
+    """ext.reward.rubric_size: the failed-group rubric's size next to a pass (training/rl/rubric); 0 = off."""
+    return float(config.ext.reward.get("rubric_size", 0.0) or 0.0)
+
+
 def check_try_rloo(config) -> None:
     """The settings under which T7 and T8 give run 9's step; anything else raises (main.py at launch, T7 every step).
     verl would accept each of these and train something else: a KL term (in the reward or the loss), the old-log-prob
@@ -165,6 +170,11 @@ def check_try_rloo(config) -> None:
         f"trainer.v1.{mode}.parameter_sync_step": (config.trainer.v1.get(mode, {}).get("parameter_sync_step", 1), 1),
         "actor.loss_agg_mode": (actor.loss_agg_mode, "seq-mean-token-sum-norm"),
     }
+    filt = algo.get("filter_groups", None) or {}
+    if rubric_size(config) > 0 and filt.get("enable", False):
+        # the group filter drops a group whose tries all have the same value of its metric: with `solved` every
+        # group without a pass is dropped before T7 and the rubric would score tries that never train
+        wrong["algorithm.filter_groups.metric"] = (filt.get("metric"), "signal")
     distill = config.get("distillation") or {}
     if distill.get("enabled", False):
         # On-policy distillation (docs/opd.md): verl's per-token estimator as the advantage, with the same divisor.
@@ -271,7 +281,7 @@ def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
     import torch
     from tensordict import TensorDict
 
-    from training.verl_ext.ops.advantage import try_advantages, try_of
+    from training.verl_ext.ops.advantage import rubric_rewards, try_advantages, try_of
 
     reward = trainer.config.ext.reward
     check_try_rloo(trainer.config)
@@ -288,17 +298,25 @@ def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
     rewards = [float(x["reward"]) for x in info]            # the float64 reward; rm_scores holds it as float32
     if not torch.equal(torch.tensor(rewards, dtype=torch.float32), td["rm_scores"][real].sum(-1)):
         raise ValueError("verl_ext T7: rm_scores and reward_extra_info disagree on a reward")
+    keys, solved = [batch.keys[i] for i in real], [bool(x["solved"]) for x in info]
+    rubric_groups, rubric = set(), {}
+    if rubric_size(trainer.config) > 0:     # rm_scores keeps the stored reward; only the advantage sees the rubric
+        rewards, rubric_groups, rubric = rubric_rewards(
+            keys, rewards, solved, [x.get("rubric") if x.get("rubric_ok") else None for x in info],
+            [x.get("diff_id") for x in info], rubric_size(trainer.config), min_group_size=MIN_GROUP_SIZE)
     adv = torch.zeros(td["response_mask"].shape, dtype=torch.float32)
     adv[real], counts = try_advantages(
-        [batch.keys[i] for i in real], rewards, [bool(x["solved"]) for x in info], td["turn_floor"][real],
+        keys, rewards, solved, td["turn_floor"][real],
         td["response_mask"][real], min_group_size=MIN_GROUP_SIZE,
-        outcome_mixed_only=reward.think_cap_penalty > 0 or reward.mask_forced_think_close)
+        outcome_mixed_only=reward.think_cap_penalty > 0 or reward.mask_forced_think_close,
+        rubric_groups=rubric_groups)
     out = mod.response_to_nested(adv, nested_mask)
-    metrics.update({f"verl_ext/{k}": v for k, v in counts.items()})
+    metrics.update({f"verl_ext/{k}": v for k, v in {**counts, **rubric}.items()})
     metrics["verl_ext/trained_tokens"] = int(td["response_mask"][real].sum())    # what a distillation step trains
-    groups = sorted({try_of(batch.keys[i])[0] for i in real})
+    groups = sorted({try_of(k)[0] for k in keys})
     with open(Path(trainer.config.trainer.default_local_dir) / "trained.jsonl", "a") as f:
-        f.write(json.dumps({"step": int(trainer.global_steps), "groups": groups, "tries": counts["tries"]}) + "\n")
+        f.write(json.dumps({"step": int(trainer.global_steps), "groups": groups, "tries": counts["tries"],
+                            **rubric}) + "\n")
     return mod.tq.kv_batch_put(keys=batch.keys, partition_id=batch.partition_id,
                                fields=TensorDict({"advantages": out, "returns": out.clone()}, batch_size=len(batch)))
 

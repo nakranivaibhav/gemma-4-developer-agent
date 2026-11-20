@@ -40,15 +40,12 @@ def is_test_cmd(args: dict) -> bool:
     return "pytest" in x or "unittest" in x or "tox" in x or "manage.py test" in x
 
 
-def one(d: str) -> dict | None:
-    name = os.path.basename(d)
-    m = re.match(r".*_s\d+_([0-9a-f]+)_p(\d+)$", name)
-    row = json.load(open(f"{d}/rows.json"))
-    row = row[0] if isinstance(row, list) else row
-    if row.get("exclude"):
-        return None
+def score_facts(d: str) -> dict:
+    """What the rubric score needs from one try folder, read from the files the harness and the verifier wrote
+    (ledger.jsonl, task.jsonl, patches/, test_outputs/). No rows.json and no trace needed, so it also works inside
+    a run, right after the try's verifier."""
     led = json.loads(open(f"{d}/ledger.jsonl").readline())
-    o, ts = led.get("outside") or {}, led.get("trace_stats") or {}
+    o = led.get("outside") or {}
     task = json.loads(open(f"{d}/task.jsonl").readline())
     gold = task.get("patch") or ""
     pf = glob.glob(f"{d}/patches/*.diff")
@@ -58,18 +55,30 @@ def one(d: str) -> dict | None:
     gold_src = {x for x in diff_files(gold) if not is_test(x)}
     f2p_pass, p2p_pass, p2p_total = o.get("f2p_pass") or 0, o.get("p2p_pass") or 0, o.get("p2p_total") or 0
     empty = not patch.strip()
-    f = dict(step=int(os.path.basename(os.path.dirname(d))[5:]), gid=m.group(1), dir=d, task=led.get("id"),
+    return dict(dir=d, task=led.get("id"), empty=empty,
+                place_file=bool(gold_src & diff_files(patch)), place_func=bool(hunk_contexts(gold) & hunk_contexts(patch)),
+                gold_files=len(gold_src), gold_hunks=gold.count("\n@@ "), gold_chars=len(gold),
+                f2p_pass=f2p_pass, f2p_total=o.get("f2p_total") or 0, p2p_pass=p2p_pass, p2p_total=p2p_total,
+                load_fail=(not empty) and bool(LOAD_ERR.search(log)) and f2p_pass == 0 and p2p_pass == 0)
+
+
+def one(d: str) -> dict | None:
+    name = os.path.basename(d)
+    m = re.match(r".*_s\d+_([0-9a-f]+)_p(\d+)$", name)
+    row = json.load(open(f"{d}/rows.json"))
+    row = row[0] if isinstance(row, list) else row
+    if row.get("exclude"):
+        return None
+    led = json.loads(open(f"{d}/ledger.jsonl").readline())
+    ts = led.get("trace_stats") or {}
+    task = json.loads(open(f"{d}/task.jsonl").readline())
+    f = dict(step=int(os.path.basename(os.path.dirname(d))[5:]), gid=m.group(1),
              repo=task.get("repo"), text_form=task.get("text_form"), issue_chars=len(task.get("problem_statement") or ""),
-             solved=bool(row.get("solved")), empty=empty,
-             place_file=bool(gold_src & diff_files(patch)), place_func=bool(hunk_contexts(gold) & hunk_contexts(patch)),
-             gold_files=len(gold_src), gold_hunks=gold.count("\n@@ "), gold_chars=len(gold),
-             test_chars=len(task.get("test_patch") or ""),
-             f2p_pass=f2p_pass, f2p_total=o.get("f2p_total") or 0, p2p_pass=p2p_pass, p2p_total=p2p_total,
-             load_fail=(not empty) and bool(LOAD_ERR.search(log)) and f2p_pass == 0 and p2p_pass == 0,
+             solved=bool(row.get("solved")), test_chars=len(task.get("test_patch") or ""),
              calls=ts.get("llm_calls"), submit=(ts.get("submit_patch_calls") or 0) > 0,
              blind=(row.get("stats") or {}).get("blind_retry_calls") or 0,
              refused=(row.get("stats") or {}).get("failed_edit_calls") or 0,
-             budget_stop=led.get("kaggle_call_stop") is not None, cut=bool(led.get("kaggle_cut")))
+             budget_stop=led.get("kaggle_call_stop") is not None, cut=bool(led.get("kaggle_cut")), **score_facts(d))
     calls = []
     for s in json.load(open(glob.glob(f"{d}/traces/*.json")[0])).get("steps", []):
         try:

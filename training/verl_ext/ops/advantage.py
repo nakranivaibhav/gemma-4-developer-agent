@@ -10,6 +10,9 @@ run 9's (training/rl/batch.py make), computed once per try and spread over the t
 - where a row sets a turn floor (T20: the answer tokens of a nudged call), min(the try's advantage, the floor), so a
   try with advantage 0 still trains its nudged answers at -turn_penalty (batch.py turn_spans, train_step.py:65).
 `tries` counts the tries in the batch: the loss's divisor (T8), as run 9's n_tries with count_zero_adv_tries.
+
+The failed-group rubric (ext.reward.rubric_size > 0, training/rl/rubric): rubric_rewards adds size x rubric score to
+the reward of every try of a group where no try passed, before the RLOO. Such a group then trains like a mixed one.
 """
 from __future__ import annotations
 
@@ -26,10 +29,54 @@ def try_of(key: str) -> tuple[str, str]:
     return uid, f"{uid}_{session}"
 
 
+def rubric_rewards(keys: list[str], rewards: list[float], solved: list[bool], scores: list[float | None],
+                   diff_ids: list[float | None], size: float, *, min_group_size: int
+                   ) -> tuple[list[float], set[str], dict]:
+    """keys, rewards, solved, scores, diff_ids: one per row. scores = the try's rubric score, 0 to 1, None when it
+    has none (training/rl/rubric/live.py). -> the rewards with size x score added in the groups that take the
+    rubric, those groups, and counts.
+    A group takes the rubric when no try of it passed, it has at least min_group_size tries, every try has a score
+    and the scores are not all equal. A group with a pass is never touched. A group with an unscored try is left as
+    it is, so a judge failure never makes a try look worst. Tries of a group with the same diff share their best
+    score: the same code must not be ranked apart by a flaky test (5 of 1,625 same-diff sets, 2026-11-20)."""
+    tries: dict[str, tuple[str, bool, float | None, float | None]] = {}
+    for key, s, score, diff in zip(keys, solved, scores, diff_ids, strict=True):
+        group, t = try_of(key)
+        tries[t] = (group, s, score, diff)
+    groups: dict[str, list[str]] = {}
+    for t, (group, *_) in tries.items():
+        groups.setdefault(group, []).append(t)
+    add, taken, counts = {}, set(), Counter()
+    for group, names in groups.items():
+        if any(tries[t][1] for t in names) or len(names) < min_group_size:
+            continue
+        counts["rubric_nopass_groups"] += 1
+        if any(tries[t][2] is None for t in names):
+            counts["rubric_unscored_groups"] += 1
+            continue
+        best: dict = {}
+        for t in names:
+            diff = tries[t][3] if tries[t][3] is not None else t      # no diff id: the try shares with nobody
+            best[diff] = max(best.get(diff, 0.0), tries[t][2])
+        got = {t: best[tries[t][3] if tries[t][3] is not None else t] for t in names}
+        if len(set(got.values())) == 1:
+            counts["rubric_flat_groups"] += 1
+            continue
+        taken.add(group)
+        add.update(got)
+    out = [r + size * add.get(try_of(k)[1], 0.0) for k, r in zip(keys, rewards)]
+    mean = sum(add.values()) / len(add) if add else 0.0
+    return out, taken, {"rubric_nopass_groups": counts["rubric_nopass_groups"], "rubric_groups": len(taken),
+                        "rubric_flat_groups": counts["rubric_flat_groups"],
+                        "rubric_unscored_groups": counts["rubric_unscored_groups"], "rubric_tries": len(add),
+                        "rubric_mean_score": round(mean, 4)}
+
+
 def try_advantages(keys: list[str], rewards: list[float], solved: list[bool], floors: torch.Tensor,
-                   response_mask: torch.Tensor, *, min_group_size: int, outcome_mixed_only: bool
-                   ) -> tuple[torch.Tensor, dict]:
+                   response_mask: torch.Tensor, *, min_group_size: int, outcome_mixed_only: bool,
+                   rubric_groups: frozenset[str] | set[str] = frozenset()) -> tuple[torch.Tensor, dict]:
     """keys, rewards, solved: one per row; floors (n, R) float, nan = no floor; response_mask (n, R).
+    rubric_groups: groups whose rewards carry the rubric (rubric_rewards); they train like mixed groups.
     -> advantages (n, R) float32, zero off the mask, and counts (tries, groups, mixed groups, floored tokens, tokens
     with a nonzero advantage: 0 means the step teaches nothing, T8)."""
     if not (len(keys) == len(rewards) == len(solved) == floors.shape[0] == response_mask.shape[0]):
@@ -49,7 +96,7 @@ def try_advantages(keys: list[str], rewards: list[float], solved: list[bool], fl
     n, won = Counter(g for g, _, _ in tries.values()), Counter(g for g, _, s in tries.values() if s)
     mixed = {g for g in n if n[g] >= min_group_size and 0 < won[g] < n[g]}
     if outcome_mixed_only:
-        adv = [a if tries[t][0] in mixed else 0.0 for t, a in zip(names, adv)]
+        adv = [a if tries[t][0] in mixed or tries[t][0] in rubric_groups else 0.0 for t, a in zip(names, adv)]
     of = dict(zip(names, adv))
     a = torch.tensor([of[try_of(k)[1]] for k in keys], dtype=torch.float32)[:, None].expand(response_mask.shape)
     floored = torch.isfinite(floors) & response_mask.bool()

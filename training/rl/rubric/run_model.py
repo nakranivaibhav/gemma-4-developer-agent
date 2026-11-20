@@ -23,6 +23,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "kits/swe-agent/tea
 import providers  # noqa: E402
 
 
+def make_model(cfg: dict):
+    """The teacher's client for this config, with the config's `extra_body` merged into every request (fields the
+    client does not know: the thinking level, the reply's JSON schema)."""
+    model = providers.make(cfg)
+    extra = cfg.get("extra_body") or {}
+    if extra:
+        body = model.body
+        model.body = lambda *args, **kw: {**body(*args, **kw), **extra}
+    return model
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("requests")
@@ -31,11 +42,7 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=0)
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
-    model = providers.make(cfg)
-    extra = cfg.get("extra_body") or {}          # request fields the teacher's client does not know, e.g. the thinking level
-    if extra:
-        body = model.body
-        model.body = lambda *args, **kw: {**body(*args, **kw), **extra}
+    model = make_model(cfg)
     done = set()
     if Path(a.answers).exists():
         done = {r["id"] for r in map(json.loads, open(a.answers)) if not r.get("error")}

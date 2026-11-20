@@ -67,3 +67,9 @@ ext:
     failed_edit_retry_penalty: 0.5   # a blind retry (a refused edit of a file right after a refused edit of that
                                  # file, no other tool in between) is never masked: its reply gets advantage
                                  # min(the try's, -0.5), in solved and failed tries (reward.py blind_retries)
+    rubric_size: 0.0             # failed-group rubric (training/rl/rubric/README.md): in a group where no try
+                                 # passed, a try's reward gets rubric_size x its rubric score (0 to 1), so such a
+                                 # group trains too. 0 = off. On: 0.5 together with
+                                 # algorithm.filter_groups.metric=signal, GEMINI_PROXY_KEY set, the lists on disk
+    rubric_lists: runs/rl/rubric/todo_all_opus.jsonl      # one to-do list per train task (local file, not in git)
+    rubric_judge: training/rl/rubric/neon_low_schema.yaml # the calibrated judge setting

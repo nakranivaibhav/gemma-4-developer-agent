@@ -73,7 +73,34 @@ def shared(config, tokenizer) -> tuple[rows_mod.Rules, sandbox.Slots, sandbox.Ta
         order = deck_order([files] if isinstance(files, str) else list(files), config.ext.tasks.order)   # the deck's
         _SHARED["images"] = images_mod.Images.from_config(config, _SHARED["tasks"].image, order,
                                                           _SHARED["slots"])
+        _SHARED["judge"] = rubric_judge(config)
     return _SHARED["rules"], _SHARED["slots"], _SHARED["tasks"], _SHARED["images"]
+
+
+def rubric_judge(config):
+    """The failed-group rubric's judge (training/rl/rubric/live.py), or None with ext.reward.rubric_size 0. One
+    call at start: a judge that cannot be reached must stop the launch, not leave every try unscored."""
+    rw = config.ext.reward
+    if float(rw.get("rubric_size", 0.0) or 0.0) <= 0:
+        return None
+    from training.rl.rubric import live
+    judge = live.Judge(ROOT / rw.rubric_lists, ROOT / rw.rubric_judge)
+    judge.ping()
+    log.info("verl_ext: rubric on, size %s, %d to-do lists (%d unreadable)", rw.rubric_size, len(judge.lists),
+             len(judge.unread))
+    return judge
+
+
+async def rubric_info(judge, size: float, t: rows_mod.Try, out: Path) -> dict:
+    """What a try's rows carry for the rubric (ops/advantage.py rubric_rewards), all numbers: `rubric` its score,
+    `rubric_ok` 0 when it has none, `diff_id` its diff's hash, and `signal`, the group filter's metric
+    (algorithm.filter_groups.metric): 1 for a pass, else size x score. A group whose tries all have the same signal
+    has nothing to train and is dropped and refilled, as an all-pass or all-fail group is today."""
+    if t.solved:
+        return {"rubric": 0.0, "rubric_ok": 1.0, "diff_id": 0.0, "signal": 1.0}
+    r = await asyncio.get_running_loop().run_in_executor(judge.pool, judge.score, out)
+    score = float(r["score"] or 0.0) if r["ok"] else 0.0
+    return {"rubric": score, "rubric_ok": float(r["ok"]), "diff_id": r["diff_id"], "signal": size * score}
 
 
 class AgentYaml(yaml.SafeLoader):
@@ -145,13 +172,13 @@ def check_rows(t: rows_mod.Try, rules: rows_mod.Rules) -> None:
         assert all(r.complete[i] for i, x in enumerate(m) if x), "a trained token with an incomplete head"
 
 
-def outputs(t: rows_mod.Try, rules: rows_mod.Rules) -> list[AgentLoopOutput]:
+def outputs(t: rows_mod.Try, rules: rows_mod.Rules, extra: dict | None = None) -> list[AgentLoopOutput]:
     """One AgentLoopOutput per row, or the reward row for a COUNTED try; the try's reward and outcome on every row
-    (`rows` = its trained rows, 0 on a reward row). verl's min/max_global_steps are the versions of the policies
-    that sampled the row's trained tokens (rows.version_span), not the step the prompt was queued at: verl counts a
-    row's staleness as (step - 1) - max_global_steps (trainer_base.py _compute_metrics), so the queue step gave -1
-    on every sync row."""
-    info = {"reward": float(t.reward), "solved": float(t.solved), "rows": len(t.rows)}
+    (`rows` = its trained rows, 0 on a reward row; `extra` = the rubric's numbers, rubric_info). verl's
+    min/max_global_steps are the versions of the policies that sampled the row's trained tokens (rows.version_span),
+    not the step the prompt was queued at: verl counts a row's staleness as (step - 1) - max_global_steps
+    (trainer_base.py _compute_metrics), so the queue step gave -1 on every sync row."""
+    info = {"reward": float(t.reward), "solved": float(t.solved), "rows": len(t.rows), **(extra or {})}
     turns = 2 * len(t.rollout.calls) + 1
     rows = t.rows if not t.exclude else [rows_mod.reward_row(rules.eos_id, rules.k)]
     assert rows and (not t.exclude or t.exclude in rows_mod.COUNTED), t.exclude
@@ -258,7 +285,11 @@ class SweAgentLoop(AgentLoopBase):
             if t.exclude:
                 log.info("verl_ext: %s trains nothing (%s): its reward row only", rid, t.exclude)
             check_rows(t, rules)
-            got = outputs(t, rules)
+            judge, extra = _SHARED["judge"], None
+            if judge is not None:
+                extra = await rubric_info(judge, float(config.ext.reward.rubric_size), t, out)
+                summary["rubric"] = extra
+            got = outputs(t, rules, extra)
         except Exception as e:
             write_note(out, {"exclude": "error", "error": repr(e), **seen})
             raise
