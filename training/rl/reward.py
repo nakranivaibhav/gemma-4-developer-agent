@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -140,18 +141,20 @@ def classify(row: dict, outcome: str = "strict") -> Outcome:
     # The tool-call budget ended the try (kaggle_clock KAGGLE_CALL_STOP, 2026-11-17). Like a cut, it stops the agent
     # through the session timeout, so the row carries the hang-guard text: read it here, before the infra patterns.
     # The harness tested the patch the try had (submitted, else the edits on disk), so resolved_kaggle is the verdict.
+    # outside rows keep the agent's own ending in outside.agent_error (2026-11-04): with a patch on disk the verifier's
+    # verdict takes harness_error, so a server failure mid-try is only visible there
+    infra = [name for text in (err, (row.get("outside") or {}).get("agent_error")) if text
+             for name, pat in INFRA_ERRORS.items() if re.search(pat, text)]
     if row.get("kaggle_call_stop"):
+        # a server or Docker failure in the same try still leaves it out; the hang-guard text is the stop itself
+        other = [name for name in infra if name != "hang_guard"]
+        if other:
+            return Outcome(None, f"infra:{other[0]}")
         if rk is None:
             raise ValueError(f"{row.get('run_id')}/{row.get('id')}: kaggle_call_stop without resolved_kaggle")
         return Outcome(1.0 if rk else 0.0, "policy:tool_budget")
-    # outside rows keep the agent's own ending in outside.agent_error (2026-11-04): with a patch on disk the verifier's
-    # verdict takes harness_error, so a server failure mid-try is only visible there
-    agent_err = (row.get("outside") or {}).get("agent_error")
-    for text in (err, agent_err):
-        if text:
-            for name, pat in INFRA_ERRORS.items():
-                if re.search(pat, text):
-                    return Outcome(None, f"infra:{name}")
+    if infra:
+        return Outcome(None, f"infra:{infra[0]}")
     if rk is None:
         raise ValueError(f"{row.get('run_id')}/{row.get('id')}: no resolved_kaggle; RL rollouts need the Kaggle clock on")
     if err:
@@ -300,6 +303,46 @@ def blind_retries(calls: list[dict], tool_call_id: int, tool_response_id: int, d
             out.append(k)
         before = refused if all(name == EDIT_TOOL for name, _ in found) else set()
     return tuple(out)
+
+
+WRITE_TOOLS, SUBMIT_TOOL = ("edit_file", "write_file"), "submit_patch"
+
+
+def repeat_calls(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -> tuple[tuple, tuple]:
+    """(first, more): indices (into `calls`) of the model calls that only repeat tool calls the model already made
+    and can still see the answers to. `first` = every tool call of the reply ran once before, with the same name and
+    the same arguments (text between the braces, stripped); `more` = each ran at least twice before. The count starts
+    again where an earlier answer stops being true or stops being visible:
+    - after a write that worked (edit_file or write_file answered ok): the files changed, so reading a file again or
+      running the tests again is new work. A write whose answer cannot be read counts as one that worked;
+    - where a call's prompt does not continue the call before it: the harness replaced the history with a summary,
+      which drops the earlier tool answers (ADK's summarizer keeps text only), so reading again is the way back.
+    A reply with one new tool call next to a repeated one is no repeat. submit_patch is never counted, and a reply
+    with no other tool call the parser reads is skipped. A refused edit sent again unchanged is a repeat (nothing was
+    written); where it is also a blind retry, rows.py takes the lower of the two floors.
+    2026-11-21 (e4b_rubric1b): on test_v5 identical calls rose from 1.3 to 5.0 a try between steps 16 and 48, 80% of
+    them with the first answer still in the prompt, and the tries stopped by the 50-call budget from 1% to 17%."""
+    first, more, seen = [], [], Counter()
+    for k, c in enumerate(calls):
+        before = calls[k - 1]["prompt_ids"] if k else []
+        if c["prompt_ids"][:len(before)] != before:
+            seen.clear()
+        ids = c["completion_ids"]
+        found = [(m.group(1), m.group(2).strip()) for m in TOOL_CALL.finditer(decode(ids))] if tool_call_id in ids else []
+        mine = [f for f in found if f[0] != SUBMIT_TOOL]
+        if not mine:
+            continue
+        if all(seen[f] for f in mine):
+            (first if min(seen[f] for f in mine) == 1 else more).append(k)
+        wrote = False
+        if any(name in WRITE_TOOLS for name, _ in mine):
+            got = tool_replies(calls, k, tool_response_id, decode)
+            wrote = got is None or any(name in WRITE_TOOLS and status == "ok" for name, status, _ in got)
+        if wrote:
+            seen.clear()
+        else:
+            seen.update(mine)
+    return tuple(first), tuple(more)
 
 
 def answer_start(completion_ids: list[int], channel_end_id: int) -> int:

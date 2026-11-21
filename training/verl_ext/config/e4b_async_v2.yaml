@@ -69,6 +69,9 @@ ext:
                                  # min(the try's, -0.5), in solved and failed tries (reward.py blind_retries)
     failed_edit_zero_cap: false  # true: a refused edit that still trains (here: in a failed try) gets advantage
                                  # min(the try's, 0), so a failed try the rubric ranks first does not reward it
+    repeat_call_penalty: 0.0     # above 0: a reply that only repeats tool calls the model can still see the
+                                 # answers to (reward.py repeat_calls) gets advantage min(the try's, 0) the first
+                                 # time and min(the try's, -this) from the second repeat on. 0 = off. On: 0.5
     rubric_size: 0.0             # failed-group rubric (training/rl/rubric/README.md): in a group where no try
                                  # passed, a try's reward gets rubric_size x its rubric score (0 to 1), so such a
                                  # group trains too. 0 = off. On: 0.5 together with

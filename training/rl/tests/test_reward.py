@@ -35,6 +35,10 @@ def test_call_budget_stop_is_scored_on_its_patch_not_excluded(outcome):
     outside = ledger_row("r", "t", resolved_kaggle=False, harness_error="3 required test(s) not passed",
                          kaggle_call_stop=True, outside={"agent_error": hang})
     assert reward.classify(outside, outcome) == reward.Outcome(0.0, "policy:tool_budget")
+    # a server failure in a call-stopped try leaves it out: its outcome says nothing about the policy (2026-11-21)
+    broken = ledger_row("r", "t", resolved_kaggle=False, harness_error="3 required test(s) not passed",
+                        kaggle_call_stop=True, outside={"agent_error": "litellm.InternalServerError: boom"})
+    assert reward.classify(broken, outcome) == reward.Outcome(None, "infra:server_error")
     # the same text with no call stop is still the hang guard; a stop that did not take (False) is not a call stop
     for flag in (None, False):
         o = reward.classify(ledger_row("r", "t", resolved_kaggle=False, harness_error=hang, kaggle_call_stop=flag), outcome)

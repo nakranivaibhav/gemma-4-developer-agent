@@ -102,7 +102,7 @@ def test_v2_is_v1_with_the_next_runs_settings_and_nothing_else():
     """e4b_async_v2.yaml is a file of its own: composed, it must equal e4b_async_v1 with these overrides, key for key.
     The first eight are e4b_small2's launch settings (runs/rl/e4b_small2/run.sh); the next three are the changes.
     `later` are keys only v2 has, added after e4b_small3 and all off in the file: the failed-group rubric and the
-    zero cap on refused edits (2026-11-20)."""
+    zero cap on refused edits (2026-11-20), and the repeated-call floor (2026-11-21)."""
     from omegaconf import OmegaConf
 
     from training.verl_ext.tests.test_compose import compose, leaves
@@ -115,7 +115,7 @@ def test_v2_is_v1_with_the_next_runs_settings_and_nothing_else():
     v2 = compose(config_name="e4b_async_v2")
     later = ["+ext.reward.rubric_size=0.0", "+ext.reward.rubric_lists=runs/rl/rubric/todo_all_opus.jsonl",
              "+ext.reward.rubric_judge=training/rl/rubric/neon_low_schema.yaml",
-             "+ext.reward.failed_edit_zero_cap=false"]
+             "+ext.reward.failed_edit_zero_cap=false", "+ext.reward.repeat_call_penalty=0.0"]
     want = compose(same_as_small2 + changed + later)
     assert dict(leaves(OmegaConf.to_container(v2, resolve=True))) == dict(leaves(OmegaConf.to_container(want, resolve=True)))
     actor = v2.actor_rollout_ref.actor

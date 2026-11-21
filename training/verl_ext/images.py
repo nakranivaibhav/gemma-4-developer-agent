@@ -226,8 +226,8 @@ class Images:
         for k in range(1, min(self.window, n - 1) + 1):
             task = self.order[(index + k) % n]
             img = self.image(task)
-            if img in self.here or img in self.pending or img in self.failed:
-                continue
+            if img in self.here or img in self.pending or self.failure(img):     # a failure older than fail_ttl_s
+                continue                                                         # is tried again
             job = asyncio.create_task(self.ready(task))
             self.pending[img] = job
             job.add_done_callback(lambda _j, img=img: self.pending.pop(img, None))
