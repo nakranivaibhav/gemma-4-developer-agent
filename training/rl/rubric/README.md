@@ -180,6 +180,26 @@ because a try does not know its group's outcome: about 0.03 USD per failed try w
 A step's batch then holds groups without a pass too: with the same `train_batch_size` a step has fewer groups with
 a pass than today.
 
+## Flash A/B (2026-11-21)
+
+Gemini 3.8 Flash against the live Neon scores of e4b_rubric1b: 292 failed tries of 40 all-fail groups (batches 21-43
+and 49-52, every try Neon had scored with a call) plus 40 solved tries, through live.Judge with the same prompt, lists
+and form checks; only the model and thinking level change. Flash ran on revideo's A/B proxy :4401 (call only).
+
+| judge | score diff (mean) | same score | order same / tie / reversed | solved all-yes | $ / call | s p50 / p90 / max |
+|---|---|---|---|---|---|---|
+| Neon again (20 groups) | 0.001 | 99% | 99 / 0 / 1 | 39/40 | 0.028 | 7.5 / 60 / 120 |
+| Flash, level low | 0.017 | 87% | 85 / 10 / 6 | 39/40 | 0.005 | 3.9 / 10 / 73 |
+| Flash, level medium | 0.011 | 91% | 92 / 3 / 4 | 39/40 | 0.009 | 6.5 / 16 / 197 |
+| Flash, level high | 0.009 | 93% | 92 / 4 / 4 | 39/40 | 0.016 | 12.4 / 37 / 357 |
+
+"Order" counts the pairs inside a group that Neon ranks apart. Neon at temperature 0 repeats itself, so the gap is the
+models', not noise; agreement with Neon is not proof of right answers. Flash at level low thinks about one token a
+call. On the add lines Flash medium and high match Neon on 100%, on place 95-96%. The solved try below all-yes is the
+same in every arm (a passing fix in another file than the reference). Flash priced at 0.825 / 4.125 USD per M tokens
+(OpenRouter's list for the same model; Vertex's table not read). From step 65 the run uses Flash high
+(flash_high_schema.yaml, user's choice).
+
 ## Order of work
 
 1. To-do list prompt on the trial tasks; fix the prompt until the lists pass the checks and a read by hand.

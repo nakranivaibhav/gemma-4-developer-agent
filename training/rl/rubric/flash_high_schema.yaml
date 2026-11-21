@@ -1,0 +1,71 @@
+# The rubric judge for the second leg of e4b_rubric1b (user, 2026-11-21: "do flash high"): Gemini 3.8 Flash at
+# thinking level high, otherwise neon_low_schema.yaml. A/B on 292 failed tries Neon had scored live (README,
+# "Flash A/B"): same score 93%, within-group order same/tie/reversed 92/4/4%, $0.016 a call against Neon's $0.031.
+# Served by revideo's A/B proxy :4401 (config-ab.yaml, called only, never edited); reached on 127.0.0.1:14401.
+provider: openai_compat
+model: gemini-3.8-flash
+temperature: 0.0
+extra_body:
+  extra_body:
+    generation_config:
+      thinking_config:
+        thinking_level: high
+      temperature: 0
+      max_output_tokens: 32768
+  response_format:
+    type: json_schema
+    json_schema:
+      name: rubric_answer
+      strict: true
+      schema:
+        type: object
+        properties:
+          place:
+            type: object
+            properties:
+              why:
+                type: string
+              answer:
+                type: string
+                enum:
+                - 'yes'
+                - 'no'
+            required:
+            - why
+            - answer
+          lines:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                evidence:
+                  type: string
+                why:
+                  type: string
+                answer:
+                  type: string
+                  enum:
+                  - 'yes'
+                  - 'no'
+              required:
+              - id
+              - evidence
+              - why
+              - answer
+        required:
+        - place
+        - lines
+max_tokens: 32768
+concurrency: 24
+timeout_s: 400
+retries:
+  max: 6
+  base_s: 2.0
+  cap_s: 60.0
+openai_compat:
+  base_url: http://127.0.0.1:14401/v1
+  key_env: GEMINI_PROXY_KEY
+  thinking_param: none
+  stream: true
