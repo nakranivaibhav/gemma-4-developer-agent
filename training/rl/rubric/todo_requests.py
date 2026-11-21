@@ -1,8 +1,9 @@
 """Build one to-do-list request per task: the prompt (todo_prompt.md) as the system message and the task's texts
 as the user message. Texts only: no repository, no tries.
 
-usage: python3 training/rl/rubric/todo_requests.py <facts.jsonl> <ids_file> <out.jsonl>
-  facts.jsonl = try_facts.py output (used to find a stored try folder, whose task.jsonl holds the task).
+usage: python3 training/rl/rubric/todo_requests.py <facts.jsonl | tasks.jsonl> <ids_file> <out.jsonl>
+  facts.jsonl = try_facts.py output (used to find a stored try folder, whose task.jsonl holds the task), or a task
+  file whose rows carry instance_id (e.g. data/outside/train_v4/train_v4.jsonl), for tasks no run has tried yet.
   One row per task: {id, messages, gold_files, test_patch, required_tests, chars}; the last four are for check_todo.py
   and for cost estimates, they are not sent.
 
@@ -28,15 +29,18 @@ def user_message(task: dict, required: list[str]) -> str:
 def main() -> None:
     facts, ids_file, out = sys.argv[1:4]
     ids = [x.strip() for x in open(ids_file) if x.strip()]
-    folder = {}
+    rows = {}                                                   # task id -> the task row
     for line in open(facts):
         r = json.loads(line)
-        folder.setdefault(r["task"], r["dir"])
+        if "instance_id" in r:                                  # a task file: the row itself
+            rows[r["instance_id"]] = r
+        elif r["task"] in ids and r["task"] not in rows:        # try facts: the task row stored with a try
+            rows[r["task"]] = json.loads(open(f"{r['dir']}/task.jsonl").readline())
     system = PROMPT.read_text()
     total = 0
     with open(out, "w") as f:
         for tid in ids:
-            task = json.loads(open(f"{folder[tid]}/task.jsonl").readline())
+            task = rows[tid]
             required = task["FAIL_TO_PASS"]
             required = ast.literal_eval(required) if isinstance(required, str) else list(required)
             user = user_message(task, required)

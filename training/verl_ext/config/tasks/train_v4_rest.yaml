@@ -1,0 +1,9 @@
+# @package _global_
+# The rest of the big train set: train_v4's 1,835 tasks that are not in train_small_v4 (2026-11-21, for the second
+# leg of e4b_rubric1b: fresh tasks after two passes over the small set). The list is train_v4.ids minus
+# train_small_v4.ids in train_v4's order; it holds no test_v5 task and no task from a test repo (checked against
+# data/outside/test_v5/). Every other key is tasks/train_v4.yaml's, and the task file is the big set's (same rows).
+defaults:
+  - train_v4
+data:
+  train_files: tasks/test_v5_lists/train_v4_rest.ids

@@ -17,10 +17,11 @@ def pool_files(cfg) -> list[str]:
 
 
 CURRENT = ["train_v4", "train_small_v4"]                       # the train sets (docs/splits.md, frozen 2026-11-16)
-OLD = sorted(set(OPTIONS["tasks"]) - set(CURRENT))             # sets of earlier runs: tasks from test_v5's repos
+CUTS = ["train_v4_rest"]                                       # lists cut from them (2026-11-21)
+OLD = sorted(set(OPTIONS["tasks"]) - set(CURRENT) - set(CUTS))  # sets of earlier runs: tasks from test_v5's repos
 
 
-@pytest.mark.parametrize("name", CURRENT)
+@pytest.mark.parametrize("name", CURRENT + CUTS)
 def test_pool_is_train_only(name):
     cfg = compose([f"tasks={name}"])
     ids = [t for f in pool_files(cfg) for t in S.read_ids(ROOT / f)]
@@ -370,6 +371,13 @@ def test_a_train_set_is_the_frozen_one(name, n):
     assert all(json.loads(tr.line(t)) == rows[t] for t in ids[:5] + ids[-5:])
     d, _ = deck([f"tasks={name}"])
     assert sorted(d.tasks) == sorted(ids) and d.tasks != ids
+
+
+def test_the_rest_is_the_big_set_minus_the_small_one():
+    """train_v4_rest is train_v4 without train_small_v4's tasks, in train_v4's order (the tasks the small set's runs
+    never saw)."""
+    big, small, rest = (S.read_ids(ROOT / f"tasks/test_v5_lists/{n}.ids") for n in CURRENT + CUTS)
+    assert rest == [t for t in big if t not in set(small)] and len(rest) == 1835
 
 
 def test_the_small_set_is_cut_from_the_big_one():
