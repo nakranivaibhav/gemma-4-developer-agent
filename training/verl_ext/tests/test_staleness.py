@@ -14,6 +14,8 @@ loss, verl merges them as its worker does, T8's finish gives the four numbers pe
 """
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
 
@@ -119,3 +121,11 @@ def test_m1_numbers_per_bucket(model, versioned, loss_fn, on_cpu):
                 "ess": wc.sum() ** 2 / (x.numel() * wc.square().sum()), "token_share": x.numel() / r.numel()}
         for name, v in want.items():
             assert got[f"verl_ext/staleness/s{s}/{name}"] == pytest.approx(float(v), rel=1e-5, abs=1e-8), (s, name)
+
+
+def test_all_weights_zero_gives_ess_zero_not_a_crash():
+    """A bucket whose log ratios are all -inf has capped weights summing to 0: ess is 0, finish does not raise."""
+    from training.verl_ext.ops import staleness
+    raw = staleness.sums(torch.tensor([-math.inf, -math.inf]), torch.tensor([1, 1]), cap=2.0)
+    out = staleness.finish({"actor/" + k: v for k, v in raw.items()})
+    assert out["verl_ext/staleness/s1/ess"] == 0.0 and out["verl_ext/staleness/s1/token_share"] == 1.0

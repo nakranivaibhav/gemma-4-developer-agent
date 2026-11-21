@@ -56,7 +56,7 @@ class FakeTQ:
         return uid
 
 
-def buffer(monkeypatch, mode: str, batch: int, inflight: int = 1):
+def buffer(monkeypatch, mode: str, batch: int, inflight: int = 1, metric: str | None = None):
     """verl's replay buffer as PPOTrainer._build_replay_buffer makes it from the recipe, TransferQueue faked.
     -> (buffer, the fake, the refill_fn calls)."""
     from verl.trainer.ppo.v1 import replay_buffer, trainer_base
@@ -65,6 +65,8 @@ def buffer(monkeypatch, mode: str, batch: int, inflight: int = 1):
     with open_dict(cfg):
         cfg.data.train_batch_size = batch
         cfg.algorithm.filter_groups.max_inflight_gen_batches = inflight
+        if metric:
+            cfg.algorithm.filter_groups.metric = metric
     fake, asked = FakeTQ(), []
     monkeypatch.setattr(replay_buffer, "tq", fake)
     stub = types.SimpleNamespace(config=cfg, trainer_mode=mode, _add_prompts_to_generate=asked.append)
@@ -213,3 +215,44 @@ def test_bad_groups_seen_with_a_group_with_rows_still_count(monkeypatch):
     with pytest.raises(RuntimeError, match="T22"):
         rb.sample(global_steps=1, partition_id="train", batch_size=1)
     assert len(rb._verl_ext_groups[0]) <= 8 + 4            # only uids the buffer still holds
+
+
+def rubric_group(tq, tries: list[tuple], rows: int = 2) -> str:
+    """A finished group whose tries carry the rubric fields as agent_loop.rubric_info writes them: (solved, score or
+    None when the judge failed, diff id). -> the prompt's uid."""
+    uid = str(uuid.uuid4())
+    part = tq.parts["train"]
+    part[uid] = ({"is_prompt": True, "global_steps": 1, "status": "finished"}, {})
+    for s, (won, score, diff) in enumerate(tries):
+        info = {"reward": float(won), "solved": float(won), "rows": rows, "diff_id": diff,
+                "rubric": 0.0 if won or score is None else score, "rubric_ok": float(won or score is not None),
+                "signal": 1.0 if won else 0.5 * (score or 0.0)}
+        for i in range(rows):
+            part[f"{uid}_{s}_{i}"] = ({"min_global_steps": 1, "max_global_steps": 1},
+                                      {"extra_fields": {"reward_extra_info": dict(info)}})
+    return uid
+
+
+def test_rubric_groups_without_signal_never_take_a_slot(monkeypatch):
+    """Filter metric `signal`: a no-pass group with an unscored try, or whose scores end equal once same-diff tries
+    share their best, has signal values that differ, yet the trainer would give it no rubric (rubric_group): T21
+    evicts it. A group the rubric ranks, and a group with a pass, stay (2026-11-21 review, item 1)."""
+    from training.verl_ext.patches.trainer import RUBRIC_NO_SIGNAL
+    rb, tq, asked = buffer(monkeypatch, "colocate_async", batch=2, metric="signal")
+    assert rb.filter_groups_metric == "signal"
+    unscored = rubric_group(tq, [(False, 0.3, 1.0), (False, None, 2.0), (False, 0.6, 3.0), (False, 0.1, 4.0)])
+    flaky = rubric_group(tq, [(False, 0.4, 7.0), (False, 0.6, 7.0), (False, 0.6, 8.0)])
+    ranked = rubric_group(tq, [(False, 0.4, 1.0), (False, 0.6, 2.0), (False, 0.4, 3.0)])
+    mixed = rubric_group(tq, [(True, None, 0.0), (False, None, 5.0), (False, 0.2, 6.0)])
+    meta, _ = rb.sample(global_steps=1, partition_id="train", batch_size=2)
+    assert uids_of(meta) == {ranked, mixed} and asked == [2]
+    assert unscored not in tq.parts["train"] and flaky not in tq.parts["train"]
+
+
+def test_rubric_filter_leaves_groups_without_rubric_fields(monkeypatch):
+    """Rows without rubric fields (rubric off) are verl's to classify, as before."""
+    rb, tq, asked = buffer(monkeypatch, "colocate_async", batch=1, metric="solved")
+    keep = tq.group([True] + [False] * 7)
+    tq.group([False] * 8)
+    meta, _ = rb.sample(global_steps=1, partition_id="train", batch_size=1)
+    assert uids_of(meta) == {keep} and asked == [1]

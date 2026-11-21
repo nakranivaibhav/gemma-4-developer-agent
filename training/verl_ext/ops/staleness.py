@@ -56,6 +56,7 @@ def finish(metrics: dict, prefix: str = "actor/") -> dict[str, float]:
         n, w, w2 = raw[f"{b}/n"], raw[f"{b}/w"], raw[f"{b}/w2"]
         out.update({f"verl_ext/staleness/{b}/k3": raw[f"{b}/k3"] / n,
                     f"verl_ext/staleness/{b}/tis_cap_share": raw[f"{b}/capped"] / n,
-                    f"verl_ext/staleness/{b}/ess": w * w / (n * w2),
+                    # every capped weight 0 (log ratios of -inf): no effective sample, not a ZeroDivisionError
+                    f"verl_ext/staleness/{b}/ess": w * w / (n * w2) if w2 > 0 else 0.0,
                     f"verl_ext/staleness/{b}/token_share": n / all_n})
     return out

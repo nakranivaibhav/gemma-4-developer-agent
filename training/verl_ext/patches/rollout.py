@@ -267,7 +267,8 @@ def count_prompt_thinking(mod: ModuleType) -> None:
 
     def _init_state_entry(self, prompt_tok_ids, thinking_token_budget):
         state = orig(self, prompt_tok_ids, thinking_token_budget)
-        return resume.thinking_state(state) if id(prompt_tok_ids) in self._verl_ext_parts else state
+        parts = getattr(self, "_verl_ext_parts", ())          # a state built before any update_state: no part
+        return resume.thinking_state(state) if id(prompt_tok_ids) in parts else state
 
     cls.update_state = mark(update_state, orig_update, "H2")
     cls._init_state_entry = mark(_init_state_entry, orig, "H2")

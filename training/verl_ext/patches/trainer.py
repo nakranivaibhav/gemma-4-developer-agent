@@ -45,6 +45,35 @@ def padding_rows_carry_back() -> None:
 
 
 EMPTY_GROUP = -1.0           # T21: the filter value of a finished group with no rows (no solved value can be -1)
+RUBRIC_NO_SIGNAL = -2.0      # T21: the filter value of a no-pass group the rubric leaves without signal
+
+
+def rubric_no_signal(mod: ModuleType, buf, partition_id: str, cache: dict) -> None:
+    """T21's rubric part: classify the newly finished groups with rows that have no pass and that the trainer's
+    rubric rule (ops/advantage.rubric_group) leaves without signal as RUBRIC_NO_SIGNAL, so verl evicts them. Groups
+    whose rows carry no rubric fields (rubric off) and every other group are left to verl."""
+    from training.verl_ext.ops.advantage import rubric_group, try_of
+    new = buf.finished_keys[partition_id] - cache.keys()
+    keys = [k for k in buf.partitions[partition_id] if k.split("_")[0] in new]
+    if not keys:
+        return
+    data = mod.tq.kv_batch_get(keys=keys, partition_id=partition_id, select_fields=["extra_fields"])
+    tries: dict[str, dict[str, dict]] = {}                       # group -> try -> its reward_extra_info
+    for key, value in zip(keys, data["extra_fields"], strict=True):
+        extra = getattr(value, "data", value)
+        info = extra.get("reward_extra_info", {}) if isinstance(extra, dict) else {}
+        group, t = try_of(key)
+        tries.setdefault(group, {})[t] = info
+    for group, by_try in tries.items():
+        infos = list(by_try.values())
+        if not all("rubric_ok" in x and "solved" in x for x in infos):
+            continue
+        kind, _ = rubric_group([(bool(x["solved"]), x.get("rubric") if x.get("rubric_ok") else None,
+                                 x.get("diff_id")) for x in infos], MIN_GROUP_SIZE)
+        if kind in ("unscored", "flat"):
+            log.info("verl_ext: group %s has no pass and the rubric leaves it %s: dropped and refilled (T21)",
+                     group, kind)
+            cache[group] = RUBRIC_NO_SIGNAL
 
 
 @patch("T21")
@@ -56,6 +85,14 @@ def empty_groups_filtered() -> None:
     verl looks, so it is evicted and refilled as an all-pass or all-fail group is (verl's matrix: 1 prompt in async,
     2 in sync), counted in filter_groups/evicted_samples and logged as a warning (verl's per-value counter goes to
     wandb only). Only with the filter on, as the recipe has it (T10). Test: test_filter_groups.py.
+
+    With the failed-group rubric (filter metric `signal`, agent_loop.rubric_info), a group with no pass is also
+    classified here, by ops/advantage.rubric_group, the rule the trainer's rubric_rewards (T7) applies: a group the
+    trainer would leave without signal ("unscored": a judge call failed for one try; "flat": same-diff tries share
+    one score and all scores end equal) is evicted and refilled as a flat group, with the value RUBRIC_NO_SIGNAL. The
+    signal values alone let such a group in (an unscored try has signal 0 next to scored siblings), and it then took a
+    batch slot with zero advantage: 33 of 1,792 groups in e4b_rubric1b's first 56 steps, 31 of them around a judge
+    outage (2026-11-21).
     """
     def apply(mod: ModuleType) -> None:
         orig = mod.ReplayBuffer._dapo_filtered_keys
@@ -67,6 +104,8 @@ def empty_groups_filtered() -> None:
                 for uid in self.finished_keys[partition_id] - cache.keys() - with_rows:
                     log.warning("verl_ext: group %s finished with no rows: dropped and refilled (T21)", uid)
                     cache[uid] = EMPTY_GROUP
+                if self.filter_groups_metric == "signal":
+                    rubric_no_signal(mod, self, partition_id, cache)
             return orig(self, partition_id)
 
         mod.ReplayBuffer._dapo_filtered_keys = mark(_dapo_filtered_keys, orig, "T21")

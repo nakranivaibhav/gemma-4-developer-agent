@@ -55,8 +55,10 @@ def read(req: dict, text: str) -> tuple[list[str], dict | None]:
                 out.append(f"evidence: {lid} " + ("is empty" if not ev else f"not in the diff: {ev[:50]!r}"))
     if len(got) != len(req["lines"]):
         out.append(f"lines: {len(got)} answered, {len(req['lines'])} on the list")
-    share = lambda v: sum(v) / len(v) if v else 1.0             # no keep lines: nothing to lose
-    return out, {"place": place == "yes", "add": share(yes["add"]), "keep": share(yes["keep"]), "lines": per_line}
+    share = lambda v, empty: sum(v) / len(v) if v else empty
+    # no keep lines: nothing to lose (1.0); no add lines: nothing shown done (0.0), never the full add weight
+    return out, {"place": place == "yes", "add": share(yes["add"], 0.0), "keep": share(yes["keep"], 1.0),
+                 "lines": per_line}
 
 
 def main() -> None:

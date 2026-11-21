@@ -290,3 +290,20 @@ def test_a_floor_of_zero_never_rewards_and_still_punishes():
                             outcome_mixed_only=True, rubric_groups={"g1"})
     assert adv[0].tolist() == pytest.approx([0.3, 0.0, 0.3]) and adv[3].tolist() == pytest.approx([-0.7 / 3] * 3)
     assert adv[1, 1] == 0 and adv[1, 0] > 0 and adv[2, 1] < 0
+
+
+def test_a_list_without_add_lines_gives_no_add_credit():
+    """check_score.read: no keep lines means nothing to lose (keep 1.0), but no add lines must not mean every add
+    line is done; it gave add 1.0, the full add weight, before 2026-11-21 (review item 3)."""
+    import check_score
+    diff = "+++ b/a.py\n+x = 1\n"
+    keep_only = {"diff": diff, "lines": [["L1", "keep"]]}
+    reply = json.dumps({"place": {"why": "", "answer": "yes"},
+                        "lines": [{"id": "L1", "evidence": "", "why": "", "answer": "yes"}]})
+    problems, ans = check_score.read(keep_only, reply)
+    assert ans["add"] == 0.0 and ans["keep"] == 1.0
+    add_only = {"diff": diff, "lines": [["L1", "add"]]}
+    reply = json.dumps({"place": {"why": "", "answer": "yes"},
+                        "lines": [{"id": "L1", "evidence": "x = 1", "why": "", "answer": "yes"}]})
+    problems, ans = check_score.read(add_only, reply)
+    assert ans["add"] == 1.0 and ans["keep"] == 1.0 and not problems

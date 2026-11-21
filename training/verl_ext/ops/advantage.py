@@ -29,16 +29,37 @@ def try_of(key: str) -> tuple[str, str]:
     return uid, f"{uid}_{session}"
 
 
+def rubric_group(tries: list[tuple[bool, float | None, float | None]], min_group_size: int
+                 ) -> tuple[str, list[float] | None]:
+    """Whether a group takes the rubric. tries: (solved, rubric score or None when unscored, diff id or None), one per
+    try. -> (kind, the tries' scores after same-diff sharing, for "taken" only). kind: "pass" (a try passed: never
+    touched), "small" (fewer than min_group_size tries), "unscored" (a try has no score: left as it is, so a judge
+    failure never makes a try look worst), "flat" (every try ends with the same score) or "taken". Tries with the same
+    diff share their best score: the same code must not be ranked apart by a flaky test (5 of 1,625 same-diff sets,
+    2026-11-20). The trainer (rubric_rewards, T7) and the group filter (T21) both decide with this function, so a group
+    the trainer would leave without signal never takes a batch slot."""
+    if any(s for s, _, _ in tries):
+        return "pass", None
+    if len(tries) < min_group_size:
+        return "small", None
+    if any(score is None for _, score, _ in tries):
+        return "unscored", None
+    ids = [diff if diff is not None else ("try", i) for i, (_, _, diff) in enumerate(tries)]   # no id: shares with nobody
+    best: dict = {}
+    for (_, score, _), d in zip(tries, ids):
+        best[d] = max(best.get(d, 0.0), score)
+    got = [best[d] for d in ids]
+    if len(set(got)) == 1:
+        return "flat", None
+    return "taken", got
+
+
 def rubric_rewards(keys: list[str], rewards: list[float], solved: list[bool], scores: list[float | None],
                    diff_ids: list[float | None], size: float, *, min_group_size: int
                    ) -> tuple[list[float], set[str], dict]:
     """keys, rewards, solved, scores, diff_ids: one per row. scores = the try's rubric score, 0 to 1, None when it
     has none (training/rl/rubric/live.py). -> the rewards with size x score added in the groups that take the
-    rubric, those groups, and counts.
-    A group takes the rubric when no try of it passed, it has at least min_group_size tries, every try has a score
-    and the scores are not all equal. A group with a pass is never touched. A group with an unscored try is left as
-    it is, so a judge failure never makes a try look worst. Tries of a group with the same diff share their best
-    score: the same code must not be ranked apart by a flaky test (5 of 1,625 same-diff sets, 2026-11-20)."""
+    rubric (rubric_group), those groups, and counts."""
     tries: dict[str, tuple[str, bool, float | None, float | None]] = {}
     for key, s, score, diff in zip(keys, solved, scores, diff_ids, strict=True):
         group, t = try_of(key)
@@ -48,22 +69,15 @@ def rubric_rewards(keys: list[str], rewards: list[float], solved: list[bool], sc
         groups.setdefault(group, []).append(t)
     add, taken, counts = {}, set(), Counter()
     for group, names in groups.items():
-        if any(tries[t][1] for t in names) or len(names) < min_group_size:
+        kind, got = rubric_group([tries[t][1:] for t in names], min_group_size)
+        if kind in ("pass", "small"):
             continue
         counts["rubric_nopass_groups"] += 1
-        if any(tries[t][2] is None for t in names):
-            counts["rubric_unscored_groups"] += 1
-            continue
-        best: dict = {}
-        for t in names:
-            diff = tries[t][3] if tries[t][3] is not None else t      # no diff id: the try shares with nobody
-            best[diff] = max(best.get(diff, 0.0), tries[t][2])
-        got = {t: best[tries[t][3] if tries[t][3] is not None else t] for t in names}
-        if len(set(got.values())) == 1:
-            counts["rubric_flat_groups"] += 1
+        if kind != "taken":
+            counts[f"rubric_{kind}_groups"] += 1
             continue
         taken.add(group)
-        add.update(got)
+        add.update(zip(names, got))
     out = [r + size * add.get(try_of(k)[1], 0.0) for k, r in zip(keys, rewards)]
     mean = sum(add.values()) / len(add) if add else 0.0
     return out, taken, {"rubric_nopass_groups": counts["rubric_nopass_groups"], "rubric_groups": len(taken),
