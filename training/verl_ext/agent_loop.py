@@ -74,6 +74,7 @@ def shared(config, tokenizer) -> tuple[rows_mod.Rules, sandbox.Slots, sandbox.Ta
         _SHARED["images"] = images_mod.Images.from_config(config, _SHARED["tasks"].image, order,
                                                           _SHARED["slots"])
         _SHARED["judge"] = rubric_judge(config)
+        _SHARED["solved_uids"] = set()
     return _SHARED["rules"], _SHARED["slots"], _SHARED["tasks"], _SHARED["images"]
 
 
@@ -84,20 +85,32 @@ def rubric_judge(config):
     if float(rw.get("rubric_size", 0.0) or 0.0) <= 0:
         return None
     from training.rl.rubric import live
-    judge = live.Judge(ROOT / rw.rubric_lists, ROOT / rw.rubric_judge)
+    mode = str(rw.get("rubric_mode", "legacy"))
+    max_calls = rw.get("rubric_max_calls", None)
+    max_calls = int(max_calls) if max_calls is not None else None
+    judge = live.Judge(ROOT / rw.rubric_lists, ROOT / rw.rubric_judge, mode=mode, max_calls=max_calls)
     judge.ping()
-    log.info("verl_ext: rubric on, size %s, %d to-do lists (%d unreadable)", rw.rubric_size, len(judge.lists),
-             len(judge.unread))
+    log.info("verl_ext: rubric on (mode=%s, max_calls=%s), size %s, %d to-do lists (%d unreadable)",
+             mode, max_calls, rw.rubric_size, len(judge.lists), len(judge.unread))
     return judge
 
 
-async def rubric_info(judge, size: float, t: rows_mod.Try, out: Path) -> dict:
+async def rubric_info(judge, size: float, t: rows_mod.Try, out: Path,
+                      uid: str | None = None, solved_uids: set[str] | None = None) -> dict:
     """What a try's rows carry for the rubric (ops/advantage.py rubric_rewards), all numbers: `rubric` its score,
     `rubric_ok` 0 when it has none, `diff_id` its diff's hash, and `signal`, the group filter's metric
     (algorithm.filter_groups.metric): 1 for a pass, else size x score. A group whose tries all have the same signal
-    has nothing to train and is dropped and refilled, as an all-pass or all-fail group is today."""
+    has nothing to train and is dropped and refilled, as an all-pass or all-fail group is today.
+    When a sibling try of the same prompt `uid` already passed (in `solved_uids`), skip the LLM judge call: the
+    trainer never applies the rubric to a group with a pass."""
     if t.solved:
+        if uid is not None and solved_uids is not None:
+            if len(solved_uids) >= 4096:
+                solved_uids.clear()
+            solved_uids.add(uid)
         return {"rubric": 0.0, "rubric_ok": 1.0, "diff_id": 0.0, "signal": 1.0}
+    if uid is not None and solved_uids is not None and uid in solved_uids:
+        return {"rubric": 0.0, "rubric_ok": 1.0, "diff_id": 0.0, "signal": 0.0}
     r = await asyncio.get_running_loop().run_in_executor(judge.pool, judge.score, out)
     score = float(r["score"] or 0.0) if r["ok"] else 0.0
     return {"rubric": score, "rubric_ok": float(r["ok"]), "diff_id": r["diff_id"], "signal": size * score}
@@ -287,7 +300,8 @@ class SweAgentLoop(AgentLoopBase):
             check_rows(t, rules)
             judge, extra = _SHARED["judge"], None
             if judge is not None:
-                extra = await rubric_info(judge, float(config.ext.reward.rubric_size), t, out)
+                extra = await rubric_info(judge, float(config.ext.reward.rubric_size), t, out,
+                                          uid=str(kwargs["uid"]), solved_uids=_SHARED["solved_uids"])
                 summary["rubric"] = extra
             got = outputs(t, rules, extra)
         except Exception as e:

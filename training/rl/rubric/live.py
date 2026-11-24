@@ -47,9 +47,33 @@ def diff_id(diff: str) -> float:
     return float(int(hashlib.sha256(diff.encode()).hexdigest()[:13], 16))
 
 
+MODES = ("legacy", "genuine")
+
+
+def dirty_reason(facts: dict, max_calls: int | None = None) -> str | None:
+    """Clean gate for genuine-progress rubric mode: returns why a try gets 0.0 without calling the LLM judge, or None
+    when the try is clean (non-empty, loads, p2p 100% intact, did not hit call_stop, and within max_calls)."""
+    if facts.get("empty"):
+        return "empty patch"
+    if facts.get("load_fail"):
+        return "load_fail"
+    p2p_total = facts.get("p2p_total") or 0
+    p2p_pass = facts.get("p2p_pass") or 0
+    if p2p_total > 0 and p2p_pass < p2p_total:
+        return "p2p_broken"
+    if facts.get("call_stop"):
+        return "call_stop"
+    if max_calls is not None and (facts.get("tool_calls") or 0) > max_calls:
+        return "over_calls"
+    return None
+
+
 class Judge:
     def __init__(self, lists_path: str | Path, config_path: str | Path, model=None, deadline_s: float = 180.0,
-                 attempts: int = 3):
+                 attempts: int = 3, mode: str = "legacy", max_calls: int | None = None):
+        if mode not in MODES:
+            raise ValueError(f"rubric mode {mode!r}: one of {MODES}")
+        self.mode, self.max_calls = mode, max_calls
         self.lists, self.unread = {}, []
         for r in map(json.loads, open(lists_path)):
             try:
@@ -91,10 +115,18 @@ class Judge:
         pf = glob.glob(f"{d}/patches/*.diff")
         diff = open(pf[0], errors="replace").read() if pf else ""
         out = {"task": f["task"], "score": None, "ok": False, "diff_id": diff_id(diff), "facts": f}
-        if f["empty"]:
+        if self.mode == "genuine":
+            reason = dirty_reason(f, self.max_calls)
+            if reason is not None:
+                return {**out, "score": 0.0, "ok": True, "why": reason}
+        elif f["empty"]:
             return {**out, "score": 0.0, "ok": True, "why": "empty patch"}
+        target = f["f2p_pass"] / f["f2p_total"] if f["f2p_total"] else 0.0
         todo = self.lists.get(f["task"])
         if todo is None:
+            if self.mode == "genuine":
+                # Graceful F2P-only fallback when extending onto tasks without Opus to-do lists (already clean-gated).
+                return {**out, "score": target, "ok": True, "why": "f2p_only_no_todo"}
             return {**out, "why": "no to-do list for this task"}
         task = json.loads(open(f"{d}/task.jsonl").readline())
         user = score_requests.task_block(task, todo) + score_requests.attempt_block(
@@ -118,7 +150,8 @@ class Judge:
                     "seconds": round(time.time() - t0, 1)}
         out.update(attempts=len(failed) + 1, failed=failed, seconds=round(time.time() - t0, 1))
         old = f["p2p_pass"] / f["p2p_total"] if f["p2p_total"] else 1.0
-        target = f["f2p_pass"] / f["f2p_total"] if f["f2p_total"] else 0.0
         kept = 0.0 if f["load_fail"] else min(ans["keep"], old)
-        return {**out, "ok": True, "score": check_score.score(f["place_file"], ans["place"], ans["add"], target, kept),
+        sc = (check_score.genuine_score(ans["add"], target, kept) if self.mode == "genuine"
+              else check_score.score(f["place_file"], ans["place"], ans["add"], target, kept))
+        return {**out, "ok": True, "score": sc,
                 "place": ans["place"], "add": ans["add"], "keep": ans["keep"], "form": problems}

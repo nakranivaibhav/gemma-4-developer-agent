@@ -18,10 +18,11 @@ def pool_files(cfg) -> list[str]:
 
 CURRENT = ["train_v4", "train_small_v4"]                       # the train sets (docs/splits.md, frozen 2026-11-16)
 CUTS = ["train_v4_rest"]                                       # lists cut from them (2026-11-21)
-OLD = sorted(set(OPTIONS["tasks"]) - set(CURRENT) - set(CUTS))  # sets of earlier runs: tasks from test_v5's repos
+BLOCKS = ["train_v4_blocks"]                                   # block-ordered deals over CURRENT / CUTS
+OLD = sorted(set(OPTIONS["tasks"]) - set(CURRENT) - set(CUTS) - set(BLOCKS))  # sets of earlier runs: tasks from test_v5's repos
 
 
-@pytest.mark.parametrize("name", CURRENT + CUTS)
+@pytest.mark.parametrize("name", CURRENT + CUTS + BLOCKS)
 def test_pool_is_train_only(name):
     cfg = compose([f"tasks={name}"])
     ids = [t for f in pool_files(cfg) for t in S.read_ids(ROOT / f)]

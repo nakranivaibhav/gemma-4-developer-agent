@@ -111,6 +111,7 @@ class Rules:
     failed_edit_retry_penalty: float = 0.0  # a blind retry's reply gets advantage min(the try's, -this); 0 = off
     failed_edit_zero_cap: bool = False    # a refused edit that still trains gets advantage min(the try's, 0)
     repeat_call_penalty: float = 0.0      # a repeated tool call: floor 0 the first time, -this after; 0 = off
+    inverted_read_penalty: float = 0.0    # read_file with end_line < start_line or <= 0: floor -this; 0 = off
 
     @classmethod
     def from_rl_config(cls, cfg, tok, root: Path, k: int = 65) -> "Rules":
@@ -162,19 +163,22 @@ class Rules:
                          mask_failed_edits_tries=str(rw.get("mask_failed_edits_tries", "all")),
                          failed_edit_retry_penalty=rw.get("failed_edit_retry_penalty", 0.0),
                          failed_edit_zero_cap=bool(rw.get("failed_edit_zero_cap", False)),
-                         repeat_call_penalty=rw.get("repeat_call_penalty", 0.0))
+                         repeat_call_penalty=rw.get("repeat_call_penalty", 0.0),
+                         inverted_read_penalty=rw.get("inverted_read_penalty", 0.0))
 
     @classmethod
     def build(cls, tok, root, k, *, joins, nudge_penalty, nudge_mode, think, sampling, max_train_tokens,
               outcome: str = "strict", full_vocab: bool = False, mask_failed_edits: bool = False,
               mask_failed_edits_tries: str = "all", failed_edit_retry_penalty: float = 0.0,
-              failed_edit_zero_cap: bool = False, repeat_call_penalty: float = 0.0) -> "Rules":
+              failed_edit_zero_cap: bool = False, repeat_call_penalty: float = 0.0,
+              inverted_read_penalty: float = 0.0) -> "Rules":
         """joins: anything with newline_runs, newline_version, eos_swap, args_splice, channel_shift."""
         if mask_failed_edits_tries not in ("all", "solved"):
             raise ValueError(f"ext.reward.mask_failed_edits_tries {mask_failed_edits_tries!r}: all or solved")
         penalties = {}
         for key, value in (("failed_edit_retry_penalty", failed_edit_retry_penalty),
-                           ("repeat_call_penalty", repeat_call_penalty)):
+                           ("repeat_call_penalty", repeat_call_penalty),
+                           ("inverted_read_penalty", inverted_read_penalty)):
             try:
                 penalties[key] = float(value)
             except (TypeError, ValueError):
@@ -191,7 +195,8 @@ class Rules:
                    tool_response_id=tok.convert_tokens_to_ids("<|tool_response>"),
                    mask_failed_edits=mask_failed_edits, mask_failed_edits_tries=mask_failed_edits_tries,
                    failed_edit_retry_penalty=penalties["failed_edit_retry_penalty"],
-                   failed_edit_zero_cap=failed_edit_zero_cap, repeat_call_penalty=penalties["repeat_call_penalty"])
+                   failed_edit_zero_cap=failed_edit_zero_cap, repeat_call_penalty=penalties["repeat_call_penalty"],
+                   inverted_read_penalty=penalties["inverted_read_penalty"])
 
 
 def agent_sampling(agent_dir: Path) -> dict:
@@ -294,7 +299,7 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
                         tool_call_id=rules.tool_call_id, decode=rules.decode, sampling=rules.sampling,
                         strict_sampling=True, think_cap=rules.think_cap, outcome=rules.outcome)[0]
     t = Try(ro, exclude=ro.exclude)
-    ed, retries, repeats = None, (), ((), ())
+    ed, retries, repeats, inv_reads = None, (), ((), ()), ()
     if ro.calls and not any("error" in c for c in ro.calls):      # counted for a try left out too (its calls are whole)
         ed = reward_mod.edits(ro.calls, rules.tool_call_id, rules.tool_response_id, rules.decode)
         retries = reward_mod.blind_retries(ro.calls, rules.tool_call_id, rules.tool_response_id, rules.decode)
@@ -303,7 +308,9 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
                        first_applied_edit_call=ed.applied[0] + 1 if ed.applied else 0,
                        blind_retry_calls=len(retries))
         repeats = reward_mod.repeat_calls(ro.calls, rules.tool_call_id, rules.tool_response_id, rules.decode)
-        t.stats.update(repeat_first_calls=len(repeats[0]), repeat_more_calls=len(repeats[1]))
+        inv_reads = reward_mod.inverted_read_files(ro.calls, rules.tool_call_id, rules.decode, rules.channel_id)
+        t.stats.update(repeat_first_calls=len(repeats[0]), repeat_more_calls=len(repeats[1]),
+                       inverted_read_calls=len(inv_reads))
     if ro.exclude:
         return t
     if any(c.get("finish_reason") == "abort" for c in ro.calls):
@@ -393,6 +400,14 @@ def build(row: dict, calls: list[dict], rules: Rules, capture_stats: dict | None
                     if math.isnan(floor[i]) or v < floor[i]:
                         floor[i] = v
                         t.stats[name] += 1
+        # an inverted/non-positive read_file line range: floor -inverted_read_penalty (lower floor wins)
+        if rules.inverted_read_penalty and inv_reads:
+            v = -rules.inverted_read_penalty
+            for a, b, _ in batch_mod.turn_spans(s, dict.fromkeys(inv_reads, 0), v):
+                for i in range(a, b):
+                    if math.isnan(floor[i]) or v < floor[i]:
+                        floor[i] = v
+                        t.stats["inverted_read_floored"] += 1
         t.rows.append(to_row(s, h, floor, rules.k, versions))
     t.stats["rows"] = len(t.rows)
     t.stats["trained_tokens"] = sum(sum(r.response_mask) for r in t.rows)

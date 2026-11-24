@@ -1,0 +1,8 @@
+# RL sampling matching verl rollout (training/verl_ext/rows.py checks these match rollout config).
+temperature: 0.7
+top_p: 0.95
+top_k: 64
+max_output_tokens: 8192
+thinking_config:
+  thinking_budget: 4096
+  include_thoughts: true

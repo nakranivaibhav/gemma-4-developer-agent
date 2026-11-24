@@ -46,34 +46,55 @@ def padding_rows_carry_back() -> None:
 
 EMPTY_GROUP = -1.0           # T21: the filter value of a finished group with no rows (no solved value can be -1)
 RUBRIC_NO_SIGNAL = -2.0      # T21: the filter value of a no-pass group the rubric leaves without signal
+RUBRIC_OVER_CAP = -3.0       # T21: a ranked no-pass rubric group evicted past sampler_kwargs.max_rubric_groups
 
 
 def rubric_no_signal(mod: ModuleType, buf, partition_id: str, cache: dict) -> None:
-    """T21's rubric part: classify the newly finished groups with rows that have no pass and that the trainer's
-    rubric rule (ops/advantage.rubric_group) leaves without signal as RUBRIC_NO_SIGNAL, so verl evicts them. Groups
-    whose rows carry no rubric fields (rubric off) and every other group are left to verl."""
+    """T21's rubric part: classify newly finished no-pass groups that the trainer's rubric rule
+    (ops/advantage.rubric_group) leaves without signal as RUBRIC_NO_SIGNAL, and when
+    sampler_kwargs.max_rubric_groups is set, cap the number of live ranked no-pass rubric groups in the buffer to
+    that limit (evicting oldest excess with RUBRIC_OVER_CAP so refill_fn immediately replaces them with fresh prompts
+    and every batch guarantees at least batch_size - max_rubric_groups real pass/fail MIX groups)."""
     from training.verl_ext.ops.advantage import rubric_group, try_of
+
+    rub_uids = buf.__dict__.setdefault("_verl_ext_rubric_uids", {}).setdefault(partition_id, set())
+    rub_uids &= buf.finished_keys[partition_id]
     new = buf.finished_keys[partition_id] - cache.keys()
     keys = [k for k in buf.partitions[partition_id] if k.split("_")[0] in new]
-    if not keys:
-        return
-    data = mod.tq.kv_batch_get(keys=keys, partition_id=partition_id, select_fields=["extra_fields"])
-    tries: dict[str, dict[str, dict]] = {}                       # group -> try -> its reward_extra_info
-    for key, value in zip(keys, data["extra_fields"], strict=True):
-        extra = getattr(value, "data", value)
-        info = extra.get("reward_extra_info", {}) if isinstance(extra, dict) else {}
-        group, t = try_of(key)
-        tries.setdefault(group, {})[t] = info
-    for group, by_try in tries.items():
-        infos = list(by_try.values())
-        if not all("rubric_ok" in x and "solved" in x for x in infos):
-            continue
-        kind, _ = rubric_group([(bool(x["solved"]), x.get("rubric") if x.get("rubric_ok") else None,
-                                 x.get("diff_id")) for x in infos], MIN_GROUP_SIZE)
-        if kind in ("unscored", "flat"):
-            log.info("verl_ext: group %s has no pass and the rubric leaves it %s: dropped and refilled (T21)",
-                     group, kind)
-            cache[group] = RUBRIC_NO_SIGNAL
+    if keys:
+        data = mod.tq.kv_batch_get(keys=keys, partition_id=partition_id, select_fields=["extra_fields"])
+        tries: dict[str, dict[str, dict]] = {}                       # group -> try -> its reward_extra_info
+        for key, value in zip(keys, data["extra_fields"], strict=True):
+            extra = getattr(value, "data", value)
+            info = extra.get("reward_extra_info", {}) if isinstance(extra, dict) else {}
+            group, t = try_of(key)
+            tries.setdefault(group, {})[t] = info
+        for group, by_try in tries.items():
+            infos = list(by_try.values())
+            if not all("rubric_ok" in x and "solved" in x for x in infos):
+                continue
+            kind, _ = rubric_group([(bool(x["solved"]), x.get("rubric") if x.get("rubric_ok") else None,
+                                     x.get("diff_id")) for x in infos], MIN_GROUP_SIZE)
+            if kind in ("unscored", "flat"):
+                log.info("verl_ext: group %s has no pass and the rubric leaves it %s: dropped and refilled (T21)",
+                         group, kind)
+                cache[group] = RUBRIC_NO_SIGNAL
+            elif kind == "taken":
+                rub_uids.add(group)
+    cap = (getattr(buf, "sampler_kwargs", None) or {}).get("max_rubric_groups")
+    if cap is not None:
+        cap = int(cap)
+        if cap < 0:
+            raise ValueError(f"max_rubric_groups must be >= 0, got {cap}")
+        steps = buf.prompt_global_steps[partition_id]
+        live_rub = sorted((u for u in rub_uids if cache.get(u) is None), key=lambda u: (steps.get(u, 0), u))
+        if len(live_rub) > cap:
+            keep = set(live_rub[-cap:]) if cap > 0 else set()
+            for u in live_rub:
+                if u not in keep:
+                    cache[u] = RUBRIC_OVER_CAP
+                    rub_uids.discard(u)
+                    log.info("verl_ext: rubric group %s evicted over max_rubric_groups=%d (T21)", u, cap)
 
 
 @patch("T21")
@@ -214,6 +235,18 @@ def check_try_rloo(config) -> None:
         # the group filter drops a group whose tries all have the same value of its metric: with `solved` every
         # group without a pass is dropped before T7 and the rubric would score tries that never train
         wrong["algorithm.filter_groups.metric"] = (filt.get("metric"), "signal")
+    rw = (config.get("ext") or {}).get("reward") or {}
+    mix_est = str(rw.get("mix_estimator", "rloo"))
+    if mix_est not in ("rloo", "maxrl"):
+        wrong["ext.reward.mix_estimator"] = (mix_est, "rloo | maxrl")
+    if mix_est == "maxrl":
+        sc = float(rw.get("maxrl_scale", 0.25))
+        if not (0.0 < sc < math.inf):
+            wrong["ext.reward.maxrl_scale"] = (sc, "> 0")
+    max_rub = rw.get("max_rubric_groups", None)
+    if max_rub is not None:
+        sk = (config.trainer.v1.get("sampler") or {}).get("sampler_kwargs") or {}
+        wrong["trainer.v1.sampler.sampler_kwargs.max_rubric_groups"] = (sk.get("max_rubric_groups"), int(max_rub))
     distill = config.get("distillation") or {}
     if distill.get("enabled", False):
         # On-policy distillation (docs/opd.md): verl's per-token estimator as the advantage, with the same divisor.
@@ -348,7 +381,9 @@ def try_rloo(trainer, mod: ModuleType, batch, metrics: dict):
         keys, rewards, solved, td["turn_floor"][real],
         td["response_mask"][real], min_group_size=MIN_GROUP_SIZE,
         outcome_mixed_only=reward.think_cap_penalty > 0 or reward.mask_forced_think_close,
-        rubric_groups=rubric_groups)
+        rubric_groups=rubric_groups,
+        mix_estimator=str(reward.get("mix_estimator", "rloo")),
+        maxrl_scale=float(reward.get("maxrl_scale", 0.25)))
     out = mod.response_to_nested(adv, nested_mask)
     metrics.update({f"verl_ext/{k}": v for k, v in {**counts, **rubric}.items()})
     metrics["verl_ext/trained_tokens"] = int(td["response_mask"][real].sum())    # what a distillation step trains
@@ -397,7 +432,7 @@ def one_step_per_batch() -> None:
             return dp_size
 
         def _update_actor(self, batch, metrics):
-            from training.verl_ext.ops import staleness, teacher_stats
+            from training.verl_ext.ops import entropy_stats, staleness, teacher_stats
 
             if self.config.algorithm.adv_estimator != TRY_RLOO:
                 return orig_update(self, batch, metrics)
@@ -412,6 +447,14 @@ def one_step_per_batch() -> None:
                 log.warning("verl_ext T8: step %s has no %s: no update", getattr(self, "global_steps", "?"),
                             "trained token" if distill else "token with a nonzero advantage")
                 return batch
+            tok = getattr(self, "tokenizer", None)
+            thought_ids = None
+            if tok is not None and hasattr(tok, "convert_tokens_to_ids"):
+                o_id = tok.convert_tokens_to_ids("<|channel>")
+                c_id = tok.convert_tokens_to_ids("<channel|>")
+                e_id = tok.convert_tokens_to_ids("<turn|>")
+                if isinstance(o_id, int) and isinstance(c_id, int) and o_id >= 0 and c_id >= 0:
+                    thought_ids = (o_id, c_id, e_id if isinstance(e_id, int) and e_id >= 0 else None)
             batch.extra_info.update({
                 "calculate_entropy": bool(ar.actor.calculate_entropy or ar.actor.entropy_coeff != 0.0),
                 "distillation_use_topk": False,
@@ -426,6 +469,7 @@ def one_step_per_batch() -> None:
                 "temperature": ar.rollout.temperature,
                 "verl_ext_step": int(self.global_steps),
                 "verl_ext_support": support_source(self.config),     # T4: the kept set or the whole vocabulary
+                **({"verl_ext_thought_ids": thought_ids} if thought_ids is not None else {}),
             })
             output = self.actor_rollout_wg.update_actor(batch)
             output = mod.rename_dict(output["metrics"], "actor/")
@@ -442,6 +486,7 @@ def one_step_per_batch() -> None:
                 raise RuntimeError("verl_ext T8/M2: a distillation step trained tokens and the actor sent no teacher "
                                    "sums: the rows have no teacher_logprobs (O1)")
             metrics.update(m2)
+            metrics.update(entropy_stats.finish(output))
             output["perf/mfu/actor"] = output.pop("actor/mfu")
             metrics.update(mod.reduce_metrics(output))
             return batch

@@ -59,7 +59,9 @@ def score_facts(d: str) -> dict:
                 place_file=bool(gold_src & diff_files(patch)), place_func=bool(hunk_contexts(gold) & hunk_contexts(patch)),
                 gold_files=len(gold_src), gold_hunks=gold.count("\n@@ "), gold_chars=len(gold),
                 f2p_pass=f2p_pass, f2p_total=o.get("f2p_total") or 0, p2p_pass=p2p_pass, p2p_total=p2p_total,
-                load_fail=(not empty) and bool(LOAD_ERR.search(log)) and f2p_pass == 0 and p2p_pass == 0)
+                load_fail=(not empty) and bool(LOAD_ERR.search(log)) and f2p_pass == 0 and p2p_pass == 0,
+                call_stop=bool(led.get("kaggle_call_stop")), cut=bool(led.get("kaggle_cut")),
+                tool_calls=int(led.get("tool_calls") or 0))
 
 
 def one(d: str) -> dict | None:
@@ -78,7 +80,7 @@ def one(d: str) -> dict | None:
              calls=ts.get("llm_calls"), submit=(ts.get("submit_patch_calls") or 0) > 0,
              blind=(row.get("stats") or {}).get("blind_retry_calls") or 0,
              refused=(row.get("stats") or {}).get("failed_edit_calls") or 0,
-             budget_stop=led.get("kaggle_call_stop") is not None, cut=bool(led.get("kaggle_cut")), **score_facts(d))
+             budget_stop=led.get("kaggle_call_stop") is not None, **score_facts(d))
     calls = []
     for s in json.load(open(glob.glob(f"{d}/traces/*.json")[0])).get("steps", []):
         try:

@@ -200,6 +200,24 @@ def m2_metrics(mb, row: Row, log_probs: torch.Tensor, loss_function, kept: torch
     return {k: Metric(AggregationType.SUM, v) for k, v in sums.items()}
 
 
+def m3_metrics(mb, row: Row, head: torch.Tensor | None) -> dict:
+    """M3: kept-set Shannon entropy sums (ops/entropy_stats.py), split into thought vs answer tokens,
+    when T8 put verl_ext_step in the batch (matching m1_metrics)."""
+    if head is None or row.t.numel() == 0:
+        return {}
+    from verl.utils import tensordict_utils as tu
+    from verl.utils.metric.utils import AggregationType, Metric
+
+    from training.verl_ext.ops import entropy_stats
+
+    if tu.get_non_tensor_data(data=mb, key="verl_ext_step", default=None) is None:
+        return {}
+    tids = tu.get_non_tensor_data(data=mb, key="verl_ext_thought_ids", default=None)
+    is_th = (entropy_stats.thought_mask(row.ids, row.t, *tids) if tids is not None else None)
+    sums = entropy_stats.sums(head, row.in_s, is_th)
+    return {k: Metric(AggregationType.SUM, v) for k, v in sums.items()}
+
+
 def forward_step(engine, mb, loss_function, forward_only: bool):
     """FSDPEngineWithLMHead.forward_step for training passes: -> (loss, {"model_output", "loss", "metrics"})."""
     from training import gemma_lora
@@ -234,6 +252,7 @@ def forward_step(engine, mb, loss_function, forward_only: bool):
     h = grab["h"][0]
     W = gemma_lora.lm_head_weight(model)                    # the tied embedding, never sharded here (T16)
     cap = engine.model_config.hf_config.get_text_config().final_logit_softcapping
+    head = None
     if full:    # ext.support.source full: every token was kept, so log p(y) over the whole vocabulary
         out = {"log_probs": full_logp(h[row.src], W, row.ids[row.t + 1], cap, temperature_of(mb))}
         kept = torch.full_like(row.t, W.shape[0])
@@ -251,6 +270,7 @@ def forward_step(engine, mb, loss_function, forward_only: bool):
         loss, metrics = loss_function(model_output=model_output, data=mb, dp_group=engine.get_data_parallel_group())
         metrics.update(m1_metrics(mb, out["log_probs"], rc.get("rollout_is_threshold", 2.0)))
         metrics.update(m2_metrics(mb, row, out["log_probs"], loss_function, kept))
+        metrics.update(m3_metrics(mb, row, head))
     else:   # nothing to train (module docstring)
         loss, metrics = h.float().sum() * 0.0, {}
     return loss, {"model_output": detach_tree(model_output), "loss": loss.detach().item(), "metrics": metrics}

@@ -1,0 +1,88 @@
+# RL run e4b_c420_maxrl: starts from v7_ownmix_b64 checkpoint-420 (28.4% edit-fail, pass@2=58, r=64 alpha=128) with:
+#   1. Scaled MaxRL (0.25x) on real pass/fail MIX groups (exact pass-rate denominator, 7:6:4:1 hardness weighting)
+#   2. Genuine-progress rubric (add + f2p only, no free place points, clean gate: !empty, !load_fail, p2p intact,
+#      not call_stop; graceful F2P-only fallback for tasks without to-do lists; skips judge on dirty tries & solved groups)
+#   3. Hard batch cap of max_rubric_groups: 8 of 32 (>=24 real MIX groups per step, enforced in T21 with refill)
+#   4. 32-call RL cap (agents/rl_start_e4b_c420_c32), repeat_call_penalty=0.0, inverted_read_penalty=0.5
+#   5. lr=1e-5 cosine with min_lr_ratio=0.2 (smooth decay to 2e-6 so extending onto ext.ids still has live LR)
+#   6. train_v4_blocks order (train_v4_rest first, then train_small_v4; extensible without re-dealing earlier blocks)
+defaults:
+  - ppo_trainer
+  - recipe: sc_tis
+  - model: e4b_qat_lora64
+  - topology: separate_2p2
+  - sandbox: vast_dock
+  - tasks: train_v4_blocks
+  - _self_
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+  run:
+    dir: ${trainer.default_local_dir}/hydra
+trainer:
+  use_v1: true
+  project_name: gemma4_rl
+  experiment_name: e4b_c420_maxrl
+  total_training_steps: 80
+  save_freq: 1
+  max_actor_ckpt_to_keep: 3
+  val_before_train: false
+  test_freq: -1
+  resume_mode: auto
+  logger: [console, file]
+  default_local_dir: runs/rl/e4b_c420_maxrl
+  v1:
+    sampler:
+      sampler_kwargs:
+        max_rubric_groups: ${ext.reward.max_rubric_groups}
+data:
+  train_batch_size: 32
+algorithm:
+  filter_groups:
+    enable: true
+    metric: signal
+    max_num_gen_batches: 0
+reward:
+  num_workers: 1
+actor_rollout_ref:
+  actor:
+    ppo_mini_batch_size: 32
+    optim:
+      lr: 1.0e-5
+      lr_scheduler_type: cosine
+      min_lr_ratio: 0.2
+      clip_grad: 1.0
+    checkpoint: {save_lora_only: true}
+  rollout:
+    agent:
+      default_agent_loop: swe_agent
+      agent_loop_config_path: training/verl_ext/agent_loops.yaml
+ext:
+  harness:
+    base_agent: agents/rl_start_e4b_c420_c32
+    kaggle_clock_cut_s: 480
+    call_budget_stop: true
+    search_similar_code: false
+    wall_guard_minutes: 30
+  reward:
+    outcome: at_cut
+    nudge_penalty: 0.5
+    nudge_mode: turn
+    think_cap_penalty: 0.2
+    think_cap_ramp_start: 3280
+    think_cap_budget: 4096
+    think_cap_try_max: 0.5
+    mask_forced_think_close: true
+    mask_failed_edits: true
+    mask_failed_edits_tries: solved
+    failed_edit_retry_penalty: 0.5
+    failed_edit_zero_cap: true
+    repeat_call_penalty: 0.0
+    inverted_read_penalty: 0.5
+    mix_estimator: maxrl
+    maxrl_scale: 0.25
+    rubric_size: 0.8
+    rubric_mode: genuine
+    rubric_max_calls: null
+    max_rubric_groups: 8
+    rubric_lists: runs/rl/rubric/todo_v4_opus.jsonl
+    rubric_judge: training/rl/rubric/flash_high_schema.yaml

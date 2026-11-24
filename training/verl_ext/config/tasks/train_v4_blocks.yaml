@@ -1,0 +1,22 @@
+# @package _global_
+# Full train_v4 (2,935 fair tasks, 0 overlap with test_v5) dealt as blocks: train_v4_rest (1,835, least seen by
+# v7_ownmix_b64 c0420) first, then train_small_v4 (1,100). Using order: blocks lets us append additional fair pools
+# (e.g. runs/dagger/sft_v7/ext.ids, 3,231 tasks) on resume without disturbing the order of earlier blocks.
+data:
+  train_files:
+    - tasks/test_v5_lists/train_v4_rest.ids
+    - tasks/test_v5_lists/train_small_v4.ids
+  val_files: ${data.train_files}
+  custom_cls: {path: training/verl_ext/deck.py, name: TaskDeck}
+  shuffle: false
+  dataloader_num_workers: 0
+  deck: ${ext.tasks}
+ext:
+  tasks:
+    outside_jsonl: data/outside/train_v4/train_v4.jsonl
+    kaggle_frac: 0.0
+    retire_window: 3
+    retire_lanes: [kaggle]
+    order: blocks
+    sort_seed: 0
+    max_groups_per_step: 80

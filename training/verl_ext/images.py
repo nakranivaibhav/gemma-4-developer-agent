@@ -268,8 +268,8 @@ class Images:
         # every pull failed for disk and the run stopped (T22)
         used = await self.in_use() or set()
         pulled = await asyncio.to_thread(self.record.update)
+        free = await self.free_disk(True)
         for img in sorted(pulled, key=pulled.get):
-            free = await self.free_disk(True)
             if free is None or free >= need_gb:
                 return free
             if img in used:
@@ -282,9 +282,10 @@ class Images:
                 self.stats["removed"] += 1
                 log.warning("verl_ext images: removed %s (last used %.0f min ago) for disk", img,
                             (time.time() - at) / 60)
+                free = await self.free_disk(True)
             else:
                 await asyncio.to_thread(self.record.put_back, img, at)
-        return await self.free_disk(True)
+        return free
 
 
 def deck_images(files: list[str], order: str, rows: str) -> list[str]:

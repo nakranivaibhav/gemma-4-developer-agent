@@ -86,13 +86,23 @@ def rubric_rewards(keys: list[str], rewards: list[float], solved: list[bool], sc
                         "rubric_mean_score": round(mean, 4)}
 
 
+MIX_ESTIMATORS = ("rloo", "maxrl")
+
+
 def try_advantages(keys: list[str], rewards: list[float], solved: list[bool], floors: torch.Tensor,
                    response_mask: torch.Tensor, *, min_group_size: int, outcome_mixed_only: bool,
-                   rubric_groups: frozenset[str] | set[str] = frozenset()) -> tuple[torch.Tensor, dict]:
+                   rubric_groups: frozenset[str] | set[str] = frozenset(),
+                   mix_estimator: str = "rloo", maxrl_scale: float = 0.25) -> tuple[torch.Tensor, dict]:
     """keys, rewards, solved: one per row; floors (n, R) float, nan = no floor; response_mask (n, R).
-    rubric_groups: groups whose rewards carry the rubric (rubric_rewards); they train like mixed groups.
+    rubric_groups: groups whose rewards carry the rubric (rubric_rewards); they train like mixed groups (always RLOO).
+    mix_estimator: "rloo" (default) or "maxrl" (arXiv:2602.02710, scaled by maxrl_scale, applied to mixed pass/fail
+    groups only using exact pass rate won[g]/n[g] as denominator so think-cap penalties never flip or explode it).
     -> advantages (n, R) float32, zero off the mask, and counts (tries, groups, mixed groups, floored tokens, tokens
     with a nonzero advantage: 0 means the step teaches nothing, T8)."""
+    if mix_estimator not in MIX_ESTIMATORS:
+        raise ValueError(f"mix_estimator {mix_estimator!r}: one of {MIX_ESTIMATORS}")
+    if mix_estimator == "maxrl" and (not (0.0 < float(maxrl_scale) < float("inf"))):
+        raise ValueError(f"maxrl_scale must be finite and > 0, got {maxrl_scale!r}")
     if not (len(keys) == len(rewards) == len(solved) == floors.shape[0] == response_mask.shape[0]):
         raise ValueError(f"{len(keys)} keys, {len(rewards)} rewards, {len(solved)} outcomes, "
                          f"{floors.shape[0]} floor rows, {response_mask.shape[0]} mask rows")
@@ -109,6 +119,20 @@ def try_advantages(keys: list[str], rewards: list[float], solved: list[bool], fl
                             min_group_size=min_group_size)
     n, won = Counter(g for g, _, _ in tries.values()), Counter(g for g, _, s in tries.values() if s)
     mixed = {g for g in n if n[g] >= min_group_size and 0 < won[g] < n[g]}
+    if mix_estimator == "maxrl" and mixed:
+        # Exact scaled MaxRL on mixed pass/fail groups only (never rubric groups): A_i = scale * (r_i - mean_r) / p_hat,
+        # where p_hat = won[g] / n[g] > 0. Zero-sum within every group even when think_cap shifts failed rewards < 0.
+        r_sum: dict[str, float] = {}
+        r_vals: dict[str, set[float]] = {}
+        for g, r, _ in tries.values():
+            if g in mixed:
+                r_sum[g] = r_sum.get(g, 0.0) + float(r)
+                r_vals.setdefault(g, set()).add(float(r))
+        adv = [
+            (0.0 if len(r_vals[g]) == 1 else float(maxrl_scale) * (float(r) - r_sum[g] / n[g]) / (won[g] / n[g]))
+            if g in mixed else a
+            for (g, r, _), a in zip(tries.values(), adv)
+        ]
     if outcome_mixed_only:
         adv = [a if tries[t][0] in mixed or tries[t][0] in rubric_groups else 0.0 for t, a in zip(names, adv)]
     of = dict(zip(names, adv))

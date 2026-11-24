@@ -299,7 +299,7 @@ class Links:
     every try of a worker waits behind the others' output on it. 2026-11-15, box -> Docker VM at ~290 ms: one
     connection ~130 KB/s, 4 together ~470 KB/s, 8 together ~1.3 MB/s.
     Same face as `Tunnel` for Slots, images and the agent loop: sock, ensure, opens (any link reopened: a try that saw
-    it change is left out, as with one tunnel), alive (the balancer and every link up), close."""
+    it change is left out, as with one tunnel), alive (the balancer and at least one link up), close."""
 
     def __init__(self, host: str, n: int, **kw):
         self.host, self.sock = host, socket_path(host)
@@ -319,7 +319,7 @@ class Links:
         return sum(t.opens for t in self.links)
 
     def alive(self) -> bool:
-        return self.thread is not None and self.thread.is_alive() and all(t.alive() for t in self.links)
+        return self.thread is not None and self.thread.is_alive() and any(t.alive() for t in self.links)
 
     def ensure(self) -> None:
         """Each link checked and (re)opened as `Tunnel.ensure` does, then the balancer started if it is not up. Raises

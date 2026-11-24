@@ -178,7 +178,17 @@ def nudges(row: dict, root: Path) -> int:
 TOOL_CALL = re.compile(r"<\|tool_call>call:([\w\-\.]+)\{(.*?)\}<tool_call\|>", re.DOTALL)
 
 
-def nudge_turns(calls: list[dict], tool_call_id: int, decode) -> list[int]:
+def _answer_text(ids: list[int], decode, channel_end_id: int | None = None) -> str:
+    """Decoded answer portion of a completion (after the last <channel|> thought close), so a <|tool_call>...
+    snippet mentioned inside thinking text is never mistaken for an executed tool call."""
+    if channel_end_id is not None:
+        return decode(ids[answer_start(ids, channel_end_id):])
+    text = decode(ids)
+    return text.rsplit("<channel|>", 1)[-1] if "<channel|>" in text else text
+
+
+def nudge_turns(calls: list[dict], tool_call_id: int, decode,
+                channel_end_id: int | None = None) -> list[int]:
     """Indices (into `calls`) of the model calls with no tool call the server could parse before the try's first
     submit_patch call: the replies the harness nudges (turn mode, see the module doc). decode(ids) -> str, special
     tokens kept.
@@ -189,7 +199,8 @@ def nudge_turns(calls: list[dict], tool_call_id: int, decode) -> list[int]:
     out, submitted = [], False
     for i, c in enumerate(calls):
         ids = c["completion_ids"]
-        names = [m.group(1) for m in TOOL_CALL.finditer(decode(ids))] if tool_call_id in ids else []
+        names = ([m.group(1) for m in TOOL_CALL.finditer(_answer_text(ids, decode, channel_end_id))]
+                 if tool_call_id in ids else [])
         if not names:
             if not submitted:
                 out.append(i)
@@ -205,7 +216,8 @@ TOOL_REPLY = re.compile(r'<\|tool_response>response:([\w\-\.]+)\{value:<\|"\|>'
 EDIT_TOOL, EDIT_ERROR = "edit_file", "FileEditError"
 
 
-def tool_replies(calls: list[dict], k: int, tool_response_id: int, decode) -> list[tuple] | None:
+def tool_replies(calls: list[dict], k: int, tool_response_id: int, decode,
+                 channel_end_id: int | None = None) -> list[tuple] | None:
     """(tool, status, error type) of the tool replies to model call k, one per tool call of its reply, read from call
     k + 1's prompt: its last <|tool_response> blocks, as many as the reply has tool calls. The harness calls the model
     again right after the tools answered, so the last replies a prompt shows answer the call before it. Where the
@@ -215,7 +227,7 @@ def tool_replies(calls: list[dict], k: int, tool_response_id: int, decode) -> li
     tools' names in order."""
     if k + 1 >= len(calls):
         return None
-    names = [m.group(1) for m in TOOL_CALL.finditer(decode(calls[k]["completion_ids"]))]
+    names = [m.group(1) for m in TOOL_CALL.finditer(_answer_text(calls[k]["completion_ids"], decode, channel_end_id))]
     prompt, nxt = calls[k]["prompt_ids"], calls[k + 1]["prompt_ids"]
     start = len(prompt) if nxt[:len(prompt)] == prompt else 0
     at = [i for i in range(start, len(nxt)) if nxt[i] == tool_response_id][-len(names):] if names else []
@@ -234,7 +246,8 @@ class Edits:
     unread: tuple = ()       # ... and the tool reply could not be read (tool_replies gave None)
 
 
-def edits(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -> Edits:
+def edits(calls: list[dict], tool_call_id: int, tool_response_id: int, decode,
+          channel_end_id: int | None = None) -> Edits:
     """Which model calls tried an edit, and how the tool answered. A failed edit is an edit_file call the tool
     refused with error_type FileEditError (old_string not found, found more than once, empty, equal to new_string,
     file not there): the file is unchanged. Not counted as failed: a call the tool-call budget refused
@@ -244,10 +257,11 @@ def edits(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -
     tried, failed, applied, unread = [], [], [], []
     for k, c in enumerate(calls):
         ids = c["completion_ids"]
-        if tool_call_id not in ids or EDIT_TOOL not in [m.group(1) for m in TOOL_CALL.finditer(decode(ids))]:
+        if (tool_call_id not in ids or
+                EDIT_TOOL not in [m.group(1) for m in TOOL_CALL.finditer(_answer_text(ids, decode, channel_end_id))]):
             continue
         tried.append(k)
-        got = tool_replies(calls, k, tool_response_id, decode)
+        got = tool_replies(calls, k, tool_response_id, decode, channel_end_id)
         if got is None:
             unread.append(k)
             continue
@@ -275,7 +289,8 @@ def edit_path(args: str) -> str | None:
     return path or None
 
 
-def blind_retries(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -> tuple:
+def blind_retries(calls: list[dict], tool_call_id: int, tool_response_id: int, decode,
+                  channel_end_id: int | None = None) -> tuple:
     """Indices (into `calls`) of the blind retries: model calls whose edit_file call the tool refused
     (FileEditError), where the reply before it that made a tool call had been refused an edit of the same file and
     held edit_file calls only. So the model was told its text of the file is wrong and edited that file again
@@ -290,12 +305,13 @@ def blind_retries(calls: list[dict], tool_call_id: int, tool_response_id: int, d
     out, before = [], set()          # before: files the last tool-calling reply was refused, if it only edited
     for k, c in enumerate(calls):
         ids = c["completion_ids"]
-        found = [(m.group(1), m.group(2)) for m in TOOL_CALL.finditer(decode(ids))] if tool_call_id in ids else []
+        found = ([(m.group(1), m.group(2)) for m in TOOL_CALL.finditer(_answer_text(ids, decode, channel_end_id))]
+                 if tool_call_id in ids else [])
         if not found:
             continue
         refused = set()
         if any(name == EDIT_TOOL for name, _ in found):
-            got = tool_replies(calls, k, tool_response_id, decode)
+            got = tool_replies(calls, k, tool_response_id, decode, channel_end_id)
             if got is not None:
                 refused = {edit_path(args) for (name, args), (_, status, kind) in zip(found, got)
                            if name == EDIT_TOOL and status == "error" and kind == EDIT_ERROR} - {None}
@@ -308,7 +324,8 @@ def blind_retries(calls: list[dict], tool_call_id: int, tool_response_id: int, d
 WRITE_TOOLS, SUBMIT_TOOL = ("edit_file", "write_file"), "submit_patch"
 
 
-def repeat_calls(calls: list[dict], tool_call_id: int, tool_response_id: int, decode) -> tuple[tuple, tuple]:
+def repeat_calls(calls: list[dict], tool_call_id: int, tool_response_id: int, decode,
+                 channel_end_id: int | None = None) -> tuple[tuple, tuple]:
     """(first, more): indices (into `calls`) of the model calls that only repeat tool calls the model already made
     and can still see the answers to. `first` = every tool call of the reply ran once before, with the same name and
     the same arguments (text between the braces, stripped); `more` = each ran at least twice before. The count starts
@@ -328,7 +345,9 @@ def repeat_calls(calls: list[dict], tool_call_id: int, tool_response_id: int, de
         if c["prompt_ids"][:len(before)] != before:
             seen.clear()
         ids = c["completion_ids"]
-        found = [(m.group(1), m.group(2).strip()) for m in TOOL_CALL.finditer(decode(ids))] if tool_call_id in ids else []
+        found = ([(m.group(1), m.group(2).strip())
+                  for m in TOOL_CALL.finditer(_answer_text(ids, decode, channel_end_id))]
+                 if tool_call_id in ids else [])
         mine = [f for f in found if f[0] != SUBMIT_TOOL]
         if not mine:
             continue
@@ -336,13 +355,42 @@ def repeat_calls(calls: list[dict], tool_call_id: int, tool_response_id: int, de
             (first if min(seen[f] for f in mine) == 1 else more).append(k)
         wrote = False
         if any(name in WRITE_TOOLS for name, _ in mine):
-            got = tool_replies(calls, k, tool_response_id, decode)
+            got = tool_replies(calls, k, tool_response_id, decode, channel_end_id)
             wrote = got is None or any(name in WRITE_TOOLS and status == "ok" for name, status, _ in got)
         if wrote:
             seen.clear()
         else:
             seen.update(mine)
     return tuple(first), tuple(more)
+
+
+READ_TOOL = "read_file"
+READ_START = re.compile(r"\bstart_line\s*:\s*(-?\d+)")
+READ_END = re.compile(r"\bend_line\s*:\s*(-?\d+)")
+
+
+def inverted_read_files(calls: list[dict], tool_call_id: int, decode,
+                        channel_end_id: int | None = None) -> tuple[int, ...]:
+    """Indices (into `calls`) of model calls whose answer holds a read_file call with an invalid line range
+    (end_line < start_line, start_line <= 0, or end_line <= 0). Floors broken range jitter without penalising
+    legitimate re-reads (docs/rl_diagnostics_2026-11-22.md: repeat_call_penalty=0.5 drove 153 inverted read_file
+    calls in s0096 vs 3 in base)."""
+    out = []
+    for k, c in enumerate(calls):
+        ids = c["completion_ids"]
+        if tool_call_id not in ids:
+            continue
+        for m in TOOL_CALL.finditer(_answer_text(ids, decode, channel_end_id)):
+            if m.group(1) != READ_TOOL:
+                continue
+            args = m.group(2)
+            ms, me = READ_START.search(args), READ_END.search(args)
+            s = int(ms.group(1)) if ms else None
+            e = int(me.group(1)) if me else None
+            if (s is not None and s <= 0) or (e is not None and e <= 0) or (s is not None and e is not None and e < s):
+                out.append(k)
+                break
+    return tuple(out)
 
 
 def answer_start(completion_ids: list[int], channel_end_id: int) -> int:

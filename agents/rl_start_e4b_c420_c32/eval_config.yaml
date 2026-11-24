@@ -1,0 +1,7 @@
+# RL start agent for e4b_c420_maxrl: v7_ownmix_b64 checkpoint-420 with a 32-call RL budget (prevents 50-call zombie
+# loops; p90 of hard solves in e4b_rubric1b_s0048 was 29 calls) and 480 s Kaggle clock cut.
+evaluation:
+  timeout_seconds: 300
+  max_tool_calls: 32
+  max_time_minutes: 8
+  max_turns: 500

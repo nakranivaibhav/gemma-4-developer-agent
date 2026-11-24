@@ -175,7 +175,8 @@ def build(ledger_rows: list[dict], capture: dict[str, list[dict]], policy_sha: s
             if nudge_mode == "try":
                 ro.nudge_penalty = nudge_penalty
             else:
-                ro.nudge_turns = reward.nudge_turns(ro.calls, tool_call_id, decode)
+                ro.nudge_turns = reward.nudge_turns(ro.calls, tool_call_id, decode,
+                                                    channel_end_id=tc.close_id if tc is not None else None)
                 ro.turn_penalty = nudge_penalty
         if tc is not None and not oc.excluded:
             pinned = (r.get("settings") or {}).get("thinking_budget")

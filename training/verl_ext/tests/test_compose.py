@@ -94,6 +94,8 @@ NOT_IN_BASE = {
     "distillation.teacher_models.teacher_model.inference.engine_kwargs.vllm.": "the teacher's open dict "
     "(distillation.yaml: engine_kwargs: {}), passed to the teacher's vLLM server like the rollout's "
     "(verl/workers/config/distillation.py:208-221); test_opd.py checks the teacher's flags",
+    "trainer.v1.sampler.sampler_kwargs.": "an open dict in verl's base config (ppo_trainer.yaml: sampler_kwargs: {}), "
+    "stored on ReplayBuffer.sampler_kwargs (replay_buffer.py:125,156) and read by T21 (max_rubric_groups)",
 }
 
 

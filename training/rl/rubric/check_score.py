@@ -19,12 +19,20 @@ import json
 from check_todo import norm, parse
 
 W_FILE, W_PLACE, W_ADD, W_TARGET = 0.10, 0.15, 0.50, 0.25      # starting weights, to be fitted
+W_GEN_ADD, W_GEN_TARGET = 0.65, 0.35                           # genuine-progress mode: add + f2p only, no free place
 
 
 def score(file: bool, place: bool, add: float, target: float, kept: float) -> float:
     """Rubric score of a failed try, 0 to 1. kept = min(keep lines still true, old tests still passing), 0 when the
     code does not load."""
     return (W_FILE * file + W_PLACE * place + W_ADD * add + W_TARGET * target) * (0.5 + 0.5 * kept)
+
+
+def genuine_score(add: float, target: float, kept: float) -> float:
+    """Genuine-progress rubric score (0 to 1): rewards only real fix progress (add + f2p target tests), with zero
+    free credit for merely touching the right file/function."""
+    prog = W_GEN_ADD * add + W_GEN_TARGET * target
+    return prog * (0.5 + 0.5 * kept) if prog > 0.0 else 0.0
 
 
 def read(req: dict, text: str) -> tuple[list[str], dict | None]:
