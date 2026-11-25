@@ -45,35 +45,56 @@ from training.verl_ext.tests.test_sandbox import FakeSsh, fake_ssh  # noqa: F401
 
 # ---------------------------------------------------------------------------------------------------- 1. Scaled MaxRL
 
-def test_rl_advantage_maxrl_exact_values_and_ratios():
-    """training/rl/advantage.py maxrl: exact 0.25x values for 1/8, 2/8, 4/8, 7/8, zero-sum, 7:6:4:1 winner ratio."""
-    rewards, groups = [], []
+def test_try_advantages_maxrl_exact_values_and_ratios():
+    """Single MaxRL formula in ops/advantage.try_advantages: exact 0.25x values for 1/8, 2/8, 4/8, 7/8, zero-sum,
+    exact pass-rate denominator won/n even when a solved try is docked by think_cap, and no duplicate in rl/advantage."""
+    keys, rewards, solved = [], [], []
     for k in (1, 2, 4, 7):
+        keys += [f"g{k}_{i}_0" for i in range(8)]
         rewards += [1.0] * k + [0.0] * (8 - k)
-        groups += [f"g{k}"] * 8
+        solved += [True] * k + [False] * (8 - k)
+    # Solved try docked by think_cap (0.8 instead of 1.0): denominator is exact pass rate 1/8 = 0.125, NOT 0.8/8 = 0.10
+    keys += [f"dock_{i}_0" for i in range(8)]
+    rewards += [0.8] + [0.0] * 7
+    solved += [True] + [False] * 7
+    keys += [f"all0_{i}_0" for i in range(8)] + [f"all1_{i}_0" for i in range(8)] + ["lone_0_0"]
     rewards += [0.0] * 8 + [1.0] * 8 + [1.0]
-    groups += ["all0"] * 8 + ["all1"] * 8 + ["lone"]
+    solved += [False] * 8 + [True] * 8 + [True]
 
-    adv = rl_adv.compute(rewards, groups, "maxrl", maxrl_scale=0.25)
-    by_g: dict[str, list[float]] = {}
-    for a, g in zip(adv, groups):
-        by_g.setdefault(g, []).append(a)
+    n = len(keys)
+    adv, _ = ext_adv.try_advantages(
+        keys, rewards, solved,
+        torch.full((n, 1), math.nan), torch.ones(n, 1, dtype=torch.long),
+        min_group_size=2, outcome_mixed_only=True,
+        mix_estimator="maxrl", maxrl_scale=0.25,
+    )
+    got = per_try(adv, keys)
 
     # Exact values: 0.25 * (r - k/8) / (k/8) = 0.25 * (8 - k) / k for winners, -0.25 for losers
     for k in (1, 2, 4, 7):
-        assert sum(by_g[f"g{k}"]) == pytest.approx(0.0, abs=1e-12)
-        assert by_g[f"g{k}"][0] == pytest.approx(0.25 * (8 - k) / k)
-        assert by_g[f"g{k}"][-1] == pytest.approx(-0.25)
-    assert by_g["g1"][0] == pytest.approx(1.75)
-    assert by_g["g4"][0] == pytest.approx(0.25)
-    assert by_g["g7"][0] == pytest.approx(0.25 / 7.0)
-    # Exact 7:6:4:1 hardness weighting across k=1,2,4,7 (scaled by 1/k vs (8-k)/k -> ratio 7 : 3 : 1 : 1/7;
-    # at k=1,2,4,7, winner advantages are 7/4, 6/8=3/4, 4/16=1/4, 1/28 -> relative to 1/8: 7 : 3 : 1 : 1/7)
-    assert by_g["g1"][0] / by_g["g4"][0] == pytest.approx(7.0)
-    assert all(x == 0.0 for x in by_g["all0"] + by_g["all1"] + by_g["lone"])
+        vals = [got[f"g{k}_{i}"] for i in range(8)]
+        assert sum(vals) == pytest.approx(0.0, abs=1e-5)
+        assert vals[0] == pytest.approx(0.25 * (8 - k) / k, rel=1e-5)
+        assert vals[-1] == pytest.approx(-0.25, rel=1e-5)
+    assert got["g1_0"] == pytest.approx(1.75, rel=1e-5)
+    assert got["g4_0"] == pytest.approx(0.25, rel=1e-5)
+    assert got["g7_0"] == pytest.approx(0.25 / 7.0, rel=1e-5)
+    assert got["g1_0"] / got["g4_0"] == pytest.approx(7.0, rel=1e-5)
+    # Docked solved try: mean_r = 0.1, p_hat = 1/8 = 0.125 -> winner = 0.25 * 0.7 / 0.125 = 1.40, losers = -0.20
+    assert got["dock_0"] == pytest.approx(1.40, rel=1e-5)
+    assert got["dock_1"] == pytest.approx(-0.20, rel=1e-5)
+    assert all(got[f"all0_{i}"] == 0.0 and got[f"all1_{i}"] == 0.0 for i in range(8))
+    assert got["lone_0"] == 0.0
 
     with pytest.raises(ValueError, match="maxrl_scale"):
-        rl_adv.compute([1.0, 0.0], ["g", "g"], "maxrl", maxrl_scale=0.0)
+        ext_adv.try_advantages(
+            ["g_0_0", "g_1_0"], [1.0, 0.0], [True, False],
+            torch.full((2, 1), math.nan), torch.ones(2, 1, dtype=torch.long),
+            min_group_size=2, outcome_mixed_only=True, mix_estimator="maxrl", maxrl_scale=0.0,
+        )
+    assert "maxrl" not in rl_adv.SUPPORTED
+    with pytest.raises(ValueError, match="not supported"):
+        rl_adv.compute([1.0, 0.0], ["g", "g"], "maxrl")
 
 
 def test_try_advantages_maxrl_think_cap_negative_mean_and_rubric_stays_rloo():
