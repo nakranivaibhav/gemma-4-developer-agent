@@ -120,7 +120,8 @@ def compressed_gb(img):
 def free_gb():
     # DOCK=localhost (the harness runs on the Docker host itself, clock_eval WHERE=dock): read the disk directly, the
     # host holds no ssh key for itself (e4b_small1_s0005o, 2026-11-17: the ssh gave nothing and ended the eval)
-    df = "df --output=avail -B1G /var/lib/docker | tail -1"
+    # DOCKER_DF_PATH: a path on the disk that holds the Docker images (a local run whose data-root is elsewhere)
+    df = f"df --output=avail -B1G {os.environ.get('DOCKER_DF_PATH', '/var/lib/docker')} | tail -1"
     cmd = ["bash", "-c", df] if DOCK in ("localhost", "127.0.0.1") else ["ssh", "-o", "BatchMode=yes", DOCK, df]
     for _ in range(5):
         out = subprocess.run(cmd, capture_output=True, text=True).stdout.strip()

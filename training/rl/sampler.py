@@ -274,7 +274,7 @@ class Host:
     """The outside lane's Docker host: images present, pulls, removals, free disk / RAM (one reading per 10 s)."""
 
     def __init__(self, env: dict, remote: str):
-        self.env, self.remote = env, remote
+        self.env, self.remote = env, "" if remote in ("localhost", "127.0.0.1") else remote  # local: no ssh
         self._at, self._free, self._lock = 0.0, (0.0, 0.0), threading.Lock()
 
     def docker(self, *args, timeout=1800):

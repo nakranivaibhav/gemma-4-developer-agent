@@ -480,6 +480,7 @@ def install(specs: dict[str, dict]) -> None:
 # INVALID_TASK and the agent is skipped. Results go to OUTSIDE_STREAM_GOLD (a gold.jsonl the manifest reads).
 STREAM = os.environ.get("OUTSIDE_STREAM") == "1"
 REMOTE = os.environ.get("OUTSIDE_REMOTE", "")  # ssh host of the Docker daemon (for its disk / RAM), "" = this machine
+REMOTE = "" if REMOTE in ("localhost", "127.0.0.1") else REMOTE  # Docker on this machine: no ssh to itself
 DISK_FLOOR_GB = float(os.environ.get("OUTSIDE_DISK_FLOOR_GB", "30"))
 PULL_GB = float(os.environ.get("OUTSIDE_PULL_GB", "15"))  # unpacked task image + headroom
 RAM_GATE_GB = float(os.environ.get("OUTSIDE_RAM_GATE_GB", "8"))

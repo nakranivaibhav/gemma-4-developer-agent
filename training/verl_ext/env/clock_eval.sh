@@ -11,6 +11,10 @@
 #   Same design as kits/swe-agent/remote/dock_kaggle.sh, plus the clock and task-list settings passed to the VM.
 #   The VM needs the code (push_code.sh docker), data/outside/test_v4, data/snapshots and the REMOTE_SERVE hist.sh.
 # WHERE=box: box_eval on the box, Docker through NTUN ssh tunnels behind tcp_balance.py (the outside lane only).
+# WHERE=local: box_eval on this machine against its own Docker (user, 2026-11-26: the e4b_c420_maxrl test_v5
+#   re-run on the local 5090 + local Docker). Same command dock mode starts on the VM; DOCKER_DF_PATH (default
+#   /home/vaibhav/data) is a path on the disk that holds the images. Needs the gemma-tarpit network, the sandbox hook
+#   (kits/swe-agent/sandbox/build_hook.py) and swebench-sandbox-local:latest here.
 #
 # usage (repo root, on the box): bash training/verl_ext/env/clock_eval.sh <agent_dir> <model_dir> <name> <gpus> <port> [dport]
 #   gpus: "1" or "1,2" (with MODEL_EXTRA=--tensor-parallel-size=2). env: LANES (default kaggle), CONC (default 16),
@@ -83,6 +87,20 @@ $GUARD server "$AGENT" "$PORT" || exit 1
 [ -z "$VMODEL" ] || curl -s -m 5 "127.0.0.1:$PORT/v1/models" | grep -qF "\"id\":\"$VMODEL\"" \
   || { say "the server does not answer to $VMODEL"; exit 1; }
 AD=; [ -d "$AGENT/adapters/main_lora" ] && AD=$AGENT/adapters/main_lora
+
+if [ "$WHERE" = local ]; then
+  say "eval $NAME on local Docker, test ${TEST:-test_v4}, lanes $LANES, $CONC at once"
+  rm -f "/tmp/$NAME.done"
+  DOCKER_HOST=unix:///var/run/docker.sock DOCK=localhost SERVE_PORT=$PORT MODEL_DIR=$MODEL \
+    DOCKER_DF_PATH=${DOCKER_DF_PATH:-/home/vaibhav/data} \
+    envs/harness/bin/python tools/run_with_watchdog.py --log "runs/logs/$NAME.log" --marker "/tmp/$NAME.done" \
+      --idle-seconds 14400 -- envs/harness/bin/python $EVALPY "$AGENT" "$MODEL" "$NAME" $AD
+  rc=$?
+  $GUARD capture "$AGENT" runs/rl_"$NAME"_*/requests.jsonl.gz || rc=1
+  grep -aq EVAL_DONE "runs/logs/$NAME.log" || rc=1
+  say "done exit $rc $(grep -ao 'EVAL_DONE.*' "runs/logs/$NAME.log" 2>/dev/null | tail -1 | cut -c1-300)"
+  exit $rc
+fi
 
 if [ "$WHERE" = box ]; then
   say "eval $NAME on the box, lanes $LANES, $CONC at once"
