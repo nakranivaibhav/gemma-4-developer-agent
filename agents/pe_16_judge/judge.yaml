@@ -1,7 +1,0 @@
-name: judge
-model: gemma-4-e4b-it-qat-w4a16-ct
-description: Compares the two saved attempts for the issue and records which one is right.
-instruction: !include prompts/judge.md
-skills:
-  - skills/tries
-generate_content_config: !include configs/judge_sampling.yaml

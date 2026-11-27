@@ -1,66 +1,80 @@
 # Agents
 
-Every agent folder we ran, byte-for-byte as it ran. An agent folder is exactly what the competition accepts as a
-submission: `agent.yaml` (model, tools, sub-agents), `prompts/`, `configs/sampling.yaml`, `eval_config.yaml`, and
-optional LoRA `adapters/` (here always the starter's no-op placeholder: `lora_B` is all zeros).
+An agent folder is exactly what the competition accepts as a submission: `agent.yaml` (model, tools, sub-agents),
+`prompts/`, `configs/sampling.yaml`, `eval_config.yaml`, and optional LoRA `adapters/`. Each folder here is
+byte-for-byte as it ran. Every ledger row in `results/task_runs.jsonl` pins the sha256 of each file of the agent it
+ran, so a result can be traced back to its folder.
 
-Run one with `make run AGENT=agents/<name> TASKS=<selector>` (see `kits/swe-agent/README.md`). Every ledger row in
-`results/task_runs.jsonl` pins the sha256 of each file of the agent it ran, so a result can always be traced back to
-one of these folders.
+Run one with `make run AGENT=agents/<name> TASKS=<selector>` (see `kits/swe-agent/README.md`).
 
-**Read the numbers with care:** "solved" pools every task-run of that agent in the ledger, over different task lists
-(tune 77, usable 123, holdout 46), models and dates. It is not a ranking. Paired comparisons on the same tasks are in
-`docs/` (for example `docs/pass_histogram_e2b.md` and `docs/bench_report.md`).
+This folder keeps the agents that the code, the tests or a headline result still point at. The other 37 folders
+(single prompt-section arms, duplicate arms, harness probes, rounds that led nowhere) are in git at the tag
+[`pre-cleanup-2026-11-27`](https://github.com/nakranivaibhav/gemma-4-developer-agent/tree/pre-cleanup-2026-11-27/agents).
 
-## Gemma 4 31B: prompt rounds (tune tasks unless noted)
+Adapter weights: the starter's placeholder adapters (`lora_B` all zeros, 213 KB) are in git. Trained LoRA weights
+(hundreds of MB) are not; the folder then holds only `adapter_config.json`.
 
-| agent | what it is | task-runs | solved |
-|---|---|---|---|
-| `sample` | the competition's starter agent, unchanged (max output 16,384 tokens) | 49 | 11 (environment checks) |
-| `out8k` | `sample` with max output tokens 8,192: the first full baseline | 523* | 239 (46%)* |
-| `base_l100` | identical files to `out8k`; the "base" arm of the 4-pass fleet run on all 123 tasks | *shared with `out8k`* | |
-| `edit`, `pace`, `sibling` | `out8k` + one prompt section each: editing habits / paced budget plan / check sibling places | not run alone | |
-| `habits` | `edit` + `pace` + `sibling` together (round 1) | 154 | 74 (48%) |
-| `r02_plain` | system prompt rewritten in plain language (round 2) | 154 | 73 (47%) |
-| `r03_lean` | system prompt cut to about half (round 3) | 453* | 225 (50%)* |
-| `lean_l100` | identical files to `r03_lean`; the "lean" arm of the fleet run | *shared with `r03_lean`* | |
-| `r04_lean` | lean + a bundle aimed at fewer tokens per task, no helper sub-agent (round 4) | 155 | 75 (48%) |
-| `r05_prompt` | lean with only round 4's system prompt: attribution for round 4 (round 5) | 154 | 62 (40%) |
-| `r06_garble` | lean + a recovery rule for garbled edits (round 6, stopped early) | 36 | 20 (56%) |
+## Baselines
 
-\* `out8k` + `base_l100` and `r03_lean` + `lean_l100` have identical files, so their rows cannot be told apart by hash.
+| agent | model | what it is |
+|---|---|---|
+| `sample` | 31B | the competition's starter agent, unchanged |
+| `out8k` | 31B | `sample` with max output tokens 8,192: the first full baseline |
+| `r03_lean` | 31B | system prompt cut to about half (340 words): the "lean" agent |
+| `lean_12b`, `lean_e4b`, `lean_e2b` | 12B, E4B, E2B | the lean agent with the model name switched |
+| `lean_qwen` | Qwen 27B | the lean agent on a reference model that the competition does not allow |
 
-## Other Gemma 4 sizes and a reference model (the lean agent, model name switched)
+## Code-graph tools A/B (E2B, 123 tasks x 8 samples per round)
 
-| agent | what it is | task-runs | solved |
-|---|---|---|---|
-| `lean_12b` | lean on Gemma 4 12B (placeholder adapters removed: they do not load on the 12B) | 246 | 62 (25%) |
-| `lean_e4b` | lean on Gemma 4 E4B | 369 | 54 (15%) |
-| `lean_e2b` | lean on Gemma 4 E2B | 365 | 22 (6%) |
-| `lean_qwen` | lean on Qwen3.8-27B NVFP4, reference only (not allowed in the competition) | 123 | 60 (49%) |
+| agent | what it is | solved per round |
+|---|---|---|
+| `e2b_t07` | `lean_e2b` at temperature 0.7, all 9 tools | 72, 78 |
+| `e2b_t07_nograph` | without the 3 code-graph tools | 54 |
+| `e2b_t07_nosimilar` | without `search_similar_code` only | 66, 58 |
 
-## E2B experiments
+Details: `docs/embeddings.md`, `docs/pass_histogram_e2b.md`.
 
-All on the 123 usable tasks x 8 samples per round (984 task-runs), same server settings, so the rows pair up.
+## Short prompt, 8 tools (the base for the first SFT and RL runs)
 
-| agent | what it is | rounds (run ids) | solved per round |
-|---|---|---|---|
-| `e2b_t07` | `lean_e2b` at temperature 0.7: 8 samples per task for a pass-count histogram | `hist_e2b_t07`, `_r2` | 72, 78 |
-| `e2b_t07` + random vectors | the same folder, with `EMBEDDINGS_DIR` pointing at random node vectors | `hist_e2b_t07_randvec`, `_r2` | 71, 67 |
-| `e2b_t07_nograph` | `e2b_t07` without the 3 code-graph tools | `hist_e2b_t07_nograph` | 54 |
-| `e2b_t07_nosimilar` | `e2b_t07` without `search_similar_code` (main agent and analyzer) | `hist_e2b_t07_nosimilar`, `_r2` | 66, 58 |
-| `e2b_t07_kwsearch` | `e2b_t07` plus a prompt rule: query `search_similar_code` with plain words only (E2B did not follow it) | `hist_e2b_t07_kwsearch`, `_r2` | 70, 66 |
-| `e2b_t07_skillsearch` | `e2b_t07_nosimilar` plus a `search-code` skill script (words or a name -> file:line), first in the Locate step | `hist_e2b_t07_skillsearch` | not scored: the model server froze after 247 runs (vLLM list-argument parser hang, `analysis/gemma4_parser_hang.py`); folder now holds the freeze-safe `{"query": ...}` form, which E2B fills in correctly on only about 30% of calls. Parked |
-| `r07_lean_e2b`, `r07_lean_e2b_t10` | lean-prompt baseline: no analyzer, no adapter, 9-line facts-only prompt; temp 0.7 and 1.0 | `v_e2b_lean_v1`, `v_e2b_lean_v1_t10` (samples `_p1..p8`) | running |
+| agent | model | what it is |
+|---|---|---|
+| `r08_lean_facts` | E2B | a 167-word facts-only prompt, no analyzer sub-agent |
+| `r09_e2b_8tool`, `r09_31b_8tool` | E2B, 31B | the same prompt with `search_similar_code` off (8 tools) |
+| `r09_e2b_8tool_sft`, `r09_e2b_8tool_sft_v2` | E2B | plus a LoRA slot for the first SFT adapters |
 
-What the rows say (paired, pooled over rounds): the graph tools help (no graph 54 vs 75 per round), most of it is
-`search_similar_code` (without it 62), and Google's vectors add little over random ones (69). Details:
-`docs/embeddings.md`.
+## Prompt and skill rounds on base E4B
 
-## Harness probes (a few tasks each, to learn how the harness behaves)
+`e4b_pe_r2`, `e4b_pe_r4`, `e4b_pe_r7`, `e4b_pe_r9`: four of the 13 rounds in `docs/pe_rounds.md`, kept because the
+tests use their skill scripts (`check`, `retry-edit`).
 
-| agent | what it probed |
-|---|---|
-| `skill`, `skill_probe` | skills: which tools they add, which resource paths load, where scripts run |
-| `subagent_probe` | a mandatory first call to the `code_analyzer` sub-agent |
-| `subagent_transfer` | the analyzer as a hand-over sub-agent instead of a tool |
+## SFT agents
+
+| agent | model | what it is |
+|---|---|---|
+| `teacher_31b_merge2` | 31B | the teacher that records solved runs for SFT data |
+| `pe_12_merge_e2b_lora`, `pe_12_merge_e4b_lora` | E2B, E4B | the student: same prompt family, T 0.2, 28 calls, 8 minutes, one LoRA slot |
+
+## RL start agents
+
+The agent an RL run samples with. The run's config names it (`training/configs/`, `training/verl_ext/config/`).
+
+| agent | model | what it is |
+|---|---|---|
+| `rl_start_e2b_zero` | E2B | the 8-tool agent with a zero LoRA: the start of the E2B runs |
+| `rl_start_e2b_pe05`, `_t1`, `_full` | E2B | a longer prompt; `_t1` and `_full` at temperature 1.0 for on-policy distillation |
+| `rl_start_e4b_pe05_t1`, `rl_start_e4b_merge2_t1` | E4B | E4B start agents for on-policy distillation |
+| `rl_start_e4b_sft50`, `_t1` | E4B | the SFT prompt, 50 tool calls, 8 minutes: the start of the E4B runs |
+| `rl_start_e4b_c420_c32` | E4B | the same with 32 tool calls: run `e4b_c420_maxrl` |
+
+## Submitted to Kaggle
+
+| agent | what it is | public score |
+|---|---|---|
+| `sub01_base_l100_t55` | 31B, the starter agent with max output 8,192, 5.5 minutes per task | 0.12 |
+| `sub03_e2b_sft_lean_t55` | E2B + the first SFT LoRA | 0.00 |
+| `sub04_e4b_lean_t55` | E4B base, short prompt, 8 tools | 0.01 |
+| `sub05_e2b_rl5s5` | E2B + an RL LoRA (run 5, step 5) | 0.05 |
+| `sub09_e4b_pe05` | E4B base + the prompt that won the prompt rounds | 0.06 |
+| `sub12_e2b_dagger_all` | E2B + an SFT LoRA trained on teacher takeovers | 0.03 |
+
+The full list of 17 submissions is in the top-level `README.md`.

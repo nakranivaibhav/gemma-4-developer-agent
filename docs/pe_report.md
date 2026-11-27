@@ -84,6 +84,6 @@ about 5%.
 ## Where things are
 
 - Detailed tables and statistics: `docs/pe_rounds.md`. Every event: `journal_opd.md`.
-- Agents: `agents/e4b_pe_r0` to `e4b_pe_r12`. Analysis scripts: `analysis/pe/`.
+- Agents: `agents/e4b_pe_r0` to `e4b_pe_r12` (rounds 2, 4, 7 and 9 are in `agents/`; the others are in git at the tag `pre-cleanup-2026-11-27`). Analysis scripts: `analysis/pe/`.
 - Run data (ledgers, traces, request captures) copied from the rented VM to `runs/pe_vm/` on this machine.
 - Both rented machines of this session were destroyed on 2026-11-16.

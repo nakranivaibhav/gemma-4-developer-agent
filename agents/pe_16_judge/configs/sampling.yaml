@@ -1,9 +1,0 @@
-# SFT lineage sampling (2026-11-17, user: "switch it to 0.2 keep sft config separate from rl"): the same sampling as
-# every SFT eval, submission and takeover collection so far (agents/pe_12_merge_e4b). RL start agents keep their own
-# (agents/rl_start_e4b_merge2: 0.7 / 0.95 / top_k 64).
-temperature: 0.2
-top_p: 0.95
-max_output_tokens: 8192
-thinking_config:
-  thinking_budget: 4096
-  include_thoughts: true

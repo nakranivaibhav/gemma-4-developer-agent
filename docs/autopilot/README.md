@@ -6,7 +6,7 @@ problem all the way to submissions — pausing at the right moments for you and
 grinding autonomously in between.
 
 There is almost no application here. The "program" is **markdown**: a standing
-playbook ([`CLAUDE.md`](CLAUDE.md)), per-stage **skills**, parallel **subagents**,
+playbook ([`CLAUDE.md`](../../CLAUDE.md)), per-stage **skills**, parallel **subagents**,
 and one **workflow** for the proposer↔critic refinement loop. The only real code is a thin
 `tools/` of reusable `uv run` scripts (folds, Kaggle I/O, submission validation);
 leakage is the `developer` subagent's own fast self-check, not a tool.
@@ -14,7 +14,7 @@ Everything competition-specific — the data pipeline, the
 features, the models — is **bootstrapped per competition** into `comps/<slug>/`,
 never pinned globally.
 
-[`CLAUDE.md`](CLAUDE.md) is the full playbook (autonomy dial, Decision Card
+[`CLAUDE.md`](../../CLAUDE.md) is the full playbook (autonomy dial, Decision Card
 format, stage flow, graph semantics, leakage discipline, resume model, budget
 rules). This README is the practical front door.
 
@@ -62,7 +62,7 @@ not accepted / unverified," *not* bad credentials (the #1 misdiagnosis).
 ## 2. Quickstart
 
 Inside a Claude Code session in this repo, **just paste the competition link** —
-Claude reads [`CLAUDE.md`](CLAUDE.md) and drives the whole pipeline itself (start →
+Claude reads [`CLAUDE.md`](../../CLAUDE.md) and drives the whole pipeline itself (start →
 eda → validate → baseline → experiment → final), pausing only at the gated
 **Decision Cards** per the autonomy dial. You do **not** need to type the
 `/kaggle-*` commands; they're listed here only because you can also run or re-run a
@@ -194,4 +194,4 @@ The repo itself ships **no** permission config — you opt in locally.
 
 **For the full rules — the Decision Card format, graph operators
 (draft/improve/debug/combine), the complete leakage suite, the marker-file pattern
-for long trainings, and the subagent/workflow split — read [`CLAUDE.md`](CLAUDE.md).**
+for long trainings, and the subagent/workflow split — read [`CLAUDE.md`](../../CLAUDE.md).**
